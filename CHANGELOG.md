@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+### Added
+
+- Phone control: Auren can use your Android phone for you. It opens apps, reads the screen, taps, types,
+  scrolls and presses system keys, so "open WhatsApp and tell Mom I'm late" works from the desk. Turn it
+  on in the app's Settings (Phone control, then Android's Accessibility settings). Risky taps and sends
+  follow the PC's safety level. See [docs/phone.md](docs/phone.md#phone-control).
+
 ### Changed
 
 - The browser tools click and type with real input in the page, not script events, so `browser_type`
