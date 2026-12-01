@@ -25,14 +25,15 @@ mouse and keyboard.
 
 ## What's new
 
-**Auren keeps track of its browser tabs.** It can list the tabs it has open, switch to one and close
-just that one, and a tab that was closed no longer stops it. It closes only tabs it opened itself.
+**The phone app updates itself.** When a new release is out, **Settings → Updates** in the app offers it:
+it downloads it, checks it and installs it over the old one, keeping the pairing. An app from 0.1.9 or
+older needs this release's APK installed by hand once.
 
-**The mascot's mouth follows the voice.** Its mouth now moves with how loud Auren is speaking.
+**Pairing tells you when the firewall is in the way.** Omarchy's firewall keeps phones on the Wi-Fi out.
+The bar panel now says so before it shows the code, and **Let phones in** opens just the port Auren needs.
 
-**On a Mac, the Homebrew formula is now `auren-macos`.** `brew install kvm404/auren/auren-macos`, then
-`auren setup`. Installed 0.1.8 with Homebrew? Run `brew trust --formula kvm404/auren/auren-macos` once
-(Homebrew's trust doesn't follow a rename), then `auren update`. [macOS](#macos-preview) has the details.
+**Closing Auren's browser tabs never takes yours.** It closes only the tabs it opened itself, even when
+you dragged one of yours into its group.
 
 Everything else is in the [changelog](CHANGELOG.md).
 
