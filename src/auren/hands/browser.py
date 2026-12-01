@@ -6,8 +6,9 @@
 - auren works in tabs it opens itself (an Open Browser Use session, grouped as
   "auren" in the browser). It never closes or reuses the user's own tabs.
 - Several auren tabs can be open: `browser_tabs` lists them, `browser_switch` picks the current one,
-  `browser_close_tab` closes one (CDP `Page.close`; `finalize-tabs` can only close all but the ones it keeps,
-  and those leave the session), and `browser_open` reuses a tab already on that address.
+  `browser_close_tab` closes one and `browser_close` all that auren opened (CDP `Page.close` on each, never
+  `finalize-tabs`: that takes what to keep, so what it closes isn't auren's to decide), and `browser_open`
+  reuses a tab already on that address.
 - Pages are read as text plus a numbered list of links, buttons and fields;
   `browser_click` / `browser_type` act on those numbers (or on visible text).
 - Clicks and typing are real input (CDP Input events, inside the page only: never the user's mouse or
@@ -78,8 +79,8 @@ class Link:
 
 
 _state: dict = {"tab": None, "link": None}
-# (browser, tab id) of the tabs auren opened itself. Only those may be closed one at a time: a tab the user
-# dragged into auren's group is theirs, and closing it can lose their unsaved work.
+# (browser, tab id) of the tabs auren opened itself. Only those may be closed: a tab the user dragged into
+# auren's group is theirs, and closing it can lose their unsaved work.
 _opened: set[tuple[str, int]] = set()
 
 SETUP_HINT = "Call browser_setup to set it up (it asks the user first), unless the user has said no."
@@ -950,33 +951,57 @@ def browser_close_tab(tab: str = "", browser: str = "") -> str:
     t = _pick(b, which)["id"]
     if (b.label(), t) not in _opened:
         raise BrowserError(f"tab {t} wasn't opened by auren, so it may be the user's: don't close it, ask them to")
-    obu(b, "cdp", "--tab-id", str(t), "--method", "Page.close", "--params", "{}")
-    for _ in range(8):      # a page can answer with its own "Leave site?" dialog: check it is really gone
-        if not any(x["id"] == t for x in _session_tabs(b)):
-            break
-        time.sleep(0.25)
-    else:
-        raise BrowserError(f"tab {t} didn't close: the page may be asking the user to confirm leaving")
-    _opened.discard((b.label(), t))
+    _close(b, [t])
     if _state["tab"] == t and _state["link"] is not None and _state["link"].label() == b.label():
         _state["tab"] = None
     return f"closed tab {t}. {_tab_list(b, wrap=False)}"
 
 
+def _close(b: Link, ids: list[int]) -> None:
+    """Close these tabs, and check they are really gone: a page can answer with its own "Leave site?" dialog."""
+    for t in ids:
+        try:
+            _cdp(b, t, "Page.close", {}, timeout=30)
+        except BrowserError:
+            if b.conn is None:      # the browser is gone, not just this tab (closed meanwhile): the check below
+                raise
+    left = set(ids)
+    for _ in range(8):
+        left &= {x["id"] for x in _session_tabs(b)}
+        if not left:
+            break
+        time.sleep(0.25)
+    _opened.difference_update({(b.label(), t) for t in ids if t not in left})
+    if left:
+        which = ", ".join(str(t) for t in sorted(left))
+        raise BrowserError(f"tab{'s' if len(left) > 1 else ''} {which} didn't close: the page may be asking the "
+                           "user to confirm leaving")
+
+
 def browser_close(keep_current: bool = False) -> str:
-    """Close every tab in auren's session in the current browser, including one the user dragged into
-    auren's group (finalize-tabs closes the whole session). keep_current leaves the current one open."""
+    """Close the tabs auren opened in the current browser, and no others: a tab the user dragged into auren's
+    group is theirs. keep_current leaves the current one open, the user's from then on."""
     b = _state["link"] or _browser()
     if b.conn is None and _live(b) is None:      # nothing to close, and no reason to start the browser for it
         return "no auren tabs are open (the browser isn't connected)"
-    keep = []
+    tabs = [t["id"] for t in _session_tabs(b)]
+    kept = None
     if keep_current:
-        # An empty keep list closes every tab: only go on when the current tab is really still open.
-        if not _state["tab"] or not any(t["id"] == _state["tab"] for t in _session_tabs(b)):
+        # Only go on when the current tab is really still open.
+        if not _state["tab"] or _state["tab"] not in tabs:
             _state["tab"] = None
             raise BrowserError(f"no current tab to keep, so nothing was closed. {_tab_list(b)}")
-        keep = [{"tabId": _state["tab"], "status": "deliverable"}]
-    obu(b, "finalize-tabs", "--keep", json.dumps(keep))
-    _state["tab"] = None      # a kept tab leaves auren's session too (the browser no longer answers for it)
-    _opened.difference_update({o for o in _opened if o[0] == b.label()})      # other browsers keep theirs
-    return "closed auren's browser tabs" + (" (kept the current one)" if keep_current else "")
+        kept = _state["tab"]
+    mine = [t for t in tabs if t != kept and (b.label(), t) in _opened]
+    _close(b, mine)
+    _opened.discard((b.label(), kept))      # left for the user: a later close doesn't take it
+    _state["tab"] = None
+    try:      # let go of the tabs left open, so the browser's "started debugging" bar goes away. Closes none.
+        obu(b, "turn-ended")
+    except BrowserError:
+        pass
+    out = "closed auren's browser tabs" if mine else "no tabs to close that auren opened"
+    if kept:
+        out += " (kept the current one)"
+    others = len(tabs) - len(mine) - bool(kept)
+    return out + (f". Left open in auren's group, not opened by auren: {others}" if others else "")

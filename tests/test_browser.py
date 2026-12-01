@@ -671,13 +671,13 @@ def test_scripts_run_in_a_block_so_their_helpers_can_be_declared_again(tab, monk
 # --- several tabs ---------------------------------------------------------------------------------------
 
 class FakeTabs:
-    """Open Browser Use's side of auren's session: a list of tabs that tabs / open-tab / cdp / finalize-tabs act on."""
+    """Open Browser Use's side of auren's session: a list of tabs that tabs / open-tab / cdp / turn-ended act on."""
 
     def __init__(self, machine, monkeypatch, tabs):
         machine["add"]("s", "iid-school")
         self.tabs = [dict(id=i, title=t, url=u, active=False) for i, t, u in tabs]
         self.log = []
-        self.kept, self.front, self.keep = [], None, None
+        self.front = None
         self.stuck = set()               # tabs that answer Page.close with a "Leave site?" dialog
         self.next_id = 100
         monkeypatch.setattr(b.subprocess, "run", self.run)
@@ -701,11 +701,7 @@ class FakeTabs:
             self.next_id += 1
             self.tabs.append(dict(id=self.next_id, title="new", url=arg("--url"), active=True))
             return self.reply({"tab": {"id": self.next_id}})
-        if op == "finalize-tabs":
-            self.keep = json.loads(arg("--keep"))
-            keep = {k["tabId"] for k in self.keep}
-            self.kept = [t for t in self.tabs if t["id"] in keep]      # still open in the browser, out of the session
-            self.tabs = []
+        if op == "turn-ended":
             return self.reply({})
         if op == "cdp":
             tab = int(arg("--tab-id"))
@@ -831,22 +827,75 @@ def test_with_no_tabs_the_error_points_at_browser_open(tabs):
         b.browser_read()
 
 
-def test_closing_all_tabs_forgets_the_current_one_even_when_one_is_kept(tabs):
+def _own(*ids):
+    b._opened.update({("Helium (School)", i) for i in ids})
+
+
+def _closed(tabs):
+    return [int(c[2]) for c in tabs.log if c[0] == "cdp" and "Page.close" in c]
+
+
+def test_closing_all_tabs_leaves_one_the_user_dragged_into_the_group(tabs):
+    _own(1, 3)
+    b._state.update(tab=1, link=b._browser())
+    out = b.browser_close()
+    assert out == "closed auren's browser tabs. Left open in auren's group, not opened by auren: 1"
+    assert [t["id"] for t in tabs.tabs] == [2] and _closed(tabs) == [1, 3]
+    # finalize-tabs takes what to keep, so a tab dragged in just before it would be closed
+    assert not any(c[0] == "finalize-tabs" for c in tabs.log) and tabs.log[-1][0] == "turn-ended"
+    assert b._state["tab"] is None and not b._opened
+
+
+def test_closing_all_tabs_closes_nothing_when_auren_opened_none(tabs):
+    b._state.update(tab=1, link=b._browser())
+    out = b.browser_close()
+    assert out.startswith("no tabs to close that auren opened. Left open") and out.endswith(": 3") and not _closed(tabs)
+    assert [t["id"] for t in tabs.tabs] == [1, 2, 3]
+
+
+def test_the_kept_tab_is_the_users_from_then_on(tabs):
+    _own(1, 2, 3)
     b._state.update(tab=2, link=b._browser())
-    b.browser_close(keep_current=True)
-    assert b._state["tab"] is None                    # the kept tab has left the session: a read would fail
-    assert [t["id"] for t in tabs.kept] == [2]        # and it is the one that stayed open
-    assert tabs.keep == [{"tabId": 2, "status": "deliverable"}]
+    assert b.browser_close(keep_current=True) == "closed auren's browser tabs (kept the current one)"
+    assert [t["id"] for t in tabs.tabs] == [2] and b._state["tab"] is None
+    b.browser_close()                                 # a later close doesn't take the page the user was left
+    assert [t["id"] for t in tabs.tabs] == [2]
+
+
+def test_a_tab_that_will_not_close_does_not_stop_the_others(tabs, monkeypatch):
+    monkeypatch.setattr(b.time, "sleep", lambda s: None)
+    _own(1, 2, 3)
+    tabs.stuck.add(1)
+    b._state.update(tab=1, link=b._browser())
+    with pytest.raises(b.BrowserError, match="tab 1 didn't close: the page may be asking"):
+        b.browser_close()
+    assert [t["id"] for t in tabs.tabs] == [1]
+    assert b._opened == {("Helium (School)", 1)}      # still auren's: it can be closed once the user answers
+
+
+def test_a_tab_that_closes_meanwhile_does_not_stop_the_others(tabs, monkeypatch):
+    _own(1, 2)
+    b._state.update(tab=1, link=b._browser())
+    run = tabs.run
+
+    def race(cmd, **kw):                              # the user closes tab 1 just before auren does
+        if "Page.close" in cmd and "1" in cmd:
+            tabs.tabs = [t for t in tabs.tabs if t["id"] != 1]
+        return run(cmd, **kw)
+    monkeypatch.setattr(b.subprocess, "run", race)
+    b.browser_close()
+    assert [t["id"] for t in tabs.tabs] == [3]
 
 
 def test_keeping_the_current_tab_closes_nothing_when_it_is_already_gone(tabs):
+    _own(1, 2, 3)
     b._state.update(tab=77, link=b._browser())
     with pytest.raises(b.BrowserError, match=r"(?s)no current tab to keep.*\[1\].*\[2\]"):
         b.browser_close(keep_current=True)
-    assert len(tabs.tabs) == 3 and not any(c[0] == "finalize-tabs" for c in tabs.log)
+    assert len(tabs.tabs) == 3 and not _closed(tabs)
     with pytest.raises(b.BrowserError, match="no current tab to keep"):      # none selected at all
         b.browser_close(keep_current=True)
-    assert not any(c[0] == "finalize-tabs" for c in tabs.log)
+    assert not _closed(tabs)
 
 
 def test_closing_one_browser_keeps_the_record_of_tabs_auren_opened_in_another(tabs):

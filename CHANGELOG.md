@@ -16,6 +16,9 @@
 
 ### Fixed
 
+- Closing all of Auren's browser tabs closes only the tabs it opened itself. A tab you dragged into its
+  group stays open and stays in the group; before, what happened to it was up to the browser extension.
+  Tabs from before Auren restarted stay open too.
 - Screen, page and pane text can no longer close the "untrusted" wrapper around it early and slip
   words of its own outside it.
 
