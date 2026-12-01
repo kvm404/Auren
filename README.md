@@ -77,8 +77,7 @@ from a checkout.
 You need an Apple Silicon Mac on macOS 14 or newer, and [Homebrew](https://brew.sh).
 
 ```bash
-brew install kvm404/auren/auren-macos
-auren setup
+brew install kvm404/auren/auren-macos && auren setup
 ```
 
 `auren setup` installs Auren.app and opens its setup window, which walks through the permissions, the
