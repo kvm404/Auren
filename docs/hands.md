@@ -7,7 +7,7 @@ The tools the brain uses to act. Each group is a Python module in `src/auren/han
 | System profile (what the brain knows) | `src/auren/profile/` ([system-profile.md](system-profile.md)) | ✅ |
 | herdr: coding agents and commands in panes | `hands/herdr.py` | ✅ |
 | Desktop and system: apps, windows, screenshots, volume, media, reminders | `hands/desktop.py` | ✅ |
-| Spotify: play, search and now-playing through D-Bus plus one colour-found click | `hands/spotify.py` | ✅ |
+| Spotify: play, search and now-playing through D-Bus plus one colour-found click; the web player (a web app) through its quick search | `hands/spotify.py` | ✅ |
 | Screen control: see the screen, mouse and keyboard (fallback) | `hands/screen.py` | ✅ |
 | Browser (the user's real Chromium browser via Open Browser Use), routines | `hands/browser.py`, `~/.config/auren/routines/` | ✅ |
 
@@ -376,3 +376,23 @@ Top result's round green play button by colour in a screenshot of the window (la
 clicks it once, then reads MPRIS to confirm the track changed. `now_playing` and `open <spotify: link>`
 are also there; pause, resume, next and previous stay on `media`. Known gap: picking a Connect device
 (Echo Dot) is still screen-driven, since MPRIS can't do it.
+
+**The web player (2026-12-02).** Without the app, Spotify is often an Omarchy web app (`open.spotify.com` in a
+browser app window), and `spotify_play` used to start it and then wait 30 s for the app's MPRIS name, which a
+web app never has: "Spotify didn't start", twice, a minute in all. Now it uses the app when it is running or
+installed (and starts the app itself, not the web app of the same name), else the web player:
+
+- It brings the web app's window to the front (starting it if it isn't open), moves the pointer to the
+  window's left edge (a pointer over the quick search's list picks the row under it), then Ctrl+K and the
+  words pasted in one `wtype` run. Each `wtype` run is a new virtual keyboard, and Chromium takes that as the
+  focus leaving: the quick search closed before a separate paste reached it.
+- Shift+Enter ("Play" in the quick search) plays the first match. It does nothing until the matches are in,
+  so it is pressed again 2 s later, and the words are pasted again once if that did nothing either. It goes
+  through Auren's own virtual keyboard (`press_code`), which stays: Enter and Shift are the same keys in
+  every layout. Escape closes the box after.
+- The window title says what plays ("Song • Artist", else the page's name): that's the check, and
+  `now_playing`. Spotify's search results page shows the Top result's play button only on hover, which is
+  why the button isn't used here. `open` with a `spotify:` link isn't possible in the web player.
+- Checked live in a logged-in web player (Helium): songs, a playlist ("party beats" plays its first song,
+  and the result says the name doesn't match), already playing, and starting from closed. 7–8 s a request,
+  11 s from closed.

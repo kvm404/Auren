@@ -28,9 +28,12 @@ no command line.
   goes through press_code instead: wtype's keys sit on made-up keycodes, and Chromium reads the keycode
   for Ctrl+1..9, so wtype's Ctrl+2 did nothing in Brave (or picked tab 1 when it landed on KEY_1's code).
   If the virtual keyboard can't be created, fall back to wtype before any keys have been sent.
-- press_code(): a shortcut by physical key (modifiers and digits), from the virtual keyboard. `wtype`
-  uploads its own keymap, so apps that read which key was pressed (event.code) rather than what it
-  typed see the wrong key: Excalidraw's Shift+2 is one.
+- press_code(): a shortcut by physical key (modifiers with a digit, Enter or Escape), from the virtual
+  keyboard. `wtype` uploads its own keymap, so apps that read which key was pressed (event.code) rather
+  than what it typed see the wrong key: Excalidraw's Shift+2 is one.
+- Each `wtype` run is a new virtual keyboard, and Chromium apps take that as their focus leaving for a
+  moment: a popup that closes when it loses focus (Spotify's quick search) closes. paste_after() presses a
+  key and pastes in one run; keys after that go through the virtual keyboard, which stays.
 """
 
 from __future__ import annotations
@@ -297,6 +300,7 @@ _HOLD = {"shift": "KEY_LEFTSHIFT", "ctrl": "KEY_LEFTCTRL", "control": "KEY_LEFTC
 
 
 _DIGITS = {str(d): f"KEY_{d}" for d in range(10)}
+_PHYSICAL = {**_DIGITS, "enter": "KEY_ENTER", "escape": "KEY_ESC"}       # the same key in every layout
 
 
 def _keys():
@@ -308,12 +312,20 @@ def _keys():
         from evdev import ecodes as e
         from evdev.uinput import UInputError
         try:
-            _keyboard = UInput({e.EV_KEY: [getattr(e, k) for k in sorted({*_HOLD.values(), *_DIGITS.values()})]},
+            _keyboard = UInput({e.EV_KEY: [getattr(e, k) for k in sorted({*_HOLD.values(), *_PHYSICAL.values()})]},
                                name="auren-virtual-keys")
         except (OSError, UInputError) as err:
             raise _KeyboardUnavailable(f"can't create a virtual keyboard via /dev/uinput: {err}") from None
         time.sleep(0.6)
     return _keyboard
+
+
+def keys_ready() -> None:
+    """Make the virtual keyboard now, before keys that depend on a popup staying open: right after it was made,
+    a Ctrl+K from wtype opened nothing in Spotify's web player."""
+    if _keyboard is None:
+        _keys()
+        time.sleep(1.4)
 
 
 def _glide(dev, tx: int, ty: int, steps: int, duration: float) -> None:
@@ -421,13 +433,14 @@ TERMINALS = frozenset({
 
 
 def press_code(combo: str) -> str:
-    """A shortcut by physical key position, such as 'shift+2', from the virtual keyboard (modifiers and
-    digits only). Digits sit on the same keys in every layout, so this is safe whatever the user's layout."""
+    """A shortcut by physical key position, such as 'shift+2' or 'shift+enter', from the virtual keyboard
+    (modifiers with a digit, Enter or Escape). These sit on the same keys in every layout, so this is safe
+    whatever the user's layout."""
     from evdev import ecodes as e
     parts = [p.strip().lower() for p in combo.split("+") if p.strip()]
-    if not parts or parts[-1] not in _DIGITS or any(p not in _HOLD for p in parts[:-1]):
-        raise ScreenError(f"press_code takes modifiers and a digit, like shift+2, not {combo!r}")
-    mods, key = [getattr(e, _HOLD[p]) for p in parts[:-1]], getattr(e, _DIGITS[parts[-1]])
+    if not parts or parts[-1] not in _PHYSICAL or any(p not in _HOLD for p in parts[:-1]):
+        raise ScreenError(f"press_code takes modifiers and a digit, Enter or Escape, like shift+2, not {combo!r}")
+    mods, key = [getattr(e, _HOLD[p]) for p in parts[:-1]], getattr(e, _PHYSICAL[parts[-1]])
     _refocus()
     with _lock:
         kb = _keys()
@@ -440,6 +453,23 @@ def press_code(combo: str) -> str:
             for c in (key, *reversed(mods)):
                 kb.write(e.EV_KEY, c, 0); kb.syn()
     return f"pressed {combo}"
+
+
+def paste_after(combo: str, text: str) -> None:
+    """Press a shortcut, then paste text, in one wtype run: for a box the shortcut opens that closes when the
+    focus leaves it (a second run would close it first). Keys after that: press_code."""
+    _refocus()
+    saved = clipboard.save()
+    try:
+        clipboard.copy(text.encode(), clipboard.TEXT)
+    except clipboard.ClipboardError as err:
+        raise ScreenError(f"can't paste: {err}") from None
+    try:
+        time.sleep(0.05)
+        _sh(["wtype", *_wtype_keys(combo), "-s", "700", "-M", "ctrl", "-k", "v", "-m", "ctrl"])
+        time.sleep(0.4)                       # the app reads the clipboard after the key: don't swap it out yet
+    finally:
+        clipboard.restore(saved, ours=text.encode())
 
 
 def type_text(text: str) -> str:
@@ -488,16 +518,22 @@ def press_keys(combo: str) -> str:
             return press_code(combo)
         except _KeyboardUnavailable:
             pass                          # no keys were sent: the existing wtype path is safe to try
-    key = _KEY_NAMES.get(parts[-1].lower(), parts[-1])
     _refocus()
-    cmd = ["wtype"]
-    for m in mods:
-        cmd += ["-M", m]
-    cmd += ["-k", key]
-    for m in reversed(mods):
-        cmd += ["-m", m]
-    _sh(cmd)
+    _sh(["wtype", *_wtype_keys(combo)])
     return f"pressed {combo}"
+
+
+def _wtype_keys(combo: str) -> list[str]:
+    """wtype's arguments for a key or shortcut ('Enter', 'ctrl+k'): modifiers down, the key, modifiers up."""
+    parts = [p.strip() for p in combo.split("+") if p.strip()]
+    mods = [_MODS[p.lower()] for p in parts[:-1]]
+    args = []
+    for m in mods:
+        args += ["-M", m]
+    args += ["-k", _KEY_NAMES.get(parts[-1].lower(), parts[-1])]
+    for m in reversed(mods):
+        args += ["-m", m]
+    return args
 
 
 if sys.platform == "darwin":

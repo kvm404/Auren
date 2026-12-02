@@ -579,10 +579,10 @@ def media(action: str) -> str:
 
 @tool(lock=SCREEN)
 def spotify_play(action: str, query: str = "") -> str:
-    """Spotify desktop app, without typing or clicking around. action "play" with query (song, artist, album or
-    playlist, e.g. "Dilruba Dilnasheen Rito Riba") starts the best match and reports what is now playing;
-    "search" only shows the results; "now_playing" says what is on; "open" with a spotify: link opens it.
-    Starts Spotify if it is closed. Use this instead of look_at_screen, click_at and type_text for Spotify;
+    """Spotify (the desktop app, or the web player when Spotify is a web app), without clicking around. action
+    "play" with query (song, artist, album or playlist, e.g. "Dilruba Dilnasheen Rito Riba") starts the best
+    match and reports what is now playing; "search" only shows the results; "now_playing" says what is on;
+    "open" with a spotify: link opens it (the app only). Starts Spotify if it is closed. Use this instead of look_at_screen, click_at and type_text for Spotify;
     pause, resume, next and previous are the media tool."""
     return _run(spotify.act, action, query)
 

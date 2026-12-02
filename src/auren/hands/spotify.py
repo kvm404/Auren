@@ -10,6 +10,15 @@ identical icons. So this talks to the desktop client the way Spotify itself supp
 - The results page's "Top result" card always has a round green play button. It is found by colour in a
   screenshot of the window (so window size and sidebars don't matter) and clicked once.
 - Whether it worked is read back from MPRIS (the track changed), not from a screenshot.
+
+Without the desktop app, Spotify is often an Omarchy web app: the web player (open.spotify.com) in a browser
+app window. That has no `spotify` MPRIS name and takes no `spotify:` links, so it goes through Spotify's own
+quick search, by keys (checked live in the web player, 2026-12-02):
+
+- Ctrl+K opens the quick search, the words are pasted in (in the same wtype run: the box closes when the
+  focus leaves, see screen.py), and Shift+Enter plays the first match. It does nothing until the matches
+  have come, so it is pressed again until something plays. Escape then closes the box.
+- The window title says what plays ("Song • Artist"), and otherwise names the page. That is how it checks.
 """
 
 from __future__ import annotations
@@ -72,7 +81,7 @@ def _describe(n: dict) -> str:
 def ensure_running() -> None:
     """Start Spotify if it isn't running (and wait for its media service), then show its window."""
     if not running():
-        desktop.launch_app("Spotify")
+        _start_app()
         for _ in range(60):
             if running():
                 break
@@ -193,11 +202,154 @@ def search(query: str) -> str:
     return f"Spotify is showing search results for '{query}'"
 
 
+# --- which Spotify: the desktop app, or the web player as a web app ------------------------------------
+
+WEB = "open.spotify.com"        # in a web app window's class: chrome-open.spotify.com__-Default, brave-…
+
+
+def _entries() -> tuple[dict | None, dict | None]:
+    """The desktop app's launcher and the Spotify web app's (either can be None)."""
+    apps = desktop.Profile().static()["apps"]
+    app = next((a for a in apps.get("apps", []) if "spotify" in f"{a['id']} {a['name']}".lower()), None)
+    web = next((a for a in apps.get("webapps", []) if WEB in a.get("url", "")), None)
+    return app, web
+
+
+def _which() -> str:
+    """"app" when the desktop app is running or installed (it does more: links, MPRIS), else "web"."""
+    if running():
+        return "app"
+    app, web = _entries()
+    if app:
+        return "app"
+    if web:
+        return "web"
+    raise SpotifyError("Spotify isn't installed: there's neither the app nor a Spotify web app")
+
+
+def _start_app() -> None:
+    """Start the desktop app itself. launch_app("Spotify") would open a Spotify web app if there is one too:
+    web apps come first, and the web app's window answers to "Spotify" as well."""
+    app, _ = _entries()
+    if app is None:
+        raise SpotifyError("the Spotify app isn't installed")
+    desktop.spawn(["uwsm-app", "--", f"{app['id']}.desktop"])
+
+
+def _web_window() -> dict | None:
+    return next((w for w in desktop.windows() if w.get("mapped", True)
+                 and WEB in f"{w.get('class', '')} {w.get('initialClass', '')}"), None)
+
+
+def _title() -> str:
+    return (_web_window() or {}).get("title", "")
+
+
+def _playing(title: str) -> tuple[str, str] | None:
+    """(song, artist) from the web player's title while it plays ("Song • Artist"), else None."""
+    m = None if "spotify" in title.lower() else re.match(r"^(.+?) • (.+)$", title)
+    return (m.group(1).strip(), m.group(2).strip()) if m else None
+
+
+def _web_open() -> dict:
+    """The web player's window: started and loaded if it isn't open, in front and taking the keys."""
+    w = _web_window()
+    if w is None:
+        _, web = _entries()
+        if web is None:
+            raise SpotifyError("there's no Spotify web app to open")
+        desktop.hide_scratchpad()
+        desktop.spawn(["omarchy-launch-webapp", web["url"]])
+        for _ in range(100):           # 25 s: the browser may have to start first
+            time.sleep(0.25)
+            w = _web_window()
+            if w and "spotify" in w.get("title", "").lower():
+                break
+        else:
+            raise SpotifyError("Spotify's web player didn't open")
+        time.sleep(3)                  # the player is still loading after its title is set: keys would be lost
+        w = _web_window() or w
+    ws = (w.get("workspace") or {}).get("id")
+    if ws is not None and ws < 0:
+        raise SpotifyError("Spotify's window is hidden (scratchpad)")
+    screen.focus(w["address"])
+    x, y = w["at"]
+    screen.hover(x + 8, y + w["size"][1] // 2)       # not over the quick search's list: that picks the row under it
+    return w
+
+
+def _words(text: str) -> set[str]:
+    return {w for w in re.findall(r"\w+", text.lower()) if len(w) > 2}
+
+
+def _started(before: str, query: str) -> tuple[str, str] | None:
+    """What plays now, if it changed since `before`, or already was what `query` asks for."""
+    title = _title()
+    now = _playing(title)
+    return now if now and (title != before or _words(query) & _words(" ".join(now))) else None
+
+
+def web_play(query: str) -> str:
+    """Play the first match for `query` in the web player, from its quick search (Shift+Enter plays)."""
+    before = _web_open().get("title", "")
+    screen.keys_ready()
+    now = None
+    for attempt in range(2):           # the box can close before the words land in it: one more go
+        if attempt:
+            screen.press_code("escape")
+        screen.paste_after("ctrl+k", query)
+        for i in range(8):             # 4 s. Shift+Enter does nothing until the matches are in: pressed twice,
+            time.sleep(0.5)            # never once it plays (it would start over). It plays about 1.5 s later.
+            now = _started(before, query)
+            if now:
+                break
+            if i % 4 == 0:
+                screen.press_code("shift+enter")
+        if now:
+            break
+    screen.press_code("escape")        # the quick search stays open after it plays
+    if not now:
+        still = _playing(_title())
+        if still:          # the first match may be what was playing (it starts over), or there was no match
+            return (f"error: Spotify's web player is still playing {still[0]} by {still[1]}: either that is what "
+                    f"'{query}' finds, or it found nothing. Use look_at_screen to see")
+        return (f"error: Spotify's web player didn't start anything for '{query}' (its title is '{_title()}'). It "
+                "may have found nothing, or want the user to log in: use look_at_screen")
+    song, artist = now
+    if _title() == before:
+        return f"Spotify's web player was already playing {song} by {artist}, which matches '{query}'"
+    out = f"now playing in Spotify's web player: {song} by {artist}, the first match for '{query}'"
+    if _words(query) & _words(f"{song} {artist}"):
+        return out
+    return out + (". Its name doesn't say so, so the match may be a playlist or album that starts with it: "
+                  "tell the user what is playing")
+
+
+def _web_act(action: str, query: str) -> str:
+    if action in ("play", "search_and_play"):
+        return web_play(" ".join(query.split()))
+    if action == "search":
+        _web_open()
+        screen.keys_ready()
+        screen.paste_after("ctrl+k", query)
+        return f"Spotify's quick search is showing the matches for '{query}' (nothing is playing yet)"
+    if action in ("now_playing", "status"):
+        if _web_window() is None:
+            return "Spotify isn't open"
+        now = _playing(_title())
+        return f"playing: {now[0]} by {now[1]}" if now else "nothing is playing in Spotify's web player"
+    raise SpotifyError("Spotify here is the web player, which can't open spotify: links: play by name instead")
+
+
 def act(action: str, query: str = "") -> str:
     action = action.lower().strip()
+    if action not in ("play", "search_and_play", "search", "now_playing", "status", "open"):
+        raise SpotifyError("action must be play, search, now_playing or open")
+    if action in ("play", "search_and_play") and not query.strip():
+        raise SpotifyError("play needs what to play (a song, artist, album or playlist), or use the media tool to resume")
+    if _which() == "web":
+        return _web_act(action, query)
     if action in ("play", "search_and_play"):
-        if not query:
-            raise SpotifyError("play needs what to play (a song, artist, album or playlist), or use the media tool to resume")
         return play(query)
     if action == "search":
         return search(query)
@@ -207,7 +359,6 @@ def act(action: str, query: str = "") -> str:
         ensure_running()
         open_uri(query)
         return f"opened {query} in Spotify"
-    raise SpotifyError("action must be play, search, now_playing or open")
 
 
 if sys.platform == "darwin":

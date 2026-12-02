@@ -202,3 +202,25 @@ def test_without_wl_copy_a_line_break_isnt_typed_as_enter(monkeypatch):
         screen.type_text("hi\nsent already")
     assert keys == []
     assert "typed 2 characters" in screen.type_text("hi")
+
+
+def test_a_shortcut_and_a_paste_go_in_one_wtype_run(monkeypatch):
+    # a second run is a new virtual keyboard: Spotify's quick search, opened by the first, closed on it
+    board = _Clipboard("text/plain", data=b"theirs")
+    keys = _paste_env(monkeypatch, board)
+    screen.paste_after("ctrl+k", "lofi beats")
+    assert keys == [["wtype", "-M", "ctrl", "-k", "k", "-m", "ctrl", "-s", "700", "-M", "ctrl", "-k", "v", "-m", "ctrl"]]
+    assert board.pasted == ["lofi beats"] and board.data == b"theirs"
+
+
+def test_enter_and_escape_go_by_physical_key_too(monkeypatch):
+    from evdev import ecodes as e
+    sent = []
+    board = type("K", (), {"write": lambda self, kind, code, value: sent.append((code, value)), "syn": lambda self: None})()
+    monkeypatch.setattr(screen, "_keys", lambda: board)
+    monkeypatch.setattr(screen, "_refocus", lambda: None)
+    monkeypatch.setattr(screen.time, "sleep", lambda s: None)
+    screen.press_code("shift+enter")
+    assert sent == [(e.KEY_LEFTSHIFT, 1), (e.KEY_ENTER, 1), (e.KEY_ENTER, 0), (e.KEY_LEFTSHIFT, 0)]
+    with pytest.raises(screen.ScreenError, match="a digit, Enter or Escape"):
+        screen.press_code("ctrl+k")                       # a letter is a different key in another layout

@@ -4,6 +4,13 @@ from PIL import Image, ImageDraw
 from auren.hands import spotify as sp
 
 GREEN = (30, 215, 96)
+WHICH = sp._which
+
+
+@pytest.fixture(autouse=True)
+def desktop_app(monkeypatch):
+    """The desktop app's path, unless a test says otherwise (this machine may have the web app)."""
+    monkeypatch.setattr(sp, "_which", lambda: "app")
 
 
 def page(w=800, h=600, disc=(600, 120, 24), strip=True):
@@ -112,3 +119,176 @@ def test_search_link_escapes_slashes(monkeypatch):
 def test_spotify_play_is_hidden_without_mouse_control():
     from auren.integrations import INTEGRATIONS
     assert "spotify_play" in INTEGRATIONS["screen"].tools
+
+
+# --- which Spotify ------------------------------------------------------------------------------------------
+
+APP = {"name": "Spotify", "id": "spotify"}
+WEBAPP = {"name": "Spotify", "id": "Spotify", "url": "https://open.spotify.com/", "wmclass": "chrome-open.spotify.com__-Default"}
+
+
+def installed(monkeypatch, apps=(), webapps=(), running=False):
+    from auren.hands import desktop
+    profile = type("P", (), {"static": lambda self: {"apps": {"apps": list(apps), "webapps": list(webapps), "tuis": []}}})
+    monkeypatch.setattr(desktop, "Profile", profile)
+    monkeypatch.setattr(sp, "running", lambda: running)
+    monkeypatch.setattr(sp, "_which", WHICH)          # the real one, not the fixture's
+
+
+@pytest.mark.parametrize("apps, webapps, running, want", [
+    ([APP], [WEBAPP], False, "app"),        # both: the app does more (links, MPRIS)
+    ([], [WEBAPP], False, "web"),
+    ([], [WEBAPP], True, "app"),            # the app is running after all (installed some other way)
+    ([APP], [], False, "app"),
+])
+def test_the_app_is_used_when_there_is_one_else_the_web_player(monkeypatch, apps, webapps, running, want):
+    installed(monkeypatch, apps, webapps, running)
+    assert sp._which() == want
+
+
+def test_without_either_it_says_spotify_is_not_installed(monkeypatch):
+    other = {"name": "YT Music", "id": "YT Music", "url": "https://music.youtube.com/"}
+    installed(monkeypatch, [], [other])
+    with pytest.raises(sp.SpotifyError, match="isn't installed"):
+        sp._which()
+
+
+def test_the_app_itself_is_started_not_the_web_app_of_the_same_name(monkeypatch):
+    from auren.hands import desktop
+    installed(monkeypatch, [APP], [WEBAPP])
+    started = []
+    monkeypatch.setattr(desktop, "spawn", started.append)
+    sp._start_app()
+    assert started == [["uwsm-app", "--", "spotify.desktop"]]
+
+
+# --- the web player -----------------------------------------------------------------------------------------
+
+@pytest.mark.parametrize("title, want", [
+    ("Fan Season • Unmade Bed", ("Fan Season", "Unmade Bed")),
+    ("Bohemian Rhapsody - Remastered 2011 • Queen", ("Bohemian Rhapsody - Remastered 2011", "Queen")),
+    ("PARTY - Club Beats - playlist by maxba | Spotify", None),
+    ("Spotify - Web Player: Listen to Music, Podcasts, and Audiobooks Online", None),
+    ("", None),
+])
+def test_the_window_title_says_what_plays(title, want):
+    assert sp._playing(title) == want
+
+
+class WebPlayer:
+    """The web app's window: its title follows the keys sent to it. Shift+Enter plays `plays` once the quick search
+    has had `ready` presses (the first ones come before the matches are in)."""
+
+    def __init__(self, monkeypatch, title="Spotify - Web Player: Listen to Music", plays="Song • Artist", ready=1):
+        from auren.hands import screen
+        self.title, self.plays, self.ready = title, plays, ready
+        self.log = []
+        monkeypatch.setattr(sp, "_which", lambda: "web")
+        monkeypatch.setattr(sp, "_web_window", lambda: {"address": "0xw", "title": self.title, "at": (10, 20),
+                                                        "size": (1000, 500), "workspace": {"id": 5}})
+        monkeypatch.setattr(screen, "focus", lambda a: self.log.append(("focus", a)))
+        monkeypatch.setattr(screen, "hover", lambda x, y: self.log.append(("hover", x, y)))
+        monkeypatch.setattr(screen, "keys_ready", lambda: self.log.append("keys_ready"))
+        monkeypatch.setattr(screen, "paste_after", lambda combo, text: self.log.append((combo, text)))
+        monkeypatch.setattr(screen, "press_code", self.press)
+        monkeypatch.setattr(sp.time, "sleep", lambda s: None)
+
+    def press(self, combo):
+        self.log.append(combo)
+        if combo == "shift+enter":
+            self.ready -= 1
+            if self.ready <= 0 and self.plays:
+                self.title = self.plays
+
+    @property
+    def presses(self):
+        return self.log.count("shift+enter")
+
+
+def test_the_web_player_plays_the_first_match_of_its_quick_search(monkeypatch):
+    p = WebPlayer(monkeypatch, plays="Thunderstruck • AC/DC")
+    out = sp.act("play", "  thunderstruck   ACDC ")
+    assert p.log == [("focus", "0xw"), ("hover", 18, 270), "keys_ready", ("ctrl+k", "thunderstruck ACDC"),
+                     "shift+enter", "escape"]          # pressed once: it is checked before pressing again
+    assert out == "now playing in Spotify's web player: Thunderstruck by AC/DC, the first match for 'thunderstruck ACDC'"
+
+
+def test_shift_enter_is_pressed_again_until_the_matches_are_in(monkeypatch):
+    p = WebPlayer(monkeypatch, plays="Fan Season • Unmade Bed", ready=2)
+    out = sp.act("play", "lofi beats")
+    assert p.presses == 2 and p.log[-1] == "escape"
+    assert "Fan Season by Unmade Bed" in out and "playlist or album" in out      # a playlist's first song
+
+
+def test_nothing_playing_after_it_all_is_an_error_and_the_box_is_closed(monkeypatch):
+    p = WebPlayer(monkeypatch, plays="")
+    out = sp.act("play", "zzqx")
+    assert out.startswith("error: Spotify's web player didn't start anything for 'zzqx'") and "log in" in out
+    assert p.presses == 4 and p.log[-1] == "escape"
+    assert p.log.count(("ctrl+k", "zzqx")) == 2 and p.log.count("escape") == 2      # closed, typed again
+
+
+def test_words_lost_on_the_way_get_a_second_go(monkeypatch):
+    p = WebPlayer(monkeypatch, plays="Hells Bells • AC/DC", ready=3)     # the first two presses found no box
+    assert sp.act("play", "hells bells").startswith("now playing in Spotify's web player: Hells Bells by AC/DC")
+    assert p.log.count(("ctrl+k", "hells bells")) == 2 and p.presses == 3
+
+
+def test_what_already_plays_and_matches_is_not_started_over(monkeypatch):
+    p = WebPlayer(monkeypatch, title="Thunderstruck • AC/DC", plays="Thunderstruck • AC/DC")
+    out = sp.act("play", "thunderstruck")
+    assert p.presses == 0 and out == "Spotify's web player was already playing Thunderstruck by AC/DC, which matches 'thunderstruck'"
+
+
+def test_a_song_still_playing_is_not_called_the_match(monkeypatch):
+    p = WebPlayer(monkeypatch, title="Fan Season • Unmade Bed", plays="Fan Season • Unmade Bed")
+    out = sp.act("play", "lofi beats")          # the same playlist again, or no match: it can't tell which
+    assert out.startswith("error: Spotify's web player is still playing Fan Season by Unmade Bed: either that is")
+    assert p.presses == 4
+
+
+def test_while_something_plays_it_switches_to_the_new_song(monkeypatch):
+    WebPlayer(monkeypatch, title="Fan Season • Unmade Bed", plays="Thunderstruck • AC/DC")
+    assert sp.act("play", "thunderstruck").startswith("now playing in Spotify's web player: Thunderstruck by AC/DC")
+
+
+def test_search_shows_the_matches_without_playing(monkeypatch):
+    p = WebPlayer(monkeypatch)
+    assert "showing the matches for 'party'" in sp.act("search", "party")
+    assert p.presses == 0 and ("ctrl+k", "party") in p.log
+
+
+def test_now_playing_and_links_in_the_web_player(monkeypatch):
+    p = WebPlayer(monkeypatch, title="Thunderstruck • AC/DC")
+    assert sp.act("now_playing") == "playing: Thunderstruck by AC/DC"
+    p.title = "PARTY - Club Beats - playlist by maxba | Spotify"
+    assert sp.act("now_playing") == "nothing is playing in Spotify's web player"
+    with pytest.raises(sp.SpotifyError, match="can't open spotify: links"):
+        sp.act("open", "spotify:track:abc")
+
+
+def test_the_web_player_is_started_when_it_is_not_open(monkeypatch):
+    from auren.hands import desktop, screen
+    installed(monkeypatch, [], [WEBAPP])
+    wins, started, log = [], [], []
+
+    def spawn(cmd):
+        started.append(cmd)
+        wins.append({"address": "0xn", "class": "chrome-open.spotify.com__-Default", "title": "Spotify - Web Player",
+                     "workspace": {"id": 1}, "at": (0, 0), "size": (800, 600)})
+    monkeypatch.setattr(desktop, "spawn", spawn)
+    monkeypatch.setattr(desktop, "windows", lambda: list(wins))
+    monkeypatch.setattr(desktop, "hide_scratchpad", lambda: False)
+    monkeypatch.setattr(screen, "focus", log.append)
+    monkeypatch.setattr(screen, "hover", lambda x, y: None)
+    monkeypatch.setattr(sp.time, "sleep", lambda s: None)
+    assert sp._web_open()["address"] == "0xn"
+    assert started == [["omarchy-launch-webapp", "https://open.spotify.com/"]] and log == ["0xn"]
+
+
+def test_a_web_player_in_the_scratchpad_is_not_typed_into(monkeypatch):
+    WebPlayer(monkeypatch)
+    monkeypatch.setattr(sp, "_web_window", lambda: {"address": "0xw", "title": "t", "at": (0, 0), "size": (9, 9),
+                                                    "workspace": {"id": -98}})
+    with pytest.raises(sp.SpotifyError, match="scratchpad"):
+        sp.act("play", "x")

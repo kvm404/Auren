@@ -18,6 +18,9 @@
 - Closing all of Auren's browser tabs closes only the tabs it opened itself. A tab you dragged into its
   group stays open and stays in the group; before, what happened to it was up to the browser extension.
   Tabs from before Auren restarted stay open too.
+- **Spotify as a web app works.** Without the Spotify app, Omarchy can have Spotify as a web app, and asking
+  to play something used to wait a minute and then say Spotify didn't start. Auren now plays it in the web
+  player, through Spotify's quick search, and says what's playing. With both installed, it uses the app.
 - Screen, page and pane text can no longer close the "untrusted" wrapper around it early and slip
   words of its own outside it.
 
