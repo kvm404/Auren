@@ -158,8 +158,22 @@ def test_the_app_itself_is_started_not_the_web_app_of_the_same_name(monkeypatch)
     installed(monkeypatch, [APP], [WEBAPP])
     started = []
     monkeypatch.setattr(desktop, "spawn", started.append)
+    monkeypatch.setattr(desktop, "hide_scratchpad", lambda: started.append("scratchpad hidden"))
     sp._start_app()
-    assert started == [["uwsm-app", "--", "spotify.desktop"]]
+    assert started == ["scratchpad hidden", ["uwsm-app", "--", "spotify.desktop"]]
+
+
+def test_on_macos_it_is_always_the_app_started_the_mac_way(monkeypatch):
+    from auren.hands import desktop
+    monkeypatch.setattr(sp.sys, "platform", "darwin")
+    monkeypatch.setattr(sp, "_which", WHICH)
+    monkeypatch.setattr(sp, "running", lambda: False)
+    monkeypatch.setattr(desktop, "Profile", lambda: pytest.fail("the Linux app list isn't read on a Mac"))
+    launched = []
+    monkeypatch.setattr(desktop, "launch_app", launched.append)
+    assert sp._which() == "app"
+    sp._start_app()
+    assert launched == ["Spotify"]
 
 
 # --- the web player -----------------------------------------------------------------------------------------
@@ -168,6 +182,7 @@ def test_the_app_itself_is_started_not_the_web_app_of_the_same_name(monkeypatch)
     ("Fan Season • Unmade Bed", ("Fan Season", "Unmade Bed")),
     ("Bohemian Rhapsody - Remastered 2011 • Queen", ("Bohemian Rhapsody - Remastered 2011", "Queen")),
     ("PARTY - Club Beats - playlist by maxba | Spotify", None),
+    ("Song - Spotify Singles • Artist", ("Song - Spotify Singles", "Artist")),
     ("Spotify - Web Player: Listen to Music, Podcasts, and Audiobooks Online", None),
     ("", None),
 ])
@@ -237,7 +252,20 @@ def test_words_lost_on_the_way_get_a_second_go(monkeypatch):
 def test_what_already_plays_and_matches_is_not_started_over(monkeypatch):
     p = WebPlayer(monkeypatch, title="Thunderstruck • AC/DC", plays="Thunderstruck • AC/DC")
     out = sp.act("play", "thunderstruck")
-    assert p.presses == 0 and out == "Spotify's web player was already playing Thunderstruck by AC/DC, which matches 'thunderstruck'"
+    assert p.presses == 0 and out == "Spotify's web player is already playing Thunderstruck by AC/DC"
+
+
+def test_one_shared_word_is_not_what_was_asked_for(monkeypatch):
+    p = WebPlayer(monkeypatch, title="Love Story • Taylor Swift", plays="Love Me Do • The Beatles")
+    assert sp.act("play", "Love Me Do Beatles").startswith("now playing in Spotify's web player: Love Me Do by The Beatles")
+    assert p.presses == 1
+
+
+def test_a_song_ending_before_the_press_is_not_the_match(monkeypatch):
+    p = WebPlayer(monkeypatch, title="Fan Season • Unmade Bed", plays="")       # the search finds nothing
+    monkeypatch.setattr(sp.screen, "paste_after", lambda combo, text: setattr(p, "title", "Next Song • Unmade Bed"))
+    out = sp.act("play", "zzqx")                        # the playlist moved on while the matches loaded
+    assert out.startswith("error: Spotify's web player is still playing Next Song by Unmade Bed")
 
 
 def test_a_song_still_playing_is_not_called_the_match(monkeypatch):
@@ -254,7 +282,7 @@ def test_while_something_plays_it_switches_to_the_new_song(monkeypatch):
 
 def test_search_shows_the_matches_without_playing(monkeypatch):
     p = WebPlayer(monkeypatch)
-    assert "showing the matches for 'party'" in sp.act("search", "party")
+    assert sp.act("search", "party").endswith("showing the matches for 'party' (none of them was started)")
     assert p.presses == 0 and ("ctrl+k", "party") in p.log
 
 

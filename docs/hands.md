@@ -387,7 +387,9 @@ installed (and starts the app itself, not the web app of the same name), else th
   words pasted in one `wtype` run. Each `wtype` run is a new virtual keyboard, and Chromium takes that as the
   focus leaving: the quick search closed before a separate paste reached it.
 - Shift+Enter ("Play" in the quick search) plays the first match. It does nothing until the matches are in,
-  so it is pressed again 2 s later, and the words are pasted again once if that did nothing either. It goes
+  so it is pressed again 2.5 s later, and the words are pasted again once if that did nothing either. Only a
+  title change after a press counts (a song that ends on its own meanwhile isn't the match), and a song
+  already playing is left alone only if every word asked for is in its title ("Love Me Do" isn't "Love Story"). It goes
   through Auren's own virtual keyboard (`press_code`), which stays: Enter and Shift are the same keys in
   every layout. Escape closes the box after.
 - The window title says what plays ("Song • Artist", else the page's name): that's the check, and

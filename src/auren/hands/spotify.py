@@ -217,7 +217,7 @@ def _entries() -> tuple[dict | None, dict | None]:
 
 def _which() -> str:
     """"app" when the desktop app is running or installed (it does more: links, MPRIS), else "web"."""
-    if running():
+    if sys.platform == "darwin" or running():
         return "app"
     app, web = _entries()
     if app:
@@ -230,9 +230,13 @@ def _which() -> str:
 def _start_app() -> None:
     """Start the desktop app itself. launch_app("Spotify") would open a Spotify web app if there is one too:
     web apps come first, and the web app's window answers to "Spotify" as well."""
+    if sys.platform == "darwin":
+        desktop.launch_app("Spotify")
+        return
     app, _ = _entries()
     if app is None:
         raise SpotifyError("the Spotify app isn't installed")
+    desktop.hide_scratchpad()          # it would open in the scratchpad, where _window() won't use it
     desktop.spawn(["uwsm-app", "--", f"{app['id']}.desktop"])
 
 
@@ -246,8 +250,10 @@ def _title() -> str:
 
 
 def _playing(title: str) -> tuple[str, str] | None:
-    """(song, artist) from the web player's title while it plays ("Song • Artist"), else None."""
-    m = None if "spotify" in title.lower() else re.match(r"^(.+?) • (.+)$", title)
+    """(song, artist) from the web player's title while it plays ("Song • Artist"), else None. Not playing, it
+    names the page: "Spotify - Web Player: …", "PARTY - Club Beats - playlist by maxba | Spotify"."""
+    page = title.startswith("Spotify") or title.endswith("| Spotify")
+    m = None if page else re.match(r"^(.+?) • (.+)$", title)
     return (m.group(1).strip(), m.group(2).strip()) if m else None
 
 
@@ -263,7 +269,7 @@ def _web_open() -> dict:
         for _ in range(100):           # 25 s: the browser may have to start first
             time.sleep(0.25)
             w = _web_window()
-            if w and "spotify" in w.get("title", "").lower():
+            if w and ("spotify" in w.get("title", "").lower() or _playing(w.get("title", ""))):
                 break
         else:
             raise SpotifyError("Spotify's web player didn't open")
@@ -282,28 +288,32 @@ def _words(text: str) -> set[str]:
     return {w for w in re.findall(r"\w+", text.lower()) if len(w) > 2}
 
 
-def _started(before: str, query: str) -> tuple[str, str] | None:
-    """What plays now, if it changed since `before`, or already was what `query` asks for."""
-    title = _title()
-    now = _playing(title)
-    return now if now and (title != before or _words(query) & _words(" ".join(now))) else None
+def _asked_for(query: str, now: tuple[str, str]) -> bool:
+    """Whether every word of the request is in what plays (not just one: "Love Me Do" isn't "Love Story")."""
+    want = _words(query)
+    return bool(want) and want <= _words(" ".join(now))
 
 
 def web_play(query: str) -> str:
     """Play the first match for `query` in the web player, from its quick search (Shift+Enter plays)."""
     before = _web_open().get("title", "")
+    playing = _playing(before)
+    if playing and _asked_for(query, playing):           # Shift+Enter would start it over
+        return f"Spotify's web player is already playing {playing[0]} by {playing[1]}"
     screen.keys_ready()
-    now = None
+    now, mark, pressed = None, before, False
     for attempt in range(2):           # the box can close before the words land in it: one more go
         if attempt:
             screen.press_code("escape")
         screen.paste_after("ctrl+k", query)
-        for i in range(8):             # 4 s. Shift+Enter does nothing until the matches are in: pressed twice,
-            time.sleep(0.5)            # never once it plays (it would start over). It plays about 1.5 s later.
-            now = _started(before, query)
+        for i in range(10):            # 5 s. Shift+Enter does nothing until the matches are in: pressed again
+            time.sleep(0.5)            # after 2.5 s, never once it plays. It plays about 1.5 s after.
+            title = _title()
+            now = _playing(title) if pressed and title != mark else None
             if now:
                 break
-            if i % 4 == 0:
+            if i % 5 == 0:             # what changes from here is the press's doing, not a song that just ended
+                mark, pressed = title, True
                 screen.press_code("shift+enter")
         if now:
             break
@@ -316,8 +326,6 @@ def web_play(query: str) -> str:
         return (f"error: Spotify's web player didn't start anything for '{query}' (its title is '{_title()}'). It "
                 "may have found nothing, or want the user to log in: use look_at_screen")
     song, artist = now
-    if _title() == before:
-        return f"Spotify's web player was already playing {song} by {artist}, which matches '{query}'"
     out = f"now playing in Spotify's web player: {song} by {artist}, the first match for '{query}'"
     if _words(query) & _words(f"{song} {artist}"):
         return out
@@ -332,7 +340,7 @@ def _web_act(action: str, query: str) -> str:
         _web_open()
         screen.keys_ready()
         screen.paste_after("ctrl+k", query)
-        return f"Spotify's quick search is showing the matches for '{query}' (nothing is playing yet)"
+        return f"Spotify's quick search is showing the matches for '{query}' (none of them was started)"
     if action in ("now_playing", "status"):
         if _web_window() is None:
             return "Spotify isn't open"
