@@ -839,7 +839,8 @@ def test_closing_all_tabs_leaves_one_the_user_dragged_into_the_group(tabs):
     _own(1, 3)
     b._state.update(tab=1, link=b._browser())
     out = b.browser_close()
-    assert out == "closed auren's browser tabs. Left open in auren's group, not opened by auren: 1"
+    assert out == (f"Closed:\n[1] Let's build GPT - YouTube — {YT}\n[3] Let's build GPT - YouTube — {YT}\n"
+                   f"Left open, in auren's group but not opened by auren:\n[2] 1706.03762 — {PAPER}")
     assert [t["id"] for t in tabs.tabs] == [2] and _closed(tabs) == [1, 3]
     # finalize-tabs takes what to keep, so a tab dragged in just before it would be closed
     assert not any(c[0] == "finalize-tabs" for c in tabs.log) and tabs.log[-1][0] == "turn-ended"
@@ -849,14 +850,16 @@ def test_closing_all_tabs_leaves_one_the_user_dragged_into_the_group(tabs):
 def test_closing_all_tabs_closes_nothing_when_auren_opened_none(tabs):
     b._state.update(tab=1, link=b._browser())
     out = b.browser_close()
-    assert out.startswith("no tabs to close that auren opened. Left open") and out.endswith(": 3") and not _closed(tabs)
+    assert out.startswith("No tabs to close that auren opened.\nLeft open") and out.count("\n[") == 3 and not _closed(tabs)
     assert [t["id"] for t in tabs.tabs] == [1, 2, 3]
 
 
 def test_the_kept_tab_is_the_users_from_then_on(tabs):
     _own(1, 2, 3)
     b._state.update(tab=2, link=b._browser())
-    assert b.browser_close(keep_current=True) == "closed auren's browser tabs (kept the current one)"
+    out = b.browser_close(keep_current=True)    # says which tab it kept: the brain once guessed the wrong one
+    assert out == (f"Closed:\n[1] Let's build GPT - YouTube — {YT}\n[3] Let's build GPT - YouTube — {YT}\n"
+                   f"Kept open (the current tab, the user's now):\n[2] 1706.03762 — {PAPER}")
     assert [t["id"] for t in tabs.tabs] == [2] and b._state["tab"] is None
     b.browser_close()                                 # a later close doesn't take the page the user was left
     assert [t["id"] for t in tabs.tabs] == [2]

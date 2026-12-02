@@ -926,7 +926,7 @@ def browser_close_tab(tab: str = "", browser: str = "") -> str:
 def browser_close(keep_current: bool = False) -> str:
     """Close the browser tabs auren opened (never the user's). keep_current=True leaves the last page open
     for the user to look at."""
-    return _run(web.browser_close, keep_current)
+    return _web(_run(web.browser_close, keep_current))
 
 
 @tool(repeatable=True)

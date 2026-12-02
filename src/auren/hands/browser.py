@@ -984,24 +984,28 @@ def browser_close(keep_current: bool = False) -> str:
     b = _state["link"] or _browser()
     if b.conn is None and _live(b) is None:      # nothing to close, and no reason to start the browser for it
         return "no auren tabs are open (the browser isn't connected)"
-    tabs = [t["id"] for t in _session_tabs(b)]
+    tabs = _session_tabs(b)
     kept = None
     if keep_current:
         # Only go on when the current tab is really still open.
-        if not _state["tab"] or _state["tab"] not in tabs:
+        if not _state["tab"] or not any(t["id"] == _state["tab"] for t in tabs):
             _state["tab"] = None
             raise BrowserError(f"no current tab to keep, so nothing was closed. {_tab_list(b)}")
-        kept = _state["tab"]
-    mine = [t for t in tabs if t != kept and (b.label(), t) in _opened]
-    _close(b, mine)
-    _opened.discard((b.label(), kept))      # left for the user: a later close doesn't take it
+        kept = next(t for t in tabs if t["id"] == _state["tab"])
+    mine = [t for t in tabs if t is not kept and (b.label(), t["id"]) in _opened]
+    others = [t for t in tabs if t is not kept and t not in mine]
+    _close(b, [t["id"] for t in mine])
+    if kept:
+        _opened.discard((b.label(), kept["id"]))      # left for the user: a later close doesn't take it
     _state["tab"] = None
     try:      # let go of the tabs left open, so the browser's "started debugging" bar goes away. Closes none.
         obu(b, "turn-ended")
     except BrowserError:
         pass
-    out = "closed auren's browser tabs" if mine else "no tabs to close that auren opened"
+    # Which tab is which, by name: the brain can't tell from the order it opened them.
+    out = "Closed:\n" + _fmt_tabs(b, mine, wrap=False) if mine else "No tabs to close that auren opened."
     if kept:
-        out += " (kept the current one)"
-    others = len(tabs) - len(mine) - bool(kept)
-    return out + (f". Left open in auren's group, not opened by auren: {others}" if others else "")
+        out += "\nKept open (the current tab, the user's now):\n" + _fmt_tabs(b, [kept], wrap=False)
+    if others:
+        out += "\nLeft open, in auren's group but not opened by auren:\n" + _fmt_tabs(b, others, wrap=False)
+    return out
