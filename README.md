@@ -1,7 +1,7 @@
 <h1 align="center">Auren</h1>
 
 <p align="center">
-  A voice assistant for Omarchy, and for macOS in preview.<br>
+  A voice assistant for Omarchy and macOS.<br>
   Talk to it, and it opens apps, plays music, messages friends and runs coding agents in herdr.<br>
   Talk to it from your Android phone too, at home or anywhere over Tailscale.
 </p>
@@ -39,7 +39,7 @@ Everything else is in the [changelog](CHANGELOG.md).
 
 ## Install
 
-Auren runs on [Omarchy](https://omarchy.org) and, as a preview, on Apple Silicon Macs. On both you
+Auren runs on [Omarchy](https://omarchy.org) and on Apple Silicon Macs. On both you
 need Claude Code or Codex, signed in, and an [AssemblyAI](https://www.assemblyai.com/) API key for
 speech to text.
 
@@ -50,7 +50,7 @@ yay -S auren
 auren
 ```
 
-**macOS (preview)** — Apple Silicon on macOS 14 or newer, with [Homebrew](https://brew.sh):
+**macOS** — Apple Silicon on macOS 14 or newer, with [Homebrew](https://brew.sh):
 
 ```bash
 brew install kvm404/auren/auren-macos && auren setup
@@ -71,7 +71,7 @@ Installed Auren before it was a package, with `./install.sh`? Run `yay -S auren`
 The [install guide](docs/install.md) covers optional extras, troubleshooting, removal, and installing
 from a checkout.
 
-### macOS (preview)
+### macOS
 
 `auren setup` installs Auren.app and opens its setup window, which walks through the permissions, the
 AssemblyAI key and the brain. Then press **Control+Option+A** to talk. `auren update` installs new
