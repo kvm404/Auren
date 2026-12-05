@@ -20,6 +20,7 @@ def test_rules_follow_the_integrations():
     assert "prompt_agent" not in bare and "browser_open" not in bare and "click_at" not in bare
     assert "opens the agent in a new terminal window" in bare and "can't move or click the mouse" in bare
     assert "unless they name another" in full and "unless they name another" in bare
+    assert "\"Open code\" is the OpenCode agent" in full and "\"Open code\" is the OpenCode agent" in bare
 
 
 def test_english_only_rules_preserve_the_snapshot_and_pending_confirmations():
