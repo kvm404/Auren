@@ -1,5 +1,14 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+
+- **Starting a coding agent works again after a reboot on Omarchy 4.6.** Omarchy no longer starts herdr at
+  login, and `start_agent` failed with "no herdr server is running". Auren now starts herdr's server itself
+  when it starts a job, in its own scope, so restarting or updating Auren doesn't stop your agents. Asking
+  what's running doesn't start it: no server simply means no agents.
+
 ## 0.1.10
 
 ### Added

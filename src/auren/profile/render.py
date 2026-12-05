@@ -49,7 +49,7 @@ def _herdr(hd: dict) -> list[str]:
                 who = f"agent `{p['agent']}` ({p['status']})" if p["agent"] else "shell"
                 tabs.append(f"tab {t['label']}: {who} in {short(p['cwd'])}" + (" [focused]" if p["focused"] else ""))
         lines.append(f"- workspace “{w['label']}”" + (" (focused)" if w["focused"] else "") + ": " + "; ".join(tabs))
-    return lines
+    return lines or ["- none open"]
 
 
 def _apps(a: dict) -> list[str]:

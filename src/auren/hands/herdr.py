@@ -13,6 +13,8 @@ Layout rules (see docs/hands.md):
   automatically.
 - Giving an agent a task (start_agent, prompt_agent with show=True) switches
   herdr's view to it and brings herdr's window up, so the user sees it work.
+- No herdr server (Omarchy 4.6 doesn't start one at login) means no agents.
+  Starting a job starts one, headless.
 """
 
 from __future__ import annotations
@@ -20,7 +22,9 @@ from __future__ import annotations
 import json
 import os
 import re
+import shutil
 import subprocess
+import sys
 import tempfile
 import time
 import tomllib
@@ -97,7 +101,13 @@ class Agent:
 
 
 def agents() -> list[Agent]:
-    ws = {w["workspace_id"]: w.get("label") or w["workspace_id"] for w in herdr("workspace", "list")["workspaces"]}
+    try:
+        listed = herdr("workspace", "list")["workspaces"]
+    except HerdrError as e:
+        if e.code == "server_not_running":
+            return []
+        raise
+    ws = {w["workspace_id"]: w.get("label") or w["workspace_id"] for w in listed}
     tabs = {t["tab_id"]: t.get("label") or t["tab_id"] for t in herdr("tab", "list")["tabs"]}
     return [Agent(name=a.get("name"), kind=a["agent"], status=a.get("agent_status", "unknown"),
                   pane_id=a["pane_id"], cwd=a.get("foreground_cwd") or a.get("cwd", ""),
@@ -212,8 +222,37 @@ def _task_name(task: str) -> str:
     return "-".join(words[:2])
 
 
+def _start_server(timeout: float = 3) -> None:
+    """Start herdr's server headless and wait until it answers. On Linux it's started the way Omarchy
+    starts apps (uwsm-app, else a systemd scope of its own), outside Auren's service: restarting Auren
+    stops everything in its cgroup, and that would take the user's agents with it."""
+    if sys.platform == "darwin":
+        cmd = ["herdr", "server"]
+    elif shutil.which("uwsm-app"):
+        cmd = ["uwsm-app", "--", "herdr", "server"]
+    else:
+        cmd = ["systemd-run", "--user", "--scope", "herdr", "server"]
+    desktop.spawn(cmd)
+    end = time.time() + timeout
+    while time.time() < end:
+        time.sleep(0.1)
+        try:
+            if json.loads(herdr("status", "server", "--json", raw=True)).get("running"):
+                return
+        except (HerdrError, json.JSONDecodeError):
+            pass
+    raise HerdrError("server_not_running", "herdr's server wouldn't start; the user can open herdr and ask again")
+
+
 def _auren_workspace(cwd: str) -> str:
-    for w in herdr("workspace", "list")["workspaces"]:
+    try:
+        listed = herdr("workspace", "list")["workspaces"]
+    except HerdrError as e:
+        if e.code != "server_not_running":
+            raise
+        _start_server()
+        listed = herdr("workspace", "list")["workspaces"]
+    for w in listed:
         if w.get("label") == WORKSPACE_LABEL:
             return w["workspace_id"]
     return herdr("workspace", "create", "--label", WORKSPACE_LABEL, "--cwd", cwd, "--no-focus")["workspace"]["workspace_id"]

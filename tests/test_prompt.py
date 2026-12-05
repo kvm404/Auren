@@ -56,6 +56,18 @@ def test_snapshot_without_herdr_leaves_it_out():
     assert "herdr" in render.render_live({**live, "herdr": {"workspaces": []}})
 
 
+def test_snapshot_with_herdr_but_no_server_says_no_workspaces(monkeypatch):
+    from auren.profile import collect
+    error = ['{"id":"cli:workspace:list","error":{"code":"server_not_running"}}']
+    def run(cmd, **kw):
+        raise RuntimeError(f"herdr exited 1: {error[0]}")
+    monkeypatch.setattr(collect, "run", run)
+    assert collect.herdr() == {"workspaces": []}
+    assert render._herdr(collect.herdr()) == ["- none open"]
+    error[0] = "boom"
+    assert "error" in collect.herdr()                 # other failures still show
+
+
 def test_the_approval_level_is_only_mentioned_when_it_changes_what_the_brain_should_do():
     assert "<approvals>" not in prompt.user_message("hi", "time: now")
     assert "<approvals>" not in prompt.user_message("hi", "time: now", level="ask")

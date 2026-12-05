@@ -313,7 +313,12 @@ def herdr() -> dict | None:
     def get(*args) -> dict:
         return json.loads(run(["herdr", *args]))["result"]
 
-    workspaces = get("workspace", "list")["workspaces"]
+    try:
+        workspaces = get("workspace", "list")["workspaces"]
+    except RuntimeError as e:
+        if "server_not_running" in str(e):
+            return {"workspaces": []}    # no server, no agents (start_agent starts one)
+        raise
     tabs = get("tab", "list")["tabs"]
     panes = get("pane", "list")["panes"]
     agents = {a["pane_id"]: a for a in get("agent", "list")["agents"]}

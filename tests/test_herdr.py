@@ -285,3 +285,69 @@ def test_a_failed_start_without_a_trust_question_is_an_error(new_tab, monkeypatc
     monkeypatch.setattr(herdr, "screen", lambda pane, lines=120: "command not found: claude")
     with pytest.raises(HerdrError, match="timeout"):
         herdr.start_agent("claude", str(tmp_path), name="fix")
+
+
+# --- no herdr server (Omarchy 4.6 doesn't start one at login) --------------------------------
+
+NO_SERVER = HerdrError("server_not_running", "no herdr server is running at ~/.config/herdr/herdr.sock")
+
+
+@pytest.fixture
+def no_server(monkeypatch):
+    """herdr without a server: commands fail until something is spawned, then `herdr status` says it runs
+    once `up` is True. Records the spawned commands and herdr calls."""
+    state = {"spawned": [], "calls": [], "up": True}
+    def fake(*args, **kwargs):
+        state["calls"].append(args[:2])
+        running = bool(state["spawned"]) and state["up"]
+        if args[:2] == ("status", "server"):
+            return json.dumps({"status": "running" if running else "not_running", "running": running})
+        if not running:
+            raise NO_SERVER
+        return {("workspace", "list"): {"workspaces": []}, ("tab", "list"): {"tabs": []},
+                ("agent", "list"): {"agents": []}, ("workspace", "create"): {"workspace": {"workspace_id": "w1"}},
+                ("tab", "create"): {"tab": {"tab_id": "w1:t1"}, "root_pane": {"pane_id": "w1:p1"}},
+                }.get(args[:2], {})
+    clock = [0.0]
+    monkeypatch.setattr(herdr, "herdr", fake)
+    monkeypatch.setattr(herdr, "_load_jobs", lambda: {})
+    monkeypatch.setattr(herdr, "_save_jobs", lambda jobs: None)
+    monkeypatch.setattr(herdr.desktop, "spawn", state["spawned"].append)
+    monkeypatch.setattr(herdr.shutil, "which", lambda name: "/usr/bin/" + name)
+    monkeypatch.setattr(herdr.sys, "platform", "linux")
+    monkeypatch.setattr(herdr.time, "time", lambda: clock[0])
+    monkeypatch.setattr(herdr.time, "sleep", lambda s: clock.__setitem__(0, clock[0] + s))
+    return state
+
+
+def test_starting_a_job_starts_the_server_outside_aurens_service(no_server, monkeypatch, tmp_path):
+    monkeypatch.setattr(herdr, "_wait_for_shell", lambda pane: None)
+    monkeypatch.setattr(herdr, "trust_folder", lambda kind, cwd: False)
+    monkeypatch.setattr(herdr, "screen", lambda pane, lines=120: "› ")
+    out = herdr.start_agent("codex", str(tmp_path), name="notes")
+    assert no_server["spawned"] == [["uwsm-app", "--", "herdr", "server"]]
+    assert out["status"] == "started" and out["pane"] == "w1:p1"
+    assert ("workspace", "create") in no_server["calls"] and ("agent", "start") in no_server["calls"]
+
+
+def test_without_uwsm_the_server_gets_a_scope_of_its_own(no_server, monkeypatch):
+    monkeypatch.setattr(herdr.shutil, "which", lambda name: None)
+    assert herdr._auren_workspace("/tmp") == "w1"
+    assert no_server["spawned"] == [["systemd-run", "--user", "--scope", "herdr", "server"]]
+
+
+def test_reading_never_starts_the_server(no_server):
+    assert herdr.list_agents() == "No coding agents are running in herdr."
+    with pytest.raises(HerdrError) as e:
+        herdr.read_agent("codex")
+    assert e.value.code == "agent_not_found"
+    with pytest.raises(HerdrError, match="agent_not_found"):
+        herdr.prompt_agent("claude", "hi")
+    assert no_server["spawned"] == []
+
+
+def test_a_server_that_wont_start_is_a_clear_error(no_server):
+    no_server["up"] = False
+    with pytest.raises(HerdrError, match="wouldn't start"):
+        herdr._auren_workspace("/tmp")
+    assert len(no_server["spawned"]) == 1 and no_server["calls"].count(("status", "server")) >= 20
