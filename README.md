@@ -25,15 +25,12 @@ mouse and keyboard.
 
 ## What's new
 
-**The phone app updates itself.** When a new release is out, **Settings → Updates** in the app offers it:
-it downloads it, checks it and installs it over the old one, keeping the pairing. An app from 0.1.9 or
-older needs this release's APK installed by hand once.
+**Ready for Omarchy 4.6.** Starting a coding agent works again after a reboot: Auren starts herdr's server
+itself when it needs one. Clicking and dragging work again with Hyprland 0.57 while a window sits in the
+scratchpad.
 
-**Pairing tells you when the firewall is in the way.** Omarchy's firewall keeps phones on the Wi-Fi out.
-The bar panel now says so before it shows the code, and **Let phones in** opens just the port Auren needs.
-
-**Closing Auren's browser tabs never takes yours.** It closes only the tabs it opened itself, even when
-you dragged one of yours into its group.
+**Coding agents without herdr.** Without herdr, Auren opens the agent you ask for in a new terminal
+window, in its folder with its task, as it already did on a Mac.
 
 Everything else is in the [changelog](CHANGELOG.md).
 

@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.1.11
 
 ### Added
 
@@ -19,6 +19,9 @@
   scratchpad) have no workspace id any more, and every click and drag failed with "KeyError: 'id'" while
   one was open, like herdr's. A window in a scratchpad that is showing can now be clicked too, and Spotify
   again says when its window is hidden in the scratchpad instead of typing into it.
+- **OpenCode and agy get their task when they open in a terminal.** On a Mac without herdr, OpenCode took
+  the task for a folder to open, so it was lost. OpenCode, agy, Gemini and Qwen now get it the way they
+  read a first prompt. Auren also hears "open code" as OpenCode, not VS Code.
 
 ## 0.1.10
 
