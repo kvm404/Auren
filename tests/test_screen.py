@@ -115,6 +115,14 @@ def test_the_shown_scratchpad_is_in_front(monkeypatch):
     assert screen.window_at(100, 100) == "0xh"
 
 
+def test_a_hidden_workspace_with_the_shown_ones_name_is_not_clicked(monkeypatch):
+    _hyprland(monkeypatch, "")
+    hidden = {**_HERDR, "workspace": {"address": "7", "id": 7, "type": "normal", "name": "2"}}
+    monkeypatch.setattr(screen, "_sh", lambda cmd, timeout=10: screen.json.dumps(
+        [hidden, _EDITOR] if cmd[1] == "clients" else [{"activeWorkspace": _EDITOR["workspace"], "specialWorkspace": {}}]))
+    assert screen.window_at(100, 100) == "0xe"
+
+
 def test_drag_rejects_unknown_hold_keys():
     with pytest.raises(screen.ScreenError, match="can only hold"):
         screen.drag(1, 2, 3, 4, hold="shift+banana")

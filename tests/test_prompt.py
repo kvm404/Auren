@@ -82,6 +82,10 @@ def test_snapshot_names_special_workspaces_without_ids(monkeypatch):
     monkeypatch.setattr(collect, "run", lambda cmd, **kw: json.dumps(out[cmd[1]]))
     h = collect.hyprland()
     assert [w["workspace"] for w in h["windows"]] == [2, "special:scratchpad"] and h["active_workspace"] == 2
+    named = {"address": "notes", "type": "normal", "name": "notes"}          # named ones have no id either
+    clients[1]["workspace"] = monitors[0]["activeWorkspace"] = named
+    h = collect.hyprland()
+    assert [w["workspace"] for w in h["windows"]] == ["notes", "special:scratchpad"] and h["active_workspace"] == "notes"
 
 
 def test_the_approval_level_is_only_mentioned_when_it_changes_what_the_brain_should_do():

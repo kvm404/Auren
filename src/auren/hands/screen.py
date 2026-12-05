@@ -224,13 +224,13 @@ def window_at(x: float, y: float) -> str:
     try:
         lx, ly = _to_layout(x, y)
         wins = json.loads(_sh(["hyprctl", "clients", "-j"]))
-        # Workspaces go by name: Hyprland 0.57 gives special ones (the scratchpad) no id.
-        shown = {w["name"] for m in json.loads(_sh(["hyprctl", "monitors", "-j"]))
-                 for w in (m.get("activeWorkspace") or {}, m.get("specialWorkspace") or {}) if w.get("name")}
+        # Workspaces go by address: Hyprland 0.57 gives special and named ones no id (and names can repeat).
+        shown = {w["address"] for m in json.loads(_sh(["hyprctl", "monitors", "-j"]))
+                 for w in (m.get("activeWorkspace") or {}, m.get("specialWorkspace") or {}) if w.get("address")}
     except (ScreenError, json.JSONDecodeError, KeyError, TypeError):
         return ""
     under = [w for w in wins if w.get("mapped", True) and not w.get("hidden")
-             and (w.get("workspace") or {}).get("name") in shown
+             and (w.get("workspace") or {}).get("address") in shown
              and w["at"][0] <= lx < w["at"][0] + w["size"][0] and w["at"][1] <= ly < w["at"][1] + w["size"][1]]
     return min(under, key=lambda w: w.get("focusHistoryID", 99))["address"] if under else ""
 

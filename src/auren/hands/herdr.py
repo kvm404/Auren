@@ -233,11 +233,11 @@ def _start_server(timeout: float = 3) -> None:
     else:
         cmd = ["systemd-run", "--user", "--scope", "herdr", "server"]
     desktop.spawn(cmd)
-    end = time.time() + timeout
-    while time.time() < end:
+    end = time.monotonic() + timeout
+    while (left := end - time.monotonic()) > 0:
         time.sleep(0.1)
-        try:
-            if json.loads(herdr("status", "server", "--json", raw=True)).get("running"):
+        try:          # each probe gets only the time that's left: a stalled server mustn't hold it for 30 s
+            if json.loads(herdr("status", "server", "--json", raw=True, timeout=max(left, 0.5))).get("running"):
                 return
         except (HerdrError, json.JSONDecodeError):
             pass

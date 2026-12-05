@@ -315,7 +315,7 @@ def no_server(monkeypatch):
     monkeypatch.setattr(herdr.desktop, "spawn", state["spawned"].append)
     monkeypatch.setattr(herdr.shutil, "which", lambda name: "/usr/bin/" + name)
     monkeypatch.setattr(herdr.sys, "platform", "linux")
-    monkeypatch.setattr(herdr.time, "time", lambda: clock[0])
+    monkeypatch.setattr(herdr.time, "monotonic", lambda: clock[0])
     monkeypatch.setattr(herdr.time, "sleep", lambda s: clock.__setitem__(0, clock[0] + s))
     return state
 

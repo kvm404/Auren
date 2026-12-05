@@ -281,6 +281,12 @@ def packages() -> list[str]:
 
 # --- live ------------------------------------------------------------------------
 
+def _workspace(ws: dict):
+    """A workspace's number, or its name for special and named ones (Hyprland 0.57 gives those no id;
+    older versions gave them negative ones)."""
+    return ws["id"] if isinstance(ws.get("id"), int) and ws["id"] > 0 else ws.get("name")
+
+
 @soft
 def hyprland() -> dict:
     clients = json.loads(run(["hyprctl", "clients", "-j"]))
@@ -292,14 +298,14 @@ def hyprland() -> dict:
         windows.append({
             "app": c.get("class") or c.get("initialClass") or "?",
             "title": (c.get("title") or "")[:80],
-            "workspace": ws.get("name") if str(ws.get("name", "")).startswith("special:") else ws.get("id"),
+            "workspace": _workspace(ws),
             "focused": c.get("address") == active.get("address"),
             "floating": c.get("floating", False),
             "address": c.get("address"),
         })
     return {
         "windows": sorted(windows, key=lambda w: (str(w["workspace"]), w["app"])),
-        "active_workspace": next((m["activeWorkspace"]["id"] for m in monitors if m.get("focused")), None),
+        "active_workspace": next((_workspace(m["activeWorkspace"]) for m in monitors if m.get("focused")), None),
         "monitors": [{"name": m["name"], "size": f"{m['width']}x{m['height']}", "scale": m["scale"]} for m in monitors],
     }
 
