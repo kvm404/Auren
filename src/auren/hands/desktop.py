@@ -196,6 +196,10 @@ def terminal_run(command: str, folder: str | Path = "~", title: str = "") -> str
     return "terminal"
 
 
+# Agents whose first prompt goes in a flag: their bare argument is a folder (opencode) or runs one prompt and exits.
+TASK_FLAG = {"opencode": "--prompt", "agy": "--prompt-interactive", "gemini": "-i", "qwen": "-i"}
+
+
 def start_in_terminal(kind: str, folder: str, task: str = "", model: str = "", effort: str = "") -> str:
     """Without herdr: start a coding agent in a new terminal window, with its first task (and the model and
     effort asked for), in a folder it trusts already."""
@@ -216,7 +220,8 @@ def start_in_terminal(kind: str, folder: str, task: str = "", model: str = "", e
     except HerdrError as e:
         raise DesktopError(str(e)) from None
     trust_folder(kind, str(path))
-    line = shlex.join([command, *flags, *([task] if task else [])])
+    asks = [TASK_FLAG[kind], task] if kind in TASK_FLAG else [task]
+    line = shlex.join([command, *flags, *(asks if task else [])])
     app = terminal_run(line, path, title=kind)       # the macOS version on a Mac
     return json.dumps({"started": kind, **chosen, "folder": str(path), "where": f"a new {app} window",
                        "note": "herdr isn't set up, so Auren can't read or prompt this agent later: the user "

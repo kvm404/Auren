@@ -164,3 +164,15 @@ def test_an_agent_opens_in_omarchys_terminal_in_its_folder(monkeypatch, tmp_path
     out = json.loads(d.start_in_terminal("cursor", str(tmp_path), "say hi"))
     assert out["where"] == "a new terminal window"
     assert spawned == [["omarchy-launch-terminal", f"--dir={tmp_path}", "-e", "sh", "-c", "cursor-agent 'say hi'"]]
+
+
+@pytest.mark.parametrize("kind, line", [("opencode", "opencode --prompt 'say hi'"),
+                                        ("agy", "agy --prompt-interactive 'say hi'"),
+                                        ("opencode", "opencode")])
+def test_agents_that_read_a_bare_argument_otherwise_get_the_task_in_a_flag(kind, line, monkeypatch, tmp_path):
+    from auren import integrations
+    ran = []
+    monkeypatch.setattr(integrations, "agent_installed", lambda kind: True)
+    monkeypatch.setattr(d, "terminal_run", lambda line, path, title: ran.append(line) or "terminal")
+    d.start_in_terminal(kind, str(tmp_path), "say hi" if " " in line else "")
+    assert ran == [line]
