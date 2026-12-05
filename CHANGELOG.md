@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+### Added
+
+- **Coding agents start without herdr on Omarchy too.** Before, without herdr (or with it turned off) Auren
+  said it couldn't hand big jobs to an agent. Now `start_agent` opens the agent in a new terminal window, in
+  its folder with its task, as it already did on a Mac. You follow it in that window: Auren can't read or
+  prompt it later.
+
 ### Fixed
 
 - **Starting a coding agent works again after a reboot on Omarchy 4.6.** Omarchy no longer starts herdr at

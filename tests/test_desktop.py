@@ -134,3 +134,33 @@ def test_role_words_open_the_users_default_app():
 
     assert d.find_app("browser", WithDefaults())["name"] == "Brave"
     assert d.find_app("files", WithDefaults())["name"] == "Files"
+
+
+@pytest.mark.parametrize("kind", ["rm", "bash", "sh -c", "python3"])
+def test_without_herdr_only_coding_agents_open_in_a_terminal(kind, monkeypatch):
+    monkeypatch.setattr(d, "terminal_run", lambda *a, **k: pytest.fail("ran a command"))
+    with pytest.raises(d.DesktopError, match="isn't a coding agent"):
+        d.start_in_terminal(kind, "/tmp", "anything")
+
+
+def test_a_coding_agent_opens_with_its_own_command(monkeypatch, tmp_path):
+    import json
+
+    from auren import integrations
+    ran = []
+    monkeypatch.setattr(integrations, "agent_installed", lambda kind: True)
+    monkeypatch.setattr(d, "terminal_run", lambda line, path, title: ran.append(line) or "Terminal")
+    out = json.loads(d.start_in_terminal("cursor", str(tmp_path), "fix the 'tests'"))
+    assert out["started"] == "cursor" and ran == ["cursor-agent 'fix the '\"'\"'tests'\"'\"''"]
+
+
+def test_an_agent_opens_in_omarchys_terminal_in_its_folder(monkeypatch, tmp_path):
+    import json
+
+    from auren import integrations
+    spawned = []
+    monkeypatch.setattr(integrations, "agent_installed", lambda kind: True)
+    monkeypatch.setattr(d, "spawn", spawned.append)
+    out = json.loads(d.start_in_terminal("cursor", str(tmp_path), "say hi"))
+    assert out["where"] == "a new terminal window"
+    assert spawned == [["omarchy-launch-terminal", f"--dir={tmp_path}", "-e", "sh", "-c", "cursor-agent 'say hi'"]]

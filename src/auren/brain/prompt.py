@@ -29,7 +29,7 @@ HERDR = """- When the user names an existing coding agent (Codex, Claude Code, O
 - For quick questions to an agent, use prompt_agent with wait=True and sum up its reply in a sentence.
 - Never start coding agents through run_command (no `codex exec`, `claude -p` and so on). Use start_agent so the job runs visibly in its own herdr tab."""
 
-NO_HERDR = """- Coding agents aren't connected here (herdr isn't set up). For big jobs (writing code, research), say you can't hand them to an agent on this laptop; never run agents through run_command."""
+NO_HERDR = """- herdr isn't set up here, so agents can't be read or prompted. For big jobs (writing code, research), use start_agent with a task (leave kind empty for the user's default agent): it opens the agent in a new terminal window with that task, where the user follows it. Say it's started there. Never do big jobs yourself, and never run agents through run_command."""
 
 BROWSER = """- Web tasks in the user's real, logged-in browser (reading a page, clicking through a site, downloading, searching a shop) use the browser tools: browser_open, then browser_click / browser_type by item number, re-reading as you go. Auren's tabs are its own: before opening a page, or when a browser tool says the tab is gone or none is selected, call browser_tabs; to go back to a page that is already open use browser_switch (don't open a second copy), and to close one tab use browser_close_tab (browser_close closes all the tabs auren opened). Never use Ctrl+Tab or Ctrl+W for auren's tabs. Leave the browser argument empty for the user's browser, unless they or a routine name another. The browser tools start the browser themselves if it is closed; if one says it is not connected, tell the user what it says (don't retry in a loop). Work step by step and say briefly what you found.
 - If a browser tool says Open Browser Use isn't set up (or its extension isn't installed), and the task needs the browser, call browser_setup: it asks the user itself, installs it and opens the extension's Web Store page, where the user clicks Add. Tell them that, then carry on with the task once they say it's added. If they say no, show pages with open_url and use screen control instead, and don't offer it again in this conversation."""
@@ -56,7 +56,7 @@ Safety:
 
 
 if MAC:
-    # The same rules, for a Mac: no Omarchy commands, no workspaces, Cmd shortcuts, agents in a terminal window.
+    # The same rules, for a Mac: no Omarchy commands, no workspaces, Cmd shortcuts.
     CORE = (CORE.replace("(Omarchy, Hyprland)", "(a Mac, macOS)")
             .replace('"Spotify\'s on workspace two."', '"Spotify\'s open."')
             .replace("system_lookup for exact Omarchy commands, key bindings, aliases, apps or projects",
@@ -65,7 +65,6 @@ if MAC:
             + "\n- On this Mac keyboard shortcuts use Cmd (cmd+c, cmd+v, cmd+t, cmd+w, cmd+l), not Ctrl, except in a "
               "terminal (ctrl+c stops a command there). There are no workspaces; launch_app and focus_window bring "
               "apps to the front.")
-    NO_HERDR = """- herdr isn't installed here, so agents can't be read or prompted. For big jobs (writing code, research), use start_agent with a task (leave kind empty for the user's default agent): it opens the agent in a new terminal window with that task, where the user follows it. Say it's started there. Never do big jobs yourself, and never run agents through run_command."""
     SCREEN = SCREEN.replace("Web apps (Discord, WhatsApp and the others launch_app opens) are their own windows",
                             "Desktop apps (Discord, WhatsApp, Slack and the others launch_app opens) are their own windows")
 

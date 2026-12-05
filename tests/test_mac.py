@@ -127,26 +127,6 @@ def test_ordinary_shortcuts_are_not_risky(keys):
     assert not _risky(keys)
 
 
-@pytest.mark.parametrize("kind", ["rm", "bash", "sh -c", "python3"])
-def test_without_herdr_only_coding_agents_open_in_a_terminal(kind, monkeypatch):
-    from auren.mac import desktop
-    monkeypatch.setattr(desktop, "terminal_run", lambda *a, **k: pytest.fail("ran a command"))
-    with pytest.raises(desktop.DesktopError, match="isn't a coding agent"):
-        desktop.start_in_terminal(kind, "/tmp", "anything")
-
-
-def test_a_coding_agent_opens_with_its_own_command(monkeypatch, tmp_path):
-    import json
-
-    from auren import integrations
-    from auren.mac import desktop
-    ran = []
-    monkeypatch.setattr(integrations, "agent_installed", lambda kind: True)
-    monkeypatch.setattr(desktop, "terminal_run", lambda line, path, title: ran.append(line) or "Terminal")
-    out = json.loads(desktop.start_in_terminal("cursor", str(tmp_path), "fix the 'tests'"))
-    assert out["started"] == "cursor" and ran == ["cursor-agent 'fix the '\"'\"'tests'\"'\"''"]
-
-
 # --- Auren.app and its setup window ----------------------------------------------------------------
 
 def test_the_app_icon_is_a_valid_icns_with_every_size():

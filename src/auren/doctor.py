@@ -250,7 +250,7 @@ def _shared(svc: str | None, mac: bool = False) -> list[Check]:
         elif st == "missing":
             wanted = integrations.settings()[i.setting] is True
             left = ("its tools offer to set it up" if i.offer_unset and integrations._can_set_up(name)
-                    else "its tools are left out")
+                    else "agents start in a terminal window instead" if name == "herdr" else "its tools are left out")
             out.append(Check(g, i.what, FAIL if wanted else WARN, f"{why}: {left}", fixes[name]))
         elif name == "herdr" and _run(["herdr", "workspace", "list"])[0] != 0:
             out.append(Check(g, i.what, WARN, "installed but not running",

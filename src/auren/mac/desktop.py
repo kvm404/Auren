@@ -12,7 +12,6 @@
 
 from __future__ import annotations
 
-import json
 import re
 import shlex
 import shutil
@@ -29,7 +28,7 @@ from . import windows as macwin
 __all__ = ["monitors", "hide_scratchpad", "herdr_is_open", "herdr_window", "open_herdr", "show_herdr", "windows",
            "focus_window", "move_window", "switch_workspace", "close_window", "launch_app", "open_url", "open_path",
            "screenshot", "volume", "brightness", "media", "notify", "reminder", "TOGGLES", "toggle", "lock_screen",
-           "system_info", "osascript", "terminal_run", "start_in_terminal", "APP_WORDS"]
+           "system_info", "osascript", "terminal_run", "APP_WORDS"]
 
 HOME = Path.home()
 APP_WORDS = {**APP_WORDS, "vs code": "visual studio code", "vscode": "visual studio code", "code": "visual studio code",
@@ -177,33 +176,6 @@ def show_herdr(w: dict | None = None) -> bool:
         return False
     macwin.focus(w)
     return True
-
-
-def start_in_terminal(kind: str, folder: str, task: str = "", model: str = "", effort: str = "") -> str:
-    """Without herdr: start a coding agent in a new terminal window, with its first task (and the model and
-    effort asked for), in a folder it trusts already."""
-    from ..hands.herdr import KINDS, HerdrError, agent_flags, trust_folder
-    from ..integrations import AGENT_COMMANDS, agent_installed, default_agent
-    asked = (kind or default_agent()).strip().lower()
-    kind = KINDS.get(asked)                 # only coding agents: never just any command that's installed
-    if kind is None:
-        raise DesktopError(f"{asked} isn't a coding agent Auren knows ({', '.join(sorted(set(KINDS.values())))})")
-    if not agent_installed(kind):
-        raise DesktopError(f"{kind} isn't installed")
-    command = AGENT_COMMANDS.get(kind, kind)
-    path = Path(folder).expanduser()
-    if not path.is_dir():
-        raise DesktopError(f"{path} isn't a folder")
-    try:
-        flags, chosen = agent_flags(kind, model, effort)
-    except HerdrError as e:
-        raise DesktopError(str(e)) from None
-    trust_folder(kind, str(path))
-    line = shlex.join([command, *flags, *([task] if task else [])])
-    app = terminal_run(line, path, title=kind)
-    return json.dumps({"started": kind, **chosen, "folder": str(path), "where": f"a new {app} window",
-                       "note": "herdr isn't installed, so Auren can't read or prompt this agent later: the user "
-                               "follows it in that window"})
 
 
 # --- windows ---------------------------------------------------------------------------------------

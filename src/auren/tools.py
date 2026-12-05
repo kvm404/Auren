@@ -684,7 +684,7 @@ def start_agent(kind: str = "", folder: str = "~", name: str = "", task: str = "
     agent was started with. The folder is trusted for the agent, so it starts without asking. The user's view switches to the new tab so they can watch (the result's
     `view` says whether they can see it; don't claim it's showing otherwise). For big jobs keep
     wait=False and tell the user it's running."""
-    if sys.platform == "darwin" and not active("herdr"):
+    if not active("herdr"):
         return _run(desktop.start_in_terminal, kind, folder, task, model, effort)
     out = _run(herdr.start_agent, kind, folder, name, task, wait, timeout_s, show=True, model=model, effort=effort)
     if out.startswith("error:"):

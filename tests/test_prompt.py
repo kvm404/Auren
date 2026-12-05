@@ -16,9 +16,9 @@ def test_no_personal_words_in_the_code():
 def test_rules_follow_the_integrations():
     full = prompt.rules({"herdr", "browser", "screen"})
     bare = prompt.rules(set())
-    assert "start_agent" in full and "browser_open" in full and "click_at" in full
-    assert "start_agent" not in bare and "browser_open" not in bare and "click_at" not in bare
-    assert "Coding agents aren't connected" in bare and "can't move or click the mouse" in bare
+    assert "prompt_agent" in full and "browser_open" in full and "click_at" in full
+    assert "prompt_agent" not in bare and "browser_open" not in bare and "click_at" not in bare
+    assert "opens the agent in a new terminal window" in bare and "can't move or click the mouse" in bare
 
 
 def test_english_only_rules_preserve_the_snapshot_and_pending_confirmations():
