@@ -317,6 +317,7 @@ def test_the_web_player_is_started_when_it_is_not_open(monkeypatch):
 def test_a_web_player_in_the_scratchpad_is_not_typed_into(monkeypatch):
     WebPlayer(monkeypatch)
     monkeypatch.setattr(sp, "_web_window", lambda: {"address": "0xw", "title": "t", "at": (0, 0), "size": (9, 9),
-                                                    "workspace": {"id": -98}})
+                                                    "workspace": {"address": "special:scratchpad",
+                                                                  "type": "special", "name": "special:scratchpad"}})
     with pytest.raises(sp.SpotifyError, match="scratchpad"):
         sp.act("play", "x")

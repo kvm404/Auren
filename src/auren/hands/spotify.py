@@ -101,8 +101,7 @@ def open_uri(uri: str) -> None:
 
 def _window() -> dict:
     w = desktop.find_window("Spotify")
-    ws = (w.get("workspace") or {}).get("id")
-    if ws is not None and ws < 0:
+    if ((w.get("workspace") or {}).get("name") or "").startswith("special:"):
         raise SpotifyError("Spotify's window is hidden (scratchpad)")
     return w
 
@@ -275,8 +274,7 @@ def _web_open() -> dict:
             raise SpotifyError("Spotify's web player didn't open")
         time.sleep(3)                  # the player is still loading after its title is set: keys would be lost
         w = _web_window() or w
-    ws = (w.get("workspace") or {}).get("id")
-    if ws is not None and ws < 0:
+    if ((w.get("workspace") or {}).get("name") or "").startswith("special:"):
         raise SpotifyError("Spotify's window is hidden (scratchpad)")
     screen.focus(w["address"])
     x, y = w["at"]

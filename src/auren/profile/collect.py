@@ -292,7 +292,7 @@ def hyprland() -> dict:
         windows.append({
             "app": c.get("class") or c.get("initialClass") or "?",
             "title": (c.get("title") or "")[:80],
-            "workspace": ws.get("name") if str(ws.get("id", "")).startswith("-") else ws.get("id"),
+            "workspace": ws.get("name") if str(ws.get("name", "")).startswith("special:") else ws.get("id"),
             "focused": c.get("address") == active.get("address"),
             "floating": c.get("floating", False),
             "address": c.get("address"),

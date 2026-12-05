@@ -88,6 +88,33 @@ def test_layout_clicks_and_drags_work_without_a_screenshot(monkeypatch):
     assert mouse.at == [900, 500] and len(mouse.buttons) == 4
 
 
+# Hyprland 0.57: special workspaces (the scratchpad) have no id, and an unshown one is all blanks.
+_HERDR = {"address": "0xh", "workspace": {"address": "special:scratchpad", "type": "special",
+                                         "name": "special:scratchpad"}, "at": [0, 0], "size": [1920, 1080],
+          "focusHistoryID": 0}
+_EDITOR = {"address": "0xe", "workspace": {"address": "2", "id": 2, "type": "normal", "name": "2"},
+           "at": [0, 0], "size": [1920, 1080], "focusHistoryID": 1}
+
+
+def _hyprland(monkeypatch, special):
+    monitor = {"activeWorkspace": {"address": "2", "id": 2, "type": "normal", "name": "2"},
+               "specialWorkspace": {"address": special, "type": "special" if special else "", "name": special}}
+    monkeypatch.setattr(screen, "_sh", lambda cmd, timeout=10: screen.json.dumps(
+        [_HERDR, _EDITOR] if cmd[1] == "clients" else [monitor]))
+    monkeypatch.setattr(screen, "_last_view", {"x": 0, "y": 0, "lw": 1920, "lh": 1080, "iw": 1920, "ih": 1080,
+                                               "at": screen.time.time()})
+
+
+def test_a_window_in_the_hidden_scratchpad_is_not_the_one_clicked(monkeypatch):
+    _hyprland(monkeypatch, "")          # every click_at crashed with KeyError: 'id' on a window like herdr's
+    assert screen.window_at(100, 100) == "0xe"
+
+
+def test_the_shown_scratchpad_is_in_front(monkeypatch):
+    _hyprland(monkeypatch, "special:scratchpad")
+    assert screen.window_at(100, 100) == "0xh"
+
+
 def test_drag_rejects_unknown_hold_keys():
     with pytest.raises(screen.ScreenError, match="can only hold"):
         screen.drag(1, 2, 3, 4, hold="shift+banana")

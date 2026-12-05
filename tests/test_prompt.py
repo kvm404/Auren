@@ -68,6 +68,22 @@ def test_snapshot_with_herdr_but_no_server_says_no_workspaces(monkeypatch):
     assert "error" in collect.herdr()                 # other failures still show
 
 
+def test_snapshot_names_special_workspaces_without_ids(monkeypatch):
+    import json
+
+    from auren.profile import collect
+    clients = [{"class": "org.omarchy.herdr", "address": "0x1",
+                "workspace": {"address": "special:scratchpad", "type": "special", "name": "special:scratchpad"}},
+               {"class": "helium", "address": "0x2", "workspace": {"address": "2", "id": 2, "type": "normal", "name": "2"}}]
+    monitors = [{"name": "eDP-1", "width": 1920, "height": 1080, "scale": 1.25, "focused": True,
+                 "activeWorkspace": {"address": "2", "id": 2, "type": "normal", "name": "2"},
+                 "specialWorkspace": {"address": "", "type": "", "name": ""}}]
+    out = {"clients": clients, "activewindow": {"address": "0x2"}, "monitors": monitors}
+    monkeypatch.setattr(collect, "run", lambda cmd, **kw: json.dumps(out[cmd[1]]))
+    h = collect.hyprland()
+    assert [w["workspace"] for w in h["windows"]] == [2, "special:scratchpad"] and h["active_workspace"] == 2
+
+
 def test_the_approval_level_is_only_mentioned_when_it_changes_what_the_brain_should_do():
     assert "<approvals>" not in prompt.user_message("hi", "time: now")
     assert "<approvals>" not in prompt.user_message("hi", "time: now", level="ask")
