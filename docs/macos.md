@@ -1,4 +1,4 @@
-# Auren on macOS (preview)
+# Auren on macOS
 
 Auren runs on a Mac too: the same voice, brains, tools and safety levels as on Omarchy, with macOS
 doing the parts Hyprland, PipeWire and Quickshell do there. It's new and hasn't had much use yet, so
@@ -179,6 +179,8 @@ what it replaces, so everything else (the brain, safety, speech, the tool defini
   The browser tools still work once the extension connects, but browser profiles, bookmarks and
   downloads can't be read. To let Auren read them, allow it under Privacy & Security → Full Disk Access.
 - Brightness keys need a built-in display (or `brew install brightness`).
+- Not yet tried on a real Mac: mouse and keyboard control, two or more screens, and coding agents
+  (in herdr or a terminal window). If one of them misbehaves, please report it.
 - The mascot's bubble is a copy of the one in `mascot/shell.qml`: change both.
 - Auren.app is signed ad hoc, not by a registered developer, so it can't be passed to another Mac as
   a download yet: each Mac builds its own with the installer.
