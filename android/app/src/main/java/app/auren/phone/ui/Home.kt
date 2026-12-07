@@ -156,6 +156,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import app.auren.phone.Alerts
 import app.auren.phone.ActivityStep
 import app.auren.phone.FocusEngine
 import app.auren.phone.AurenState
@@ -1424,6 +1425,7 @@ private fun NotePill(text: String) {
 @Composable
 private fun ApprovalCard(question: String, ask: String, until: Double) {
     val haptics = LocalHapticFeedback.current
+    val context = LocalContext.current
     var remaining by remember(until) { mutableLongStateOf(0L) }
     LaunchedEffect(until) {
         if (until <= 0.0) {
@@ -1478,7 +1480,10 @@ private fun ApprovalCard(question: String, ask: String, until: Double) {
                 minHeight = 50.dp,
             ) {
                 haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-                Remote.answer(true, ask)
+                // A question the PC sent as a fingerprint approval is approved only there: open its review.
+                val alert = Alerts.approvalFor(ask)
+                val review = alert?.let { Alerts.review(context, it) }
+                if (review != null) context.startActivity(review) else Remote.answer(true, ask)
             }
         }
     }

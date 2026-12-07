@@ -146,4 +146,21 @@ class FocusProtocolTest {
         assertEquals("Bad signature", ackProblem("error: bad signature"))
         assertEquals("Your PC couldn't take that.", ackProblem("error:"))
     }
+
+    @Test
+    fun `only the alert the PC holds now can be answered`() {
+        val a = PhoneAlert("approval-abc", "approval", "Approval needed", "", listOf(AlertButton("approve", "Approve", true)),
+            challenge = "c1")
+        val renewed = a.copy(challenge = "c2")
+        // The same alert and challenge: it answers. A newer challenge for the same id: the old copy is stale.
+        assertEquals(Standing.LIVE, alertStanding(a, 0, a, cleared = false, now = 1000))
+        assertEquals(Standing.STALE, alertStanding(renewed, 0, a, cleared = false, now = 1000))
+        // Past its absolute deadline: stale, live or not.
+        assertEquals(Standing.STALE, alertStanding(a, 999, a, cleared = false, now = 1000))
+        assertEquals(Standing.LIVE, alertStanding(a, 1001, a, cleared = false, now = 1000))
+        // Cleared by the PC: never back. Nothing known (the process restarted): the copy is taken until its deadline.
+        assertEquals(Standing.STALE, alertStanding(null, 0, a, cleared = true, now = 1000))
+        assertEquals(Standing.ADOPT, alertStanding(null, 5000, a, cleared = false, now = 1000))
+        assertEquals(Standing.STALE, alertStanding(null, 500, a, cleared = false, now = 1000))
+    }
 }

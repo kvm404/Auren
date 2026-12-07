@@ -34,7 +34,12 @@ object ApprovalKey {
         }
     }
 
-    /** The public key to register (base64 X.509 SubjectPublicKeyInfo DER), made on first use; null when none can be. Blocking. */
+    /**
+     * The public key to register (base64 X.509 SubjectPublicKeyInfo DER), made on first use; null when none can be.
+     * Blocking. Synchronized with [signer]: two reconnects' registrations (or a registration and an invalidated
+     * key's delete) never both see no key and make two, so the key the PC pins is the one that signs.
+     */
+    @Synchronized
     fun publicKey(ctx: Context): String? = try {
         val ks = keyStore()
         val cert = ks.getCertificate(ALIAS) ?: if (available(ctx)) {
@@ -53,6 +58,7 @@ object ApprovalKey {
         data class Missing(val why: String) : Signer
     }
 
+    @Synchronized
     fun signer(ctx: Context): Signer {
         return try {
             val key = keyStore().getKey(ALIAS, null) as? PrivateKey

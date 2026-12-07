@@ -261,8 +261,9 @@ object Remote {
     private var keepers = 0
 
     /**
-     * Stay connected with no screen showing: phone control is on, so the PC can use the phone from the desk.
-     * Separate from the screens, so the microphone still stops when the app leaves. Main thread only.
+     * Stay connected with no screen showing: phone control is on, so the PC can use the phone from the desk, or an
+     * alert's answer waits for its ack. Separate from the screens, so the microphone and the screen stream still
+     * stop when the last screen leaves. Main thread only.
      */
     fun keep() {
         keepers++
