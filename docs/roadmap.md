@@ -16,7 +16,7 @@ Auren targets voice-driven tasks on an Omarchy desktop. The first release is v0.
 - XDG settings, detection of optional integrations, diagnostics, and portable installation.
 - Published-release updates, service state preservation, and installation rollback.
 - An Arch package (`yay -S auren`) with `auren setup` and `auren setup --remove`.
-- A preview on Apple Silicon Macs.
+- Apple Silicon Macs, installed with Homebrew.
 - An Android phone remote over Wi-Fi or Tailscale: hold-to-talk and hands-free conversation, typed
   requests, answers and Stop, brain settings, an inbox for what Auren sends, and the share sheet.
 
