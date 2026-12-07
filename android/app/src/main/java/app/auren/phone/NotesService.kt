@@ -1,11 +1,13 @@
 package app.auren.phone
 
+import android.app.KeyguardManager
 import android.app.Notification
 import android.app.NotificationManager
 import android.app.RemoteInput
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
+import android.os.Build
 import android.os.Bundle
 import android.service.notification.NotificationListenerService
 import android.service.notification.StatusBarNotification
@@ -64,16 +66,20 @@ class NotesService : NotificationListenerService() {
                     .put("title", title)
                     .put("text", text.take(1000))
                     .put("when", sbn.postTime / 1000.0)
+                    .put("postTime", sbn.postTime)
                     .put("canReply", replyAction(sbn.notification) != null)
-                    .put("conversation", sbn.notification.category == Notification.CATEGORY_MESSAGE ||
-                        e.containsKey(Notification.EXTRA_MESSAGES)))
+                    .put("conversation", conversation(sbn.notification, title)))
             }
         return ok().put("items", items)
     }
 
-    fun reply(key: String, text: String): JSONObject {
+    /** [postTime]: the one the PC read, so a reply never goes to a newer notification under the same key. */
+    fun reply(key: String, text: String, postTime: Long?): JSONObject {
         val sbn = active().firstOrNull { it.key == key } ?: return fail("that notification is gone")
         val (action, input) = replyAction(sbn.notification) ?: return fail("can't reply to this one")
+        val auth = Build.VERSION.SDK_INT >= 31 && action.isAuthenticationRequired
+        val locked = getSystemService(KeyguardManager::class.java)?.isKeyguardLocked ?: true
+        replyProblem(sbn.postTime, postTime, auth, locked)?.let { return fail(it) }
         val intent = Intent().addFlags(Intent.FLAG_RECEIVER_FOREGROUND)
         val results = Bundle().apply { putCharSequence(input.resultKey, text) }
         RemoteInput.addResultsToIntent(action.remoteInputs, intent, results)
@@ -111,6 +117,14 @@ class NotesService : NotificationListenerService() {
             false
         }
 
+        /** A messaging notification's conversation: its conversation title, else its title; "" for anything else. */
+        private fun conversation(n: Notification, title: String): String {
+            val e = n.extras
+            val messaging = n.category == Notification.CATEGORY_MESSAGE || e.containsKey(Notification.EXTRA_MESSAGES)
+            if (!messaging) return ""
+            return e.getCharSequence(Notification.EXTRA_CONVERSATION_TITLE)?.toString()?.ifBlank { null } ?: title
+        }
+
         private fun replyAction(n: Notification): Pair<Notification.Action, RemoteInput>? {
             val actions = n.actions ?: return null
             for (a in actions) {
@@ -125,4 +139,15 @@ class NotesService : NotificationListenerService() {
         private fun ok() = JSONObject().put("ok", true)
         private fun fail(why: String) = JSONObject().put("ok", false).put("error", why)
     }
+}
+
+/**
+ * Why a reply must not go out, or null when it may (protocol-v2 §2): the live notification under the key isn't
+ * the one the PC read ([asked] postTime, missing counts as a mismatch), or the app wants the phone unlocked
+ * ([authRequired]) while it's locked.
+ */
+fun replyProblem(livePostTime: Long, asked: Long?, authRequired: Boolean, keyguardLocked: Boolean): String? = when {
+    asked == null || asked != livePostTime -> "that notification changed: read them again"
+    authRequired && keyguardLocked -> "unlock the phone to reply to this one"
+    else -> null
 }

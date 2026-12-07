@@ -44,17 +44,14 @@ object PhoneOps {
             val key = args.optString("key")
             val text = args.optString("text")
             if (key.isBlank() || text.isBlank()) fail("say which notification and what to reply")
-            else notes { it.reply(key, text) }
+            else notes { it.reply(key, text, if (args.has("postTime")) args.optLong("postTime") else null) }
         }
         "notifications.dismiss" -> notes {
             val keys = args.optJSONArray("keys").strings()
             it.dismiss(keys, args.optBoolean("all"))
         }
         "dnd.set" -> notes { it.dnd(args.optBoolean("on", true)) }
-        "ring" -> {
-            Ring.start(ctx, args.optInt("seconds", 60))
-            ok()
-        }
+        "ring" -> Ring.start(ctx, args.optInt("seconds", 60))?.let(::fail) ?: ok()
         "ring.stop" -> {
             Ring.stop(ctx)
             ok()
@@ -127,44 +124,94 @@ object PhoneOps {
             return fail("Auren can't see your photos: allow Photos in Auren's Settings, under Setup")
         }
         return withContext(Dispatchers.IO) {
-            val out = JSONArray()
             val uri = MediaStore.Images.Media.EXTERNAL_CONTENT_URI
             val cols = arrayOf(MediaStore.Images.Media._ID, MediaStore.Images.Media.DISPLAY_NAME, MediaStore.Images.Media.DATE_TAKEN,
                 MediaStore.Images.Media.DATE_ADDED)
+            // Newest by when it was taken (ms), else when it was added (s): among the most recently added, since
+            // a photo is added when it's taken. Sorted here, so no SQL expression depends on MediaProvider's grammar.
+            class Shot(val id: Long, val name: String, val at: Double)
+            val shots = ArrayList<Shot>()
             ctx.contentResolver.query(uri, cols, null, null, "${MediaStore.Images.Media.DATE_ADDED} DESC")?.use { c ->
-                while (c.moveToNext() && out.length() < count) {
+                while (c.moveToNext() && shots.size < CANDIDATES) {
                     val id = c.getLong(0)
-                    val item = ContentUris.withAppendedId(uri, id)
-                    val bytes = try {
-                        jpeg(ctx, item, maxSide)
-                    } catch (_: Exception) {
-                        continue
-                    }
                     val taken = c.getLong(2).takeIf { it > 0 }?.div(1000.0) ?: c.getLong(3).toDouble()
-                    out.put(JSONObject().put("name", c.getString(1) ?: "photo-$id.jpg").put("takenAt", taken)
-                        .put("mime", "image/jpeg").put("data", Base64.encodeToString(bytes, Base64.NO_WRAP)))
+                    shots += Shot(id, c.getString(1) ?: "photo-$id.jpg", taken)
                 }
             }
-            if (out.length() == 0) fail("there are no photos on the phone") else ok().put("photos", out)
+            shots.sortByDescending { it.at }
+            val out = JSONArray()
+            var left = PHOTO_BYTES                  // raw JPEG bytes the whole reply can still carry
+            var tooBig = false
+            for (shot in shots) {
+                if (out.length() >= count) break
+                val item = ContentUris.withAppendedId(uri, shot.id)
+                // Each photo gets an even share of what's left, so the later ones still fit.
+                val share = left / (count - out.length())
+                val bytes = try {
+                    jpeg(ctx, item, maxSide, share)
+                } catch (_: Exception) {
+                    continue
+                }
+                if (bytes == null) {
+                    tooBig = true
+                    break
+                }
+                left -= bytes.size
+                out.put(JSONObject().put("name", shot.name).put("takenAt", shot.at)
+                    .put("mime", "image/jpeg").put("data", Base64.encodeToString(bytes, Base64.NO_WRAP)))
+            }
+            when {
+                out.length() > 0 -> ok().put("photos", out)
+                tooBig -> fail("the photo is too big to send, even made smaller")
+                else -> fail("there are no photos on the phone")
+            }
         }
     }
 
-    private fun jpeg(ctx: Context, uri: android.net.Uri, maxSide: Int): ByteArray {
+    /**
+     * The photo as a JPEG of at most [budget] bytes: [maxSide] at quality 85, then lower quality, then smaller
+     * (down to 480 px); null when even that doesn't fit.
+     */
+    private fun jpeg(ctx: Context, uri: android.net.Uri, maxSide: Int, budget: Int): ByteArray? {
+        var side = maxSide
+        while (true) {
+            val bitmap = decode(ctx, uri, side)
+            try {
+                for (quality in QUALITIES) {
+                    val bytes = ByteArrayOutputStream().use { o ->
+                        bitmap.compress(Bitmap.CompressFormat.JPEG, quality, o)
+                        o.toByteArray()
+                    }
+                    if (bytes.size <= budget) return bytes
+                }
+            } finally {
+                bitmap.recycle()
+            }
+            if (side <= MIN_SIDE) return null
+            side = max(MIN_SIDE, side * 3 / 4)
+        }
+    }
+
+    private fun decode(ctx: Context, uri: android.net.Uri, maxSide: Int): Bitmap {
         val src = ImageDecoder.createSource(ctx.contentResolver, uri)
         // ImageDecoder applies the EXIF rotation; the target size keeps memory to what's sent.
-        val bitmap = ImageDecoder.decodeBitmap(src) { decoder, info, _ ->
+        return ImageDecoder.decodeBitmap(src) { decoder, info, _ ->
             val w = info.size.width
             val h = info.size.height
             val scale = maxSide.toDouble() / max(w, h)
             if (scale < 1) decoder.setTargetSize(max(1, (w * scale).toInt()), max(1, (h * scale).toInt()))
             decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
         }
-        return ByteArrayOutputStream().use { o ->
-            bitmap.compress(Bitmap.CompressFormat.JPEG, 85, o)
-            bitmap.recycle()
-            o.toByteArray()
-        }
     }
+
+    /**
+     * The PC takes messages up to 8 MiB; the whole `phone.res` stays under 6 MiB (protocol-v2 §3). Base64 makes
+     * 4 bytes of 3, and 64 KiB is left for the names and the JSON around them.
+     */
+    private const val PHOTO_BYTES = (6 * 1024 * 1024 - 64 * 1024) / 4 * 3
+    private val QUALITIES = intArrayOf(85, 70, 55, 40)
+    private const val MIN_SIDE = 480
+    private const val CANDIDATES = 50
 
     private fun ok() = JSONObject().put("ok", true)
     private fun fail(why: String) = JSONObject().put("ok", false).put("error", why)
