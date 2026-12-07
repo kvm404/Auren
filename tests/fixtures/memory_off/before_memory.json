@@ -375,7 +375,7 @@
   ],
   [
    "phone_clipboard_get",
-   "What the phone's clipboard holds. to_pc=True also puts it on this PC's clipboard (\"put my phone's\nclipboard on the PC\").",
+   "What the phone's clipboard holds. to_pc=True puts it on this PC's clipboard instead (\"put my phone's\nclipboard on the PC\"), and you get only how many characters went, never the text.",
    "(to_pc: 'bool' = False) -> 'str'"
   ],
   [
