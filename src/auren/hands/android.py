@@ -159,6 +159,7 @@ PAIRING = ("No phone is reachable over adb. Turn on Wireless debugging in Develo
            "A USB cable with USB debugging on works too.")
 _TLS = re.compile(r"^(\S+)\s+_adb-tls-connect\._tcp\.?\s+(\S+:\d+)\s*$")
 _proc: subprocess.Popen | None = None      # the scrcpy this process started, reaped when it stops
+STOP_WAIT = 5.0                             # seconds a closing mirror gets after each signal
 
 
 def adb(args: list[str], timeout: float = 10.0) -> str:
@@ -227,54 +228,98 @@ def adb_screenshot(serial: str = "", max_side: int = 1280) -> bytes:
     return buf.getvalue()
 
 
-def _mirror_file():
+def _mirror_file() -> Path:
     return config.RUNTIME_DIR / "phone-mirror.json"
 
 
-def _alive(pid: int) -> bool:
-    """Is pid a running scrcpy? (A pid can be reused: only a scrcpy is ever stopped.)"""
+@contextlib.contextmanager
+def _mirror_lock():
+    """One start or stop at a time, across Auren's processes (the daemon, the CLI)."""
+    import fcntl
+
+    config.RUNTIME_DIR.mkdir(parents=True, exist_ok=True)
+    with open(config.RUNTIME_DIR / "phone-mirror.lock", "a") as f:
+        fcntl.flock(f, fcntl.LOCK_EX)
+        try:
+            yield
+        finally:
+            fcntl.flock(f, fcntl.LOCK_UN)
+
+
+def _identity(pid: int) -> tuple[str, str] | None:
+    """(the executable's name, the process's start time) of a running pid, else None. A pid is reused, so a
+    process is the one Auren started only when both match what was recorded at launch."""
     try:
-        cmd = Path(f"/proc/{pid}/cmdline").read_bytes()
-    except OSError:
+        exe = os.readlink(f"/proc/{pid}/exe").removesuffix(" (deleted)")
+        stat = Path(f"/proc/{pid}/stat").read_text()
+        return os.path.basename(exe), stat.rsplit(")", 1)[1].split()[19]      # field 22: starttime
+    except (OSError, IndexError):
         if Path("/proc").is_dir():
-            return False
-        try:                                                  # macOS: no /proc
-            out = subprocess.run(["ps", "-p", str(pid), "-o", "comm="], capture_output=True, text=True, timeout=3)
-        except (OSError, subprocess.SubprocessError):
-            return False
-        return "scrcpy" in out.stdout
-    return b"scrcpy" in cmd
+            return None
+    try:                                                      # macOS: no /proc
+        out = subprocess.run(["ps", "-p", str(pid), "-o", "lstart=", "-o", "comm="], capture_output=True, text=True,
+                             timeout=3).stdout.rstrip("\n")
+    except (OSError, subprocess.SubprocessError):
+        return None
+    if len(out) <= 24:
+        return None
+    return os.path.basename(out[24:].strip()), out[:24]
+
+
+def _recorded() -> tuple[int, tuple[str, str]] | None:
+    try:
+        rec = json.loads(_mirror_file().read_text())
+        return int(rec["pid"]), (str(rec["exe"]), str(rec["start"]))
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
 
 
 def mirror_pid() -> int | None:
-    """The mirror Auren opened, if it is still open. A record left by one that closed is removed."""
-    f = _mirror_file()
-    try:
-        pid = int(json.loads(f.read_text())["pid"])
-    except (OSError, ValueError, KeyError, TypeError):
-        return None
-    if _alive(pid):
-        return pid
-    f.unlink(missing_ok=True)
+    """The mirror Auren opened, if it is still running: its pid, while that pid is still the scrcpy recorded
+    at launch (the executable and the start time). A record of one that has ended is removed."""
+    rec = _recorded()
+    if rec is not None and rec[1][0] == "scrcpy" and _identity(rec[0]) == rec[1]:
+        return rec[0]
+    _mirror_file().unlink(missing_ok=True)
     return None
+
+
+def _ended(pid: int, ident: tuple[str, str], wait: float) -> bool:
+    """Has the process recorded as (pid, ident) ended, within wait seconds?"""
+    end = time.monotonic() + wait
+    while True:
+        if _proc is not None and _proc.pid == pid:
+            _proc.poll()                                      # reap our own child: a zombie isn't gone
+        if _identity(pid) != ident:
+            return True
+        if time.monotonic() >= end:
+            return False
+        time.sleep(0.1)
 
 
 def mirror(on: bool = True, run: Callable[[list[str]], str] = adb, popen: Callable = subprocess.Popen) -> str:
     """Open (or close) the phone's mirror: a scrcpy window titled MIRROR_TITLE, the phone kept awake while it
-    is open. Only the scrcpy Auren started (its pid in the runtime folder) is ever closed."""
+    is open. Only the scrcpy Auren started (its pid, executable and start time in the runtime folder) is ever
+    closed, and its record goes only once it has ended."""
+    with _mirror_lock():
+        return _mirror(on, run, popen)
+
+
+def _mirror(on: bool, run: Callable[[list[str]], str], popen: Callable) -> str:
     global _proc
     if not on:
-        pid = mirror_pid()
-        if pid is None:
+        if mirror_pid() is None or (rec := _recorded()) is None:
             return "the phone mirror isn't open"
-        with contextlib.suppress(ProcessLookupError):
-            os.kill(pid, signal.SIGTERM)
-        if _proc is not None and _proc.pid == pid:
-            with contextlib.suppress(subprocess.TimeoutExpired):
-                _proc.wait(timeout=5)
-            _proc = None
-        _mirror_file().unlink(missing_ok=True)
-        return "closed the phone mirror"
+        pid, ident = rec
+        for sig, wait in ((signal.SIGTERM, STOP_WAIT), (signal.SIGKILL, STOP_WAIT)):
+            with contextlib.suppress(ProcessLookupError):
+                os.kill(pid, sig)
+            if _ended(pid, ident, wait):
+                if _proc is not None and _proc.pid == pid:
+                    _proc = None
+                _mirror_file().unlink(missing_ok=True)
+                return "closed the phone mirror"
+        return f"error: the phone mirror (pid {pid}) didn't close"
     if not shutil.which("scrcpy"):
         raise PhoneError(NO_SCRCPY)
     if mirror_pid() is not None:
@@ -282,8 +327,12 @@ def mirror(on: bool = True, run: Callable[[list[str]], str] = adb, popen: Callab
     serial = pick_device(run)
     _proc = popen(["scrcpy", "-s", serial, "--window-title", MIRROR_TITLE, "--stay-awake"],
                   stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+    ident = _identity(_proc.pid)
+    if ident is None:
+        raise PhoneError("scrcpy closed as soon as it started: run scrcpy in a terminal to see why")
     f = _mirror_file()
     f.parent.mkdir(parents=True, exist_ok=True)
-    f.write_text(json.dumps({"pid": _proc.pid, "serial": serial, "started": time.time()}))
+    f.write_text(json.dumps({"pid": _proc.pid, "exe": ident[0], "start": ident[1], "serial": serial,
+                             "started": time.time()}))
     return (f"opened the phone mirror (the window “{MIRROR_TITLE}”, phone {serial}): the user can click and type in it "
             "with the PC's mouse and keyboard")

@@ -880,6 +880,9 @@ def _mirror(stop: bool) -> int:
     except android.PhoneError as e:
         print(e, file=sys.stderr)
         return 1
+    if said.startswith("error: "):
+        print(said.removeprefix("error: "), file=sys.stderr)
+        return 1
     print(said[:1].upper() + said[1:] + ".")
     return 0
 

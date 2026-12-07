@@ -21,8 +21,9 @@ NOTHING = "Nothing new came in while you were away."
 NO_REPLY = "I cannot reply to that one from here. Open {app} on your phone to answer."
 GROUP_TEXTS = 3                 # messages shown per conversation; the rest are counted
 
-_last: dict[str, dict] = {}     # the last notifications read, by key: what a reply or a dismiss names
+_last: dict[str, dict] = {}     # the last notifications read, by key (with the phone they came from, _device)
 _last_lock = threading.Lock()
+_rang = ""                      # the phone find_phone rang: Stop reaches the same one
 
 
 # --- what did I miss, and reply ---------------------------------------------------------------------
@@ -35,13 +36,19 @@ def _when(it: dict) -> float:
     return w / 1000 if w > 1e11 else w            # Android gives milliseconds
 
 
+def _who(it: dict) -> str:
+    """The conversation's title (a string; "" when it isn't a conversation), else the notification's title."""
+    conv = it.get("conversation")
+    return conv.strip() if isinstance(conv, str) and conv.strip() else str(it.get("title") or "")
+
+
 def summary(items: list[dict]) -> str:
     """The notifications grouped by app and conversation, the most recent group first: how many, when the
     last came, the newest few texts, and the key to reply to (when the app allows a reply)."""
     groups: dict[tuple[str, str], list[dict]] = {}
     for it in sorted(items, key=_when, reverse=True):
         app = str(it.get("app") or it.get("pkg") or "an app")
-        who = str(it.get("conversation") or it.get("title") or "")
+        who = _who(it)
         groups.setdefault((app, who), []).append(it)
     lines = [f"{len(items)} notifications, newest first:"]
     for (app, who), its in groups.items():
@@ -67,11 +74,11 @@ def phone_notifications(since_minutes: int = 240) -> str:
     minutes = max(1, min(int(since_minutes), 24 * 60))
 
     def read() -> str:
-        items = [i for i in phone_features.ask("notifications.list", {"sinceMinutes": minutes, "limit": 50}).get("items") or []
-                 if isinstance(i, dict) and i.get("key")]
+        out = phone_features.ask("notifications.list", {"sinceMinutes": minutes, "limit": 50})
+        items = [i for i in out.get("items") or [] if isinstance(i, dict) and i.get("key")]
         with _last_lock:
             _last.clear()
-            _last.update({str(i["key"]): i for i in items})
+            _last.update({str(i["key"]): {**i, "_device": str(out.get("_device") or "")} for i in items})
         if not items:
             return NOTHING
         return safety.untrusted(summary(items), "phone notifications")
@@ -97,13 +104,15 @@ def phone_reply(key: str, text: str) -> str:
     app = str(it.get("app") or "the app")
     if not it.get("canReply"):
         return NO_REPLY.format(app=app)
-    who = str(it.get("conversation") or it.get("title") or "them")
+    who = _who(it) or "them"
     text = text.strip()
     if not text:
         return "error: say what to reply"
 
     def send() -> str:
-        out = phone_features.call("notifications.reply", {"key": it["key"], "text": text}, 15)
+        # To the phone the notification was read from, and only while it is the same notification (postTime).
+        out = phone_features.call("notifications.reply", {"key": it["key"], "text": text, "postTime": it.get("postTime")},
+                                  15, device=it["_device"])
         if out.get("ok"):
             return f"Sent to {who}: {text}."
         if "can't reply" in str(out.get("error") or ""):
@@ -121,14 +130,20 @@ def phone_dismiss(keys: str = "", everything: bool = False) -> str:
     """Clear notifications from the phone: keys (comma-separated, from phone_notifications), or everything=True
     for all of them."""
     def dismiss() -> str:
-        if everything:
-            args: dict = {"all": True}
+        if everything:                  # the phone last read from (else the newest connected one)
+            with _last_lock:
+                device = next((str(i["_device"]) for i in _last.values()), "")
+            n = phone_features.ask("notifications.dismiss", {"all": True}, device=device).get("dismissed", 0)
         else:
             names = [k.strip() for k in keys.split(",") if k.strip()]
             if not names:
                 raise ValueError("name the keys to dismiss, or set everything=True")
-            args = {"keys": [str(_known(k)["key"]) for k in names]}
-        n = phone_features.ask("notifications.dismiss", args).get("dismissed", 0)
+            by_phone: dict[str, list[str]] = {}      # each key goes to the phone it was read from
+            for k in names:
+                it = _known(k)
+                by_phone.setdefault(it["_device"], []).append(str(it["key"]))
+            n = sum(int(phone_features.ask("notifications.dismiss", {"keys": ks}, device=dev).get("dismissed", 0))
+                    for dev, ks in by_phone.items())
         return f"dismissed {n} notification{'s' if n != 1 else ''}"
     return _run(dismiss)
 
@@ -140,10 +155,11 @@ def find_phone(stop: bool = False) -> str:
     """Ring the user's phone at full volume (even on silent), with a Stop button on it, to find it; stop=True
     stops the ringing. Say the result to the user as it is."""
     def ring() -> str:
+        global _rang
         if stop:
-            phone_features.ask("ring.stop")
+            phone_features.ask("ring.stop", device=_rang)
             return "Stopped ringing your phone."
-        phone_features.ask("ring", {"seconds": 60})
+        _rang = str(phone_features.ask("ring", {"seconds": 60}).get("_device") or "")
         return FIND
     return _run(ring)
 
@@ -169,20 +185,19 @@ def phone_clipboard_set(text: str = "") -> str:
 
 @tool(sensitive=True)
 def phone_clipboard_get(to_pc: bool = False) -> str:
-    """What the phone's clipboard holds. to_pc=True also puts it on this PC's clipboard ("put my phone's
-    clipboard on the PC")."""
+    """What the phone's clipboard holds. to_pc=True puts it on this PC's clipboard instead ("put my phone's
+    clipboard on the PC"), and you get only how many characters went, never the text."""
     def get() -> str:
         text = str(phone_features.ask("clipboard.get", timeout=15).get("text") or "")
         if not text:
             return "the phone's clipboard is empty"
-        note = ""
         if to_pc:
             try:
                 clipboard.copy(text.encode(), sensitive=True)
-                note = "Copied to this PC's clipboard. "
             except clipboard.ClipboardError as e:
-                note = f"Not copied to this PC ({e}). "
-        return note + safety.untrusted(text, "phone clipboard")
+                return f"error: not copied to this PC's clipboard: {e}"
+            return f"copied {len(text)} characters to the PC clipboard"
+        return safety.untrusted(text, "phone clipboard")
     return _run(get)
 
 
@@ -193,13 +208,18 @@ def _slug(title: str) -> str:
     return re.sub(r"\s+", " ", s)[:60] or "Note"
 
 
-def _free(path: Path) -> Path:
-    """path, or "name 2", "name 3"... when it exists: nothing is overwritten."""
+def _create(path: Path, data: bytes) -> Path:
+    """data in a new file at path, or "name 2", "name 3"... when it exists. Created exclusively, so nothing is
+    overwritten, even by a save running at the same moment."""
     n, out = 2, path
-    while out.exists():
-        out = path.with_name(f"{path.stem} {n}{path.suffix}")
-        n += 1
-    return out
+    while True:
+        try:
+            with open(out, "xb") as f:
+                f.write(data)
+            return out
+        except FileExistsError:
+            out = path.with_name(f"{path.stem} {n}{path.suffix}")
+            n += 1
 
 
 @tool()
@@ -225,9 +245,7 @@ def phone_photo_to_notes(count: int = 1, title: str = "") -> list:
         except (binascii.Error, ValueError):
             continue
         png = str(p.get("mime") or "") == "image/png"
-        path = _free(folder / f"{stem}.{'png' if png else 'jpg'}")
-        path.write_bytes(data)
-        saved.append(path)
+        saved.append(_create(folder / f"{stem}.{'png' if png else 'jpg'}", data))
         out.append(Image(data=data, format="png" if png else "jpeg"))
     if not saved:
         return ["error: the phone's photos couldn't be read"]
@@ -245,9 +263,8 @@ def save_note(title: str, markdown: str) -> str:
     if not markdown.strip():
         return "error: the note is empty"
     NOTES.mkdir(parents=True, exist_ok=True)
-    path = _free(NOTES / f"{_slug(title)}.md")
     body = markdown if markdown.lstrip().startswith("#") else f"# {title.strip() or 'Note'}\n\n{markdown}"
-    path.write_text(body.rstrip() + "\n")
+    path = _create(NOTES / f"{_slug(title)}.md", (body.rstrip() + "\n").encode())
     return f"saved the note: {path}"
 
 

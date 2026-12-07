@@ -387,7 +387,10 @@ class Hub:
             status = "cancelled"
         elif kind == "answer":
             # Bound to the question the phone showed: a yes kept from before a reconnect approves nothing new.
-            status = d.yes_no(bool(msg.get("yes")), self._turn(rid, dev), "phone", str(msg.get("ask") or ""))
+            # A batch sent as a fingerprint approval alert is approved only by the signed alert.action.
+            yes = bool(msg.get("yes"))
+            status = (phone_features.answer_refused(d, yes)
+                      or d.yes_no(yes, self._turn(rid, dev), "phone", str(msg.get("ask") or "")))
         elif kind == "voice.set":
             # The same setting as auren-ctl voice-name: the PC speaks with it, and the phone reads it from the state.
             try:
@@ -967,12 +970,13 @@ def app(hub: Hub) -> Starlette:
             return
         await ws.accept()
         conn = Conn(ws, dev)
-        hub.conns.add(conn)
-        _set_connected(hub)
         await asyncio.to_thread(phone.seen, dev["id"])
-        log.info("phone connected: %s (%s)", dev["name"], dev["id"])
+        # hello is queued before the phone joins hub.conns: nothing (a Hub.call, a broadcast) reaches it first.
         conn.send({"type": "hello", **where(), "device": dev, "inboxLast": phone.last_id(), "state": hub.snapshot(),
                    "caps": CAPS, "sessionId": hub.session_id()})
+        hub.conns.add(conn)
+        _set_connected(hub)
+        log.info("phone connected: %s (%s)", dev["name"], dev["id"])
         for hook in ON_CONNECT:
             try:
                 hook(hub, conn)
@@ -1138,7 +1142,8 @@ class _Running:
     """One uvicorn server over the sockets of the addresses it was started for."""
 
     def __init__(self, hub: Hub, socks: list[socket.socket], certfile: Path, keyfile: Path):
-        config = uvicorn.Config(app(hub), log_level="warning", lifespan="off", ws_max_size=1 << 20,
+        # 8 MiB: a photos.latest phone.res (the phone keeps it under 6 MiB) fits in one message.
+        config = uvicorn.Config(app(hub), log_level="warning", lifespan="off", ws_max_size=8 << 20,
                                 ws_ping_interval=20, ws_ping_timeout=20, access_log=False,
                                 ssl_certfile=str(certfile), ssl_keyfile=str(keyfile), timeout_graceful_shutdown=2)
         self.hub, self.socks, self.server = hub, socks, _Server(config)
