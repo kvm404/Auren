@@ -312,6 +312,14 @@ sealed interface Incoming {
     data class ScreenOffer(val id: String, val action: String, val monitor: String) : Incoming
     /** Phone control: one action for [HandsService] to do here; answered with [Outgoing.controlResult]. */
     data class Control(val id: String, val body: JSONObject) : Incoming
+    /** Focus Lock's state, after every change and on connect. Its offset is set when it is taken ([FocusEngine]). */
+    data class FocusUpdate(val state: FocusState) : Incoming
+    /** The PC asks this phone for something ([op] with [args]); answered with [Outgoing.phoneRes] and the same id. */
+    data class PhoneReq(val id: String, val op: String, val args: JSONObject) : Incoming
+    /** Something Auren would say, as a notification here while the user is away from the PC. */
+    data class Alert(val alert: PhoneAlert) : Incoming
+    /** The alert was answered another way, or expired: its notification goes. */
+    data class AlertClear(val id: String) : Incoming
 
     companion object {
         /** null for anything this version doesn't know (a newer PC may send more). */
@@ -346,6 +354,10 @@ sealed interface Incoming {
                 "screen.offer" -> o.optString("action").takeIf { it == "start" || it == "stop" }
                     ?.let { ScreenOffer(o.optString("id"), it, o.optString("monitor")) }
                 "control" -> Control(o.optString("id"), o)
+                "focus.state" -> FocusUpdate(FocusState.from(o))
+                "phone.req" -> o.optNullString("id")?.let { PhoneReq(it, o.optString("op"), o.optJSONObject("args") ?: JSONObject()) }
+                "alert" -> PhoneAlert.from(o)?.let(::Alert)
+                "alert.clear" -> o.optNullString("id")?.let(::AlertClear)
                 else -> null
             }
         }
@@ -395,7 +407,44 @@ object Outgoing {
     /** The answer to a control action: [out] holds ok and the screen, or ok=false and the error. */
     fun controlResult(id: String, out: JSONObject) = out.put("type", "control.result").put("id", id).toString()
 
+    // --- Focus Lock (acked like any request) ---
+    fun focusStart(id: String, minutes: Int, reason: String, apps: List<String>, kind: String = "focus", topic: String = "") =
+        obj("focus.start").put("id", id).put("minutes", minutes).put("reason", reason).put("apps", JSONArray(apps))
+            .put("kind", kind).put("topic", topic).toString()
+    fun focusUndo(id: String) = obj("focus.undo").put("id", id).toString()
+    fun focusExtend(id: String, minutes: Int) = obj("focus.extend").put("id", id).put("minutes", minutes).toString()
+    fun focusGrace(id: String, minutes: Int) = obj("focus.grace").put("id", id).put("minutes", minutes).toString()
+    fun focusGraceEnd(id: String) = obj("focus.grace.end").put("id", id).toString()
+    /** A locked app was opened. Not acked. */
+    fun focusAttempt(id: String, pkg: String) = obj("focus.attempt").put("id", id).put("pkg", pkg).toString()
+
+    /** The answer to a `phone.req`: [out] holds ok and the result's fields, or ok=false and the error. */
+    fun phoneRes(id: String, out: JSONObject) = out.put("type", "phone.res").put("id", id).toString()
+    fun alertAction(id: String, action: String, biometric: Boolean) =
+        obj("alert.action").put("id", id).put("action", action).put("biometric", biometric).toString()
+    /** An optional push, not acked: "ring.stopped", "notification". */
+    fun phoneEvent(event: String, extra: JSONObject = JSONObject()) = extra.put("type", "phone.event").put("event", event).toString()
+
     private fun obj(type: String) = JSONObject().put("type", type)
+}
+
+/** A button on an alert. [biometric]: the phone asks for a fingerprint (or the screen lock) before sending it. */
+data class AlertButton(val id: String, val label: String, val biometric: Boolean = false)
+
+data class PhoneAlert(
+    val id: String, val kind: String, val title: String, val body: String, val actions: List<AlertButton>,
+    val ask: String = "", val ttl: Int = 0,
+) {
+    companion object {
+        fun from(o: JSONObject): PhoneAlert? {
+            val id = o.optNullString("id") ?: return null
+            val actions = o.optJSONArray("actions").objects { a ->
+                a.optNullString("id")?.let { AlertButton(it, a.optString("label").ifBlank { it }, a.optBoolean("biometric")) }
+            }
+            return PhoneAlert(id, o.optString("kind", "info"), o.optString("title"), o.optString("body"), actions,
+                o.optNullString("ask").orEmpty(), o.optInt("ttl"))
+        }
+    }
 }
 
 private fun JSONObject.optNullString(key: String): String? =

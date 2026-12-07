@@ -536,6 +536,7 @@ object Remote {
             }
             is Incoming.Inbox -> addInbox(m.item)
             is Incoming.Ack -> {
+                if (FocusEngine.onAck(m.id, m.status)) return
                 val removed = pending.remove(m.id) != null
                 if (m.status == "in progress") {
                     confirmedInProgress.add(m.id)
@@ -605,6 +606,7 @@ object Remote {
                 else _notices.tryEmit(why)
             }
             is Incoming.Error -> {
+                if (FocusEngine.onAck(m.id, "error: " + m.error)) return
                 // A PC too old to know forget or setting answers with an error: nothing stays pending.
                 if (m.id == deskRequest) {
                     deskRequest = null
@@ -626,6 +628,17 @@ object Remote {
                 if (m.action != "start") ScreenStream.stop()
             }
             is Incoming.Control -> control(m)
+            is Incoming.FocusUpdate -> FocusEngine.update(m.state)
+            is Incoming.PhoneReq -> scope.launch {
+                val out = try {
+                    PhoneOps.run(app, m.op, m.args)
+                } catch (e: Exception) {
+                    JSONObject().put("ok", false).put("error", e.message ?: "that didn't work on the phone")
+                }
+                send(Outgoing.phoneRes(m.id, out))
+            }
+            is Incoming.Alert -> Alerts.show(app, m.alert)
+            is Incoming.AlertClear -> Alerts.clear(app, m.id)
             is Incoming.Revoked, is Incoming.Pong -> Unit
         }
     }
@@ -695,6 +708,11 @@ object Remote {
     fun newId() = UUID.randomUUID().toString().substring(0, 12)
 
     private fun send(text: String): Boolean = connected && ws?.send(text) == true
+
+    /** For Focus Lock, phone ops and alerts: false when the PC isn't reachable now. */
+    fun sendRaw(text: String): Boolean = send(text)
+
+    val isConnected get() = connected
 
     fun ask(text: String) {
         val t = text.trim()
@@ -1026,6 +1044,7 @@ object Remote {
     }
 
     private fun clearLinkRequests() {
+        FocusEngine.linkLost()
         _caps.value = emptySet()
         _deskLoading.value = false
         deskRequest = null

@@ -1,0 +1,127 @@
+package app.auren.phone
+
+import org.json.JSONObject
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+/** The Focus Lock and phone-feature messages of docs/plans/focus-and-phone.md. */
+class FocusProtocolTest {
+    private fun fields(text: String): Map<String, Any> = JSONObject(text).let { o -> o.keys().asSequence().associateWith { o.get(it) } }
+
+    @Test
+    fun `focus state parses the contract's example`() {
+        val m = Incoming.parse("""{"type": "focus.state",
+            "active": true, "id": "f1a2", "kind": "focus", "reason": "Finish the DBMS assignment", "topic": "",
+            "startedAt": 1765090000.0, "endsAt": 1765093600.0, "now": 1765090123.4,
+            "apps": ["com.instagram.android", "com.google.android.youtube"],
+            "graceUntil": 0, "undoUntil": 1765090010.0, "tries": 2, "status": "active",
+            "bank": {"seconds": 900, "earned": 600, "perUse": 300, "earnEvery": 1500},
+            "projection": 2,
+            "defaults": {"apps": ["com.instagram.android"], "minutes": [25, 60, 90]},
+            "neverLock": ["com.android.dialer"]}""") as Incoming.FocusUpdate
+        val s = m.state
+        assertTrue(s.active)
+        assertEquals("f1a2", s.id)
+        assertEquals("Finish the DBMS assignment", s.reason)
+        assertEquals(1765093600.0, s.endsAt, 0.0)
+        assertEquals(1765090123.4, s.now, 0.0)
+        assertEquals(listOf("com.instagram.android", "com.google.android.youtube"), s.apps)
+        assertEquals(0.0, s.graceUntil, 0.0)
+        assertEquals(2, s.tries)
+        assertEquals(Bank(900, 600, 300, 1500), s.bank)
+        assertEquals(2, s.projection)
+        assertEquals(listOf(25, 60, 90), s.defaultMinutes)
+        assertEquals(listOf("com.android.dialer"), s.neverLock)
+        assertEquals(0.0, s.offset, 0.0)            // set by FocusEngine when it arrives, never read from the PC
+    }
+
+    @Test
+    fun `focus state tolerates nulls and missing fields`() {
+        val s = (Incoming.parse("""{"type":"focus.state","active":true,"id":null,"reason":null,"endsAt":"soon"}""")
+            as Incoming.FocusUpdate).state
+        assertEquals("", s.id)
+        assertEquals("", s.reason)
+        assertEquals(0.0, s.endsAt, 0.0)
+        assertFalse(s.running(0.0))
+        assertEquals(Bank(), s.bank)
+        assertEquals(Focus.QUICK, s.defaultMinutes)
+    }
+
+    @Test
+    fun `phone req carries its id, op and args`() {
+        val m = Incoming.parse("""{"type":"phone.req","id":"c0ffee","op":"notifications.list","args":{"sinceMinutes":240,"limit":50}}""")
+            as Incoming.PhoneReq
+        assertEquals("c0ffee", m.id)
+        assertEquals("notifications.list", m.op)
+        assertEquals(240, m.args.getInt("sinceMinutes"))
+        val bare = Incoming.parse("""{"type":"phone.req","id":"x","op":"status"}""") as Incoming.PhoneReq
+        assertEquals(0, bare.args.length())
+        assertNull(Incoming.parse("""{"type":"phone.req","op":"status"}"""))     // nothing to answer to
+    }
+
+    @Test
+    fun `an alert parses with its actions`() {
+        val m = Incoming.parse("""{"type":"alert","id":"a1","kind":"approval","title":"Approval needed",
+            "body":"Codex asks to push to main. Fingerprint required.",
+            "actions":[{"id":"approve","label":"Approve","biometric":true},{"id":"deny","label":"Deny"},{"label":"no id"}],
+            "ask":"push to main?","ttl":600}""") as Incoming.Alert
+        val a = m.alert
+        assertEquals("a1", a.id)
+        assertEquals("approval", a.kind)
+        assertEquals("Approval needed", a.title)
+        assertEquals(listOf(AlertButton("approve", "Approve", true), AlertButton("deny", "Deny", false)), a.actions)
+        assertEquals("push to main?", a.ask)
+        assertEquals(600, a.ttl)
+        assertNull(Incoming.parse("""{"type":"alert","title":"no id"}"""))
+    }
+
+    @Test
+    fun `alert clear names the alert`() {
+        assertEquals(Incoming.AlertClear("a1"), Incoming.parse("""{"type":"alert.clear","id":"a1"}"""))
+        assertNull(Incoming.parse("""{"type":"alert.clear"}"""))
+    }
+
+    @Test
+    fun `the phone's focus requests have the contract's shapes`() {
+        val start = JSONObject(Outgoing.focusStart("r1", 60, "Finish it", listOf("a", "b")))
+        assertEquals("focus.start", start.getString("type"))
+        assertEquals("r1", start.getString("id"))
+        assertEquals(60, start.getInt("minutes"))
+        assertEquals("Finish it", start.getString("reason"))
+        assertEquals(listOf("a", "b"), start.getJSONArray("apps").let { a -> (0 until a.length()).map(a::getString) })
+        assertEquals("focus", start.getString("kind"))
+        assertEquals("", start.getString("topic"))
+
+        assertEquals(mapOf("type" to "focus.undo", "id" to "r2"), fields(Outgoing.focusUndo("r2")))
+        assertEquals(15, JSONObject(Outgoing.focusExtend("r3", 15)).getInt("minutes"))
+        assertEquals("focus.extend", JSONObject(Outgoing.focusExtend("r3", 15)).getString("type"))
+        assertEquals(3, JSONObject(Outgoing.focusGrace("r4", 3)).getInt("minutes"))
+        assertEquals("focus.grace", JSONObject(Outgoing.focusGrace("r4", 3)).getString("type"))
+        assertEquals(mapOf("type" to "focus.grace.end", "id" to "r5"), fields(Outgoing.focusGraceEnd("r5")))
+        val attempt = JSONObject(Outgoing.focusAttempt("r6", "com.instagram.android"))
+        assertEquals("focus.attempt", attempt.getString("type"))
+        assertEquals("com.instagram.android", attempt.getString("pkg"))
+    }
+
+    @Test
+    fun `phone res, alert action and phone event have the contract's shapes`() {
+        val res = JSONObject(Outgoing.phoneRes("c0ffee", JSONObject().put("ok", true).put("battery", 80)))
+        assertEquals("phone.res", res.getString("type"))
+        assertEquals("c0ffee", res.getString("id"))
+        assertTrue(res.getBoolean("ok"))
+        assertEquals(80, res.getInt("battery"))
+
+        val act = JSONObject(Outgoing.alertAction("a1", "approve", true))
+        assertEquals("alert.action", act.getString("type"))
+        assertEquals("a1", act.getString("id"))
+        assertEquals("approve", act.getString("action"))
+        assertTrue(act.getBoolean("biometric"))
+
+        val ev = JSONObject(Outgoing.phoneEvent("ring.stopped"))
+        assertEquals("phone.event", ev.getString("type"))
+        assertEquals("ring.stopped", ev.getString("event"))
+    }
+}

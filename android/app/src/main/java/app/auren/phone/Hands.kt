@@ -38,11 +38,19 @@ class HandsService : AccessibilityService() {
         super.onServiceConnected()
         instance = this
         _on.value = true
+        lock = LockWindow(this, onNotNow = { performGlobalAction(GLOBAL_ACTION_HOME) }, onEmergency = ::emergency)
         Remote.keep()
         Remote.controlChanged()
+        enforce()
     }
 
-    override fun onAccessibilityEvent(event: AccessibilityEvent?) = Unit
+    /** Only the window changes matter here (Focus Lock); phone control reads the screen when asked. */
+    override fun onAccessibilityEvent(event: AccessibilityEvent?) {
+        val type = event?.eventType ?: return
+        if (type == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED || type == AccessibilityEvent.TYPE_WINDOWS_CHANGED) {
+            enforce(event.packageName?.toString())
+        }
+    }
 
     override fun onInterrupt() = Unit
 
@@ -61,8 +69,54 @@ class HandsService : AccessibilityService() {
         instance = null
         _on.value = false
         nodes.clear()
+        lock?.destroy()
+        lock = null
         Remote.controlChanged()
         Remote.unkeep()
+    }
+
+    // --- Focus Lock (main thread) ---------------------------------------------------------------------
+
+    private var lock: LockWindow? = null
+    private var front = ""                  // the app last seen in front: an attempt counts once per arrival
+
+    /**
+     * Covers the app in front when the session locks it, uncovers it when not. Runs on every window change,
+     * and from [FocusEngine] when the answer changes by the clock (grace or the session ending) or a new state.
+     */
+    fun enforce(hint: String? = null) {
+        val lock = lock ?: return
+        if (!FocusEngine.state.value.running(FocusEngine.now())) {
+            lock.hide()
+            front = ""
+            return
+        }
+        val shown = try {
+            windows.filter { it.type == AccessibilityWindowInfo.TYPE_APPLICATION }.sortedByDescending { it.layer }
+                .mapNotNull { it.root?.packageName?.toString() }
+        } catch (_: Exception) {
+            emptyList()
+        }.ifEmpty { listOfNotNull(hint?.takeIf { it.isNotEmpty() }) }
+        if (shown.isEmpty()) return             // nothing readable (asleep, locked): leave things as they are
+        val blocked = shown.firstOrNull { FocusEngine.blocked(it) }
+        if (blocked == null) {
+            front = shown.first()
+            lock.hide()
+            return
+        }
+        if (blocked != front) FocusEngine.attempt(blocked)
+        front = blocked
+        val label = appName(blocked)
+        FocusEngine.lockedLabel = label
+        lock.show(blocked, label, FocusEngine.triesOn(blocked))
+    }
+
+    private fun emergency() {
+        try {
+            startActivity(Intent(Intent.ACTION_DIAL).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+        } catch (_: Exception) {
+            performGlobalAction(GLOBAL_ACTION_HOME)
+        }
     }
 
     // --- the actions (main thread) ------------------------------------------------------------------
