@@ -1,11 +1,12 @@
-"""Where did I leave off: a snapshot of the work context, kept when a focus or study session ends, when the
-screen locks (Omarchy locks it after a few idle minutes) and when the daemon stops; said back and reopened on
-request (tools_focus.py).
+"""Where did I leave off: a snapshot of the work context, kept when a focus or study session ends, once each
+time the user steps away (the desktop goes idle, or the screen locks), and when the daemon stops; said back
+and reopened on request (tools_focus.py).
 
 A snapshot: {at, why, windows: [{class, title, workspace}], focusedWindow, herdrAgents (when herdr runs),
-lastExchanges (the last three of history.jsonl: what the user said, what Auren said), focus (the session's kind,
-reason and topic)}. Browser tabs are left out: Open Browser Use lists only Auren's own tabs, not the user's.
-The last KEEP are kept in STATE_DIR/leftoff.jsonl.
+lastExchanges (the last three of history.jsonl: what the user said, what Auren said; never one that holds or
+speaks of a secret, by the phone history's filter), focus (the session's kind, reason and topic)}. Browser
+tabs are left out: Open Browser Use lists only Auren's own tabs, not the user's. The last KEEP are kept in
+STATE_DIR/leftoff.jsonl, in the order they were taken.
 """
 
 from __future__ import annotations
@@ -13,6 +14,7 @@ from __future__ import annotations
 import json
 import logging
 import os
+import threading
 import time
 from pathlib import Path
 from typing import Any
@@ -25,6 +27,7 @@ PATH = config.STATE_DIR / "leftoff.jsonl"
 HISTORY = config.HISTORY
 KEEP = 20
 REOPEN_MAX = 8                      # apps reopened at most (each waits for its window)
+_SAVING = threading.Lock()          # snapshots are taken on threads: one read-modify-replace at a time
 
 PRETTY = {"code": "VS Code", "code-oss": "VS Code", "cursor": "Cursor", "zed": "Zed", "dev.zed.zed": "Zed",
           "com.mitchellh.ghostty": "Ghostty", "alacritty": "Alacritty", "kitty": "kitty",
@@ -61,7 +64,15 @@ def _agents() -> list[dict]:
 
 
 def _exchanges(path: Path | None = None, n: int = 3) -> list[dict]:
-    """The last n exchanges in history.jsonl: {user, auren}, each cut to 200 characters."""
+    """The last n exchanges in history.jsonl: {user, auren}, each cut to 200 characters. One that holds or speaks
+    of a secret (phone_server's filter for the phone's history), used memory_secret or ran under Blindfold is
+    left out whole; if the filter can't be had, none are kept."""
+    from . import phone_server
+    try:
+        guard = phone_server._guard(even_when_off=True)
+    except Exception as e:  # noqa: BLE001 - no filter, no exchanges
+        log.debug("leftoff: no secret filter (%s)", e)
+        return []
     path = path or HISTORY
     try:
         with path.open("rb") as f:
@@ -76,10 +87,15 @@ def _exchanges(path: Path | None = None, n: int = 3) -> list[dict]:
             r = json.loads(line)
         except ValueError:
             continue
-        if isinstance(r, dict) and (r.get("transcript") or r.get("reply")):
-            out.append({"user": str(r.get("transcript") or "")[:200], "auren": str(r.get("reply") or "")[:200]})
-            if len(out) == n:
-                break
+        if not isinstance(r, dict) or not (r.get("transcript") or r.get("reply")) or r.get("blindfold"):
+            continue
+        said, reply = str(r.get("transcript") or ""), str(r.get("reply") or "")
+        tools = r.get("tools") if isinstance(r.get("tools"), list) else []
+        if "memory_secret" in tools or phone_server._secretive(said, reply, guard=guard):
+            continue
+        out.append({"user": said[:200], "auren": reply[:200]})
+        if len(out) == n:
+            break
     return out[::-1]
 
 
@@ -102,12 +118,13 @@ def snapshot(why: str, session: dict | None = None, now: float | None = None) ->
 
 
 def save(snap: dict) -> None:
-    """Kept, with the last KEEP before it."""
-    PATH.parent.mkdir(parents=True, exist_ok=True)
-    kept = load()[-(KEEP - 1):] + [snap]
-    tmp = PATH.with_name(PATH.name + ".tmp")
-    tmp.write_text("".join(json.dumps(s, ensure_ascii=False) + "\n" for s in kept))
-    os.replace(tmp, PATH)
+    """Kept with the others, in the order they were taken (`at`), the newest KEEP."""
+    with _SAVING:
+        PATH.parent.mkdir(parents=True, exist_ok=True)
+        kept = sorted([*load(), snap], key=lambda s: s["at"])[-KEEP:]
+        tmp = PATH.with_name(PATH.name + ".tmp")
+        tmp.write_text("".join(json.dumps(s, ensure_ascii=False) + "\n" for s in kept))
+        os.replace(tmp, PATH)
 
 
 def load() -> list[dict]:

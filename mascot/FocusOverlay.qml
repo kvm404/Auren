@@ -2,7 +2,9 @@
 //
 // Reads `focus` from state.json (focus.py, Engine.view(pc=True)): `blocked` is the active window the desktop
 // gate locked, with its monitor and its place on it. Grace, Not now and Undo go through auren-ctl
-// (focus-grace N, focus-not-now, focus-undo). There is no stop: a session never ends early.
+// (focus-grace N ID, focus-not-now, focus-undo ID: the session's id, so a tap that lands after it ended does
+// nothing). There is no stop: a session never ends early. Blindfold hides Auren, not Focus Lock: the lock
+// stays while it's on.
 // The look is the mascot bubble's (shell.qml): the theme's colours, a monospace card with an accent edge.
 // Words: docs/plans/focus-copy.md, sections 1 and 5.
 pragma ComponentBehavior: Bound
@@ -14,7 +16,7 @@ Scope {
   id: overlay
 
   property var focusState: null      // state.json `focus` (null: the daemon doesn't send one)
-  property bool live: false          // the daemon runs and Blindfold is off: otherwise nothing shows
+  property bool live: false          // the daemon runs: otherwise nothing shows (no one would lift it)
   property real now: Date.now() / 1000
   property string ctl: ""
   property color bg: "#101315"
@@ -60,9 +62,10 @@ Scope {
     color: "transparent"
     WlrLayershell.namespace: "auren-focus-lock"
     WlrLayershell.layer: WlrLayer.Overlay
-    // OnDemand, not Exclusive: keys come here once it's clicked (Escape is Not now), and a stuck overlay can
-    // never hold the keyboard hostage. Clicking another window moves the active window, which lifts the lock.
-    WlrLayershell.keyboardFocus: WlrKeyboardFocus.OnDemand
+    // While it covers a window it holds the keyboard, so no shortcut reaches the window under it (Escape is
+    // Not now; Hyprland's own binds still work). It lets go the moment the lock goes: another window active,
+    // grace started, the session over, or the daemon gone all unmap it.
+    WlrLayershell.keyboardFocus: target !== null ? WlrKeyboardFocus.Exclusive : WlrKeyboardFocus.None
     exclusionMode: ExclusionMode.Ignore
     anchors { left: true; top: true }
     margins {
@@ -184,7 +187,7 @@ Scope {
               objectName: "useButton"
               label: "Use " + overlay.grace + " " + overlay.minuteWord(overlay.grace)
               filled: true
-              onPressed: overlay.run(["focus-grace", String(overlay.grace)])
+              onPressed: overlay.run(["focus-grace", String(overlay.grace), String(overlay.f.id)])
             }
           }
           Text {
@@ -261,7 +264,7 @@ Scope {
           font.family: "monospace"
           font.pixelSize: 13
         }
-        Button { objectName: "undo"; label: "Undo"; filled: true; onPressed: overlay.run(["focus-undo"]) }
+        Button { objectName: "undo"; label: "Undo"; filled: true; onPressed: overlay.run(["focus-undo", String(overlay.f.id)]) }
       }
     }
     // ---- end of the toast

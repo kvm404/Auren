@@ -95,6 +95,8 @@ class TooBig(Exception):
 HANDLERS: dict = {}
 # Called with (hub, conn) once a phone has its hello: a module sends that phone what it should know at once.
 ON_CONNECT: list = []
+# Called with (hub, conn, on) when a phone reports its Phone control (control.ready): focus.py's tamper check.
+ON_CONTROL: list = []
 
 
 def handles(*kinds: str):
@@ -428,6 +430,11 @@ class Hub:
         elif kind == "control.ready":
             conn.control = bool(msg.get("on"))
             log.info("phone %s: phone control %s", dev["id"], "on" if conn.control else "off")
+            for hook in ON_CONTROL:
+                try:
+                    hook(self, conn, conn.control)
+                except Exception:  # noqa: BLE001 - one module's hook doesn't stop the others
+                    log.exception("phone control hook failed")
             return None
         elif kind in ("control.result", "phone.res"):
             self._control_result(msg)
