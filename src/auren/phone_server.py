@@ -90,6 +90,21 @@ class TooBig(Exception):
     pass
 
 
+# Messages other modules answer (focus.py, phone_features.py): type -> async fn(hub, conn, msg) -> the ack or None.
+# A module registers its own with @handles at import; the Hub tries these before "unknown message".
+HANDLERS: dict = {}
+# Called with (hub, conn) once a phone has its hello: a module sends that phone what it should know at once.
+ON_CONNECT: list = []
+
+
+def handles(*kinds: str):
+    def register(fn):
+        for k in kinds:
+            HANDLERS[k] = fn
+        return fn
+    return register
+
+
 async def _read_body(request: Request, limit: int) -> bytes:
     """The request's body, refused once it passes `limit` (whatever Content-Length says)."""
     if int(request.headers.get("content-length") or 0) > limit:
@@ -266,6 +281,24 @@ class Hub:
         if fut and not fut.done():
             fut.set_result(msg)
 
+    async def call(self, op: str, args: dict | None = None, timeout: float = 10.0, device: str = "") -> dict:
+        """Ask the phone something (`phone.req` {id, op, args}) and wait for its `phone.res` {id, ok, ...}: the
+        newest connected phone, or `device`'s. Answers {ok: false, error} when no phone is there or it's silent."""
+        conns = sorted((c for c in self.conns if not device or c.device["id"] == device), key=lambda c: c.since)
+        if not conns:
+            return {"ok": False, "error": "the phone isn't connected: open the Auren app, or turn on Phone control "
+                                          "so it stays connected"}
+        rid = uuid.uuid4().hex[:12]
+        fut = asyncio.get_running_loop().create_future()
+        self._controls[rid] = fut
+        conns[-1].send({"type": "phone.req", "id": rid, "op": op, "args": args or {}})
+        try:
+            return await asyncio.wait_for(fut, timeout)
+        except TimeoutError:
+            return {"ok": False, "error": f"the phone didn't answer in {timeout:.0f} s"}
+        finally:
+            self._controls.pop(rid, None)
+
     def broadcast(self, msg: dict) -> None:
         for c in list(self.conns):
             c.send(msg)
@@ -396,11 +429,13 @@ class Hub:
             conn.control = bool(msg.get("on"))
             log.info("phone %s: phone control %s", dev["id"], "on" if conn.control else "off")
             return None
-        elif kind == "control.result":
+        elif kind in ("control.result", "phone.res"):
             self._control_result(msg)
             return None
         elif kind == "ping":
             return {"type": "pong", "id": rid}
+        elif kind in HANDLERS:
+            return await HANDLERS[kind](self, conn, msg)
         else:
             return {"type": "error", "id": rid, "error": f"unknown message {kind!r}"}
         if status == "ok" or status.startswith(("approved", "dropped")):
@@ -938,6 +973,11 @@ def app(hub: Hub) -> Starlette:
         log.info("phone connected: %s (%s)", dev["name"], dev["id"])
         conn.send({"type": "hello", **where(), "device": dev, "inboxLast": phone.last_id(), "state": hub.snapshot(),
                    "caps": CAPS, "sessionId": hub.session_id()})
+        for hook in ON_CONNECT:
+            try:
+                hook(hub, conn)
+            except Exception:  # noqa: BLE001 - one module's hook doesn't stop the phone connecting
+                log.exception("phone connect hook failed")
 
         async def writer():
             while (msg := await conn.out.get()) is not None:
@@ -1207,3 +1247,7 @@ async def supervise(daemon) -> None:
             daemon.phone = None
         with contextlib.suppress(OSError):
             _write_status(False, port=port, why="the phone server stopped")
+
+
+# Modules that answer their own phone messages (HANDLERS, ON_CONNECT): imported last, they register at import.
+from . import focus, phone_features  # noqa: E402,F401

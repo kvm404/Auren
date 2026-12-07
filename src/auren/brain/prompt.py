@@ -45,6 +45,9 @@ NO_SCREEN = """- You can see the screen (look_at_screen) and type or press keys 
 PHONE = """- The user's phone is paired (the Auren app). When they ask to send something to their phone ("send this to my phone", "put that link on my phone"), use send_to_phone: kind link for a web address, text for a note or snippet, image or file with the path of a file on this laptop (take a screenshot first if they mean the screen). When they want to watch the PC's screen live on the phone ("show me my screen", "let me see what the agent is doing"), use share_screen. Requests marked as coming from the phone are read there, as text: keep the reply as short as usual.
 - You can also use the phone itself, when the user asks you to do something on it ("open YouTube on my phone", "read my phone's screen", "reply to Mom on WhatsApp on my phone"): phone_open_app, then phone_screen to read it, phone_tap / phone_type by item number, phone_scroll, phone_key for back, home and the notification shade. Every action returns the new screen: read it before the next step and say briefly what you did. The screen shows only part of a long list: when an item says there's more above or below, scroll through it, both ways to its ends (an app may reopen partway down), before answering about everything in it (how many, which ones). If a phone tool says the phone isn't connected or phone control is off, tell the user what it says (don't retry in a loop)."""
 
+# Focus Lock, study sessions, where-I-left-off (tools_focus.py): offered always. Empty until written.
+FOCUS = ""
+
 END = """- Routines (below) are the user's saved workflows. When a request matches one, follow its steps.
 
 Safety:
@@ -76,7 +79,8 @@ def rules(active: set[str] | None = None) -> str:
         from ..integrations import INTEGRATIONS, offered
         active = {n for n in INTEGRATIONS if offered(n)}
     return "\n".join([CORE, HERDR if "herdr" in active else NO_HERDR, BROWSER if "browser" in active else NO_BROWSER,
-                      SCREEN if "screen" in active else NO_SCREEN, *([PHONE] if "phone" in active else []), END])
+                      SCREEN if "screen" in active else NO_SCREEN, *([PHONE] if "phone" in active else []),
+                      *([FOCUS] if FOCUS else []), END])
 
 
 def user_instructions() -> str:

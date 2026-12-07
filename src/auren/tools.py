@@ -1658,6 +1658,10 @@ def confirm_action(token: str) -> str:
     return "\n".join(lines)
 
 
+# --- tools in their own modules (they register here, before memory's, which stay last) -----------------
+
+from . import tools_focus, tools_phone  # noqa: E402,F401
+
 # --- memory (memory/, decision 0004): offered only while memory is on --------------------------------
 
 def _memory(run: Callable[[], str]) -> str:
