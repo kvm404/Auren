@@ -3,6 +3,7 @@ the auren-ctl commands its buttons run. Quickshell's windows are left out, as in
 same checks run headless."""
 
 import os
+import re
 import shutil
 import subprocess
 import tempfile
@@ -20,7 +21,7 @@ CHECKS = r"""
     name: "FocusOverlay"
     when: windowShown
     function session(extra) {
-      var s = { active: true, now: %(now)d, reason: "Finish the DBMS assignment", startedAt: %(now)d - 1080,
+      var s = { active: true, id: "f00d1234", now: %(now)d, reason: "Finish the DBMS assignment", startedAt: %(now)d - 1080,
                 endsAt: %(now)d + 2520, undoUntil: 0, tries: 2, status: "active", projection: 2,
                 bank: { seconds: 900 },
                 blocked: { window: "YouTube", monitor: "", x: 0, y: 0, w: 900, h: 600 } }
@@ -50,7 +51,7 @@ CHECKS = r"""
       compare(find("useButton").label, "Use 5 minutes")
       mouseClick(find("less"))
       mouseClick(find("useButton"))
-      compare(overlay.ran, [["focus-grace", "4"]])
+      compare(overlay.ran, [["focus-grace", "4", "f00d1234"]])
     }
     function test_the_stepper_stops_at_the_bank() {
       overlay.focusState = session({ bank: { seconds: 3 * 60 + 59 } }); settle()
@@ -75,7 +76,7 @@ CHECKS = r"""
       verify(overlay.undoLeft > 0 && overlay.blocked === null)
       compare(find("undoLine").text, "Focus Lock started. 7s to undo.")
       mouseClick(find("undo"))
-      compare(overlay.ran, [["focus-undo"]])
+      compare(overlay.ran, [["focus-undo", "f00d1234"]])
     }
     function test_nothing_shows_when_not_live_or_idle() {
       overlay.live = false; settle()
@@ -83,6 +84,18 @@ CHECKS = r"""
       overlay.live = true
       overlay.focusState = { active: false, bank: { seconds: 900 } }; settle()
       verify(overlay.blocked === null)
+    }
+    function test_the_keyboard_is_held_only_while_a_window_is_covered() {
+      compare(lockWin.keyboard, "exclusive")
+      overlay.focusState = session({ blocked: null }); settle()            // another window, or grace started
+      compare(lockWin.keyboard, "none")
+      overlay.focusState = session({}); settle()
+      compare(lockWin.keyboard, "exclusive")
+      overlay.focusState = { active: false, bank: { seconds: 900 } }; settle()   // the session ended
+      compare(lockWin.keyboard, "none")
+      overlay.focusState = session({}); overlay.live = false; settle()     // the daemon is gone
+      compare(lockWin.keyboard, "none")
+      overlay.live = true; settle()
     }
     function test_ordinals_and_time_left() {
       var want = { 1: "1st", 2: "2nd", 3: "3rd", 4: "4th", 11: "11th", 12: "12th", 13: "13th", 21: "21st", 112: "112th" }
@@ -101,12 +114,18 @@ def scene(qml: str) -> str:
     state = cut("  property var focusState:", "  // ---- end of the overlay's state")
     card = cut("    Rectangle {\n      id: scrim", "    // ---- end of the lock card")
     toast = cut("    Rectangle {\n      id: toast", "    // ---- end of the toast")
+    # the lock window's keyboard binding, as written, with Quickshell's enum and the screen stood in for
+    keyboard = re.search(r"\n    WlrLayershell\.keyboardFocus: (.+)\n", cut("    id: lockWin", "    Rectangle {")).group(1)
+    keyboard = keyboard.replace("WlrKeyboardFocus.", "kb.")
     buttons = qml[qml.index("  // ---- the buttons"):qml.rindex("}")]
     return ("import QtQuick\nimport QtTest\nItem {\n  width: 900; height: 700\n"
             "  Item {\n    id: overlay\n" + state.replace("property bool live: false", "property bool live: true")
             .replace("property real now: Date.now() / 1000", f"property real now: {NOW}")
             + "    property var ran: []\n    function run(args) { ran.push(args) }\n" + buttons + "  }\n"
-            "  Item {\n    id: lockWin\n    width: 900; height: 600\n" + card + "  }\n"
+            "  Item {\n    id: lockWin\n    width: 900; height: 600\n"
+            "    readonly property var kb: ({ Exclusive: \"exclusive\", None: \"none\", OnDemand: \"ondemand\" })\n"
+            "    readonly property var target: overlay.blocked ? ({}) : null\n"
+            f"    readonly property string keyboard: {keyboard}\n" + card + "  }\n"
             "  Item {\n    id: toastBox\n    y: 610; width: 900; height: 60\n" + toast + "  }\n"
             + CHECKS % {"now": NOW} + "}\n")
 
@@ -125,6 +144,13 @@ class TestFocusOverlay(unittest.TestCase):
                 env={**os.environ, "QT_QPA_PLATFORM": "offscreen", "QT_QUICK_BACKEND": "software"},
             )
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+
+def test_blindfold_does_not_lift_the_lock():
+    shell = (Path(__file__).resolve().parents[1] / "mascot/shell.qml").read_text()
+    wiring = shell[shell.index("  FocusOverlay {"):]
+    wiring = wiring[:wiring.index("  }")]
+    assert re.search(r"\n    live: root\.daemonAlive\s", wiring) and "blindfold" not in wiring
 
 
 if __name__ == "__main__":
