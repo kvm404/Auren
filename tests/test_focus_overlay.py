@@ -24,12 +24,15 @@ CHECKS = r"""
       var s = { active: true, id: "f00d1234", now: %(now)d, reason: "Finish the DBMS assignment", startedAt: %(now)d - 1080,
                 endsAt: %(now)d + 2520, undoUntil: 0, tries: 2, status: "active", projection: 2,
                 bank: { seconds: 900 },
-                blocked: { window: "YouTube", monitor: "", x: 0, y: 0, w: 900, h: 600 } }
+                blocked: { window: "YouTube", address: "0x5a", monitor: "", x: 0, y: 0, w: 900, h: 600 } }
       for (var k in extra) s[k] = extra[k]
       return s
     }
     function settle() { wait(0); waitForPolish(lockColumn); waitForPolish(toastRow) }   // clicks land where things are
-    function init() { overlay.ran = []; overlay.pick = 1; overlay.focusState = session({}); settle() }
+    function init() {
+      handoff.stop(); rearm.stop(); overlay.handing = null
+      overlay.ran = []; overlay.pick = 1; overlay.focusState = session({}); settle()
+    }
     function find(name) { return findChild(lockWin, name) || findChild(toastBox, name) }
 
     function test_the_lock_reads_as_the_copy() {
@@ -66,10 +69,36 @@ CHECKS = r"""
       compare(find("noGrace").text, "No grace minutes left. YouTube unlocks when the session ends.")
       verify(!find("useButton").visible)
     }
-    function test_not_now_by_button_and_escape() {
+    function test_not_now_lets_go_of_the_keyboard_before_it_asks_and_holds_it_again_if_focus_stayed() {
+      compare(lockWin.keyboard, "exclusive")
       mouseClick(find("notNow"))
+      compare(lockWin.keyboard, "none")                                   // let go first...
+      compare(overlay.ran, [])
+      tryVerify(function() { return overlay.ran.length === 1 }, 1000)     // ...then asked
+      compare(overlay.ran, [["focus-not-now"]])
+      verify(overlay.blocked !== null && overlay.blocked.address === "0x5a")
+      compare(lockWin.keyboard, "none")                                   // still let go while focus moves
+      // Hyprland didn't move focus: the same window is still under the lock, so it holds the keyboard again
+      tryVerify(function() { return lockWin.keyboard === "exclusive" }, 3000)
+    }
+    function test_escape_is_not_now_and_the_lock_goes_when_focus_moves() {
       find("scrim").forceActiveFocus(); keyClick(Qt.Key_Escape)
-      compare(overlay.ran, [["focus-not-now"], ["focus-not-now"]])
+      compare(lockWin.keyboard, "none")
+      tryVerify(function() { return overlay.ran.length === 1 }, 1000)
+      compare(overlay.ran, [["focus-not-now"]])
+      overlay.focusState = session({ blocked: null }); settle()            // the gate: another window is active
+      wait(1700)                                                          // past the re-arm
+      compare(lockWin.keyboard, "none")
+      overlay.focusState = session({ blocked: { window: "Reddit", address: "0x6b", monitor: "", x: 0, y: 0,
+                                                w: 900, h: 600 } }); settle()
+      compare(lockWin.keyboard, "exclusive")                              // a window blocked later: held
+    }
+    function test_another_window_blocked_during_the_handoff_is_held_at_once() {
+      mouseClick(find("notNow"))
+      compare(lockWin.keyboard, "none")
+      overlay.focusState = session({ blocked: { window: "Reddit", address: "0x6b", monitor: "", x: 0, y: 0,
+                                                w: 900, h: 600 } }); settle()
+      compare(lockWin.keyboard, "exclusive")
     }
     function test_the_undo_toast() {
       overlay.focusState = session({ undoUntil: %(now)d + 7, blocked: null }); settle()

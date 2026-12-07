@@ -44,6 +44,21 @@ Scope {
     var m = Math.ceil(seconds / 60), h = Math.floor(m / 60)
     return h > 0 ? h + " h" + (m % 60 ? " " + (m % 60) + " min" : "") : m + " min"
   }
+  // The keyboard: held while the lock covers a window, so no shortcut reaches the window under it. Not now
+  // (or Escape) lets go of it first: Hyprland refuses to focus another window while an exclusive layer holds
+  // the keyboard, so asking with the grab up could leave the lock stuck. Then it asks (after `handoff`, for
+  // the release to reach the compositor). Focus moved: the gate sees another window and the lock goes. Still
+  // the same window under the lock after `rearm`: focus didn't move, and the keyboard is held again.
+  property var handing: null           // the address of the blocked window Not now is handing focus away from
+  readonly property bool holdKeys: blocked !== null && handing !== blocked.address
+  function notNow() {
+    if (blocked === null) return
+    handing = blocked.address
+    rearm.stop()
+    handoff.restart()
+  }
+  Timer { id: handoff; interval: 80; onTriggered: { overlay.run(["focus-not-now"]); rearm.restart() } }
+  Timer { id: rearm; interval: 1500; onTriggered: overlay.handing = null }
   // ---- end of the overlay's state (tests/test_focus_overlay.py renders the card with the lines above)
   function run(args) { if (overlay.ctl) Quickshell.execDetached([overlay.ctl].concat(args)) }
   function screenNamed(name) {
@@ -62,10 +77,10 @@ Scope {
     color: "transparent"
     WlrLayershell.namespace: "auren-focus-lock"
     WlrLayershell.layer: WlrLayer.Overlay
-    // While it covers a window it holds the keyboard, so no shortcut reaches the window under it (Escape is
-    // Not now; Hyprland's own binds still work). It lets go the moment the lock goes: another window active,
-    // grace started, the session over, or the daemon gone all unmap it.
-    WlrLayershell.keyboardFocus: target !== null ? WlrKeyboardFocus.Exclusive : WlrKeyboardFocus.None
+    // While it covers a window it holds the keyboard (holdKeys: Escape is Not now; Hyprland's own binds still
+    // work). It lets go when the lock goes (another window active, grace started, the session over, the daemon
+    // gone) and while Not now hands focus away.
+    WlrLayershell.keyboardFocus: overlay.holdKeys ? WlrKeyboardFocus.Exclusive : WlrKeyboardFocus.None
     exclusionMode: ExclusionMode.Ignore
     anchors { left: true; top: true }
     margins {
@@ -81,7 +96,7 @@ Scope {
       anchors.fill: parent
       color: Qt.rgba(overlay.bg.r, overlay.bg.g, overlay.bg.b, 0.94)
       focus: true
-      Keys.onEscapePressed: overlay.run(["focus-not-now"])
+      Keys.onEscapePressed: overlay.notNow()
       MouseArea { anchors.fill: parent; onClicked: scrim.forceActiveFocus() }   // swallow clicks on the window
 
       Rectangle {
@@ -205,7 +220,7 @@ Scope {
           Row {
             width: parent.width
             spacing: 8
-            Button { objectName: "notNow"; label: "Not now"; onPressed: overlay.run(["focus-not-now"]) }
+            Button { objectName: "notNow"; label: "Not now"; onPressed: overlay.notNow() }
           }
           Text {
             objectName: "triesLine"
