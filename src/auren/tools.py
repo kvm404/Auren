@@ -159,6 +159,8 @@ class Runtime:
         self.judge = Judge()
         # share_screen's way to the phones (the daemon's phone_screen_offer): (action, monitor) -> what happened
         self.phone_screen: Callable[[str, str], str] | None = None
+        # The daemon's check before the brain's confirm_action runs anything: tokens -> why not (None: go ahead)
+        self.redeem_guard: Callable[[list[str]], str | None] | None = None
         self._sessions: dict[str, Session] = {}
         self._lock = threading.Lock()
         self._server: socketserver.ThreadingUnixStreamServer | None = None
@@ -1649,6 +1651,8 @@ def confirm_action(token: str) -> str:
     tokens = [t for t in re.split(r"[\s,]+", token) if t]
     if not tokens:
         return "error: no token given"
+    if c.runtime.redeem_guard and (why := c.runtime.redeem_guard(tokens)):
+        return f"error: {why}"
     outcomes = c.runtime.run_confirmed(c.session, tokens)
     if len(tokens) == 1:
         return outcomes[0].result

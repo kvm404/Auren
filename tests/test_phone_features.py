@@ -5,6 +5,10 @@ import asyncio
 import base64
 import concurrent.futures
 import json
+import os
+import pathlib
+import shutil
+import sys
 import threading
 import time
 from types import SimpleNamespace
@@ -22,8 +26,11 @@ KEY = ec.generate_private_key(ec.SECP256R1())          # the phone's approval ke
 
 @pytest.fixture(autouse=True)
 def _own_keys(tmp_path, monkeypatch):
-    """Approval keys go in the test's folder: conftest doesn't isolate STATE_DIR."""
+    """Approval keys go in the test's folder: conftest doesn't isolate STATE_DIR. No enrollment window open,
+    nothing marked as a fingerprint approval."""
     monkeypatch.setattr(phone_features, "KEYS_FILE", tmp_path / "phone-keys.json")
+    monkeypatch.setattr(phone_features, "_enroll_until", 0.0)
+    monkeypatch.setattr(phone_features, "_alerts", phone_features.Alerts())
 
 
 def _pub(key=KEY) -> str:
@@ -36,10 +43,13 @@ def _sign(alert_id: str, action: str, challenge: str, key=KEY) -> str:
     return base64.b64encode(key.sign(signed, ec.ECDSA(hashes.SHA256()))).decode()
 
 
-def _register(device: str = "p1", key=KEY, alg: str = "ES256", paired=("p1", "p2")) -> str:
+def _register(device: str = "p1", key=KEY, alg: str = "ES256", paired=("p1", "p2"), ago: float = 60,
+              now: float | None = None) -> str:
+    """key.register from `device`, with the phones `paired` paired `ago` seconds before."""
+    now = time.time() if now is None else now
     with pytest.MonkeyPatch.context() as m:
-        m.setattr(phone, "devices", lambda: [{"id": i, "name": i} for i in paired])
-        return phone_features.register_key(device, key if isinstance(key, str) else _pub(key), alg)
+        m.setattr(phone, "devices", lambda: [{"id": i, "name": i, "created": now - ago} for i in paired])
+        return phone_features.register_key(device, key if isinstance(key, str) else _pub(key), alg, now=now)
 
 
 # --- asking the phone, through a real Hub --------------------------------------------------------------
@@ -64,12 +74,15 @@ def loop():
     running = threading.Event()
     t = threading.Thread(target=lambda: (lp.call_soon(running.set), lp.run_forever()), daemon=True)
     t.start()
-    assert running.wait(2)
-    yield lp
-    lp.call_soon_threadsafe(lp.stop)
-    t.join(2)
+    try:
+        assert running.wait(2)
+        yield lp
+    finally:
+        lp.call_soon_threadsafe(lp.stop)
+        t.join(2)
+        if not t.is_alive():
+            lp.close()
     assert not t.is_alive()
-    lp.close()
 
 
 def _on(lp, coro, timeout: float = 2):
@@ -180,6 +193,34 @@ def test_a_phone_has_its_hello_before_anything_can_reach_it(tmp_path, monkeypatc
             client.websocket_connect("/v1/ws", headers={"Authorization": f"Bearer {token}"}) as ws:
         assert ws.receive_json()["type"] == "hello"
     assert hub.conns.queued == [["hello"]]                            # queued before it joined hub.conns
+
+
+def test_a_phone_unpaired_while_it_connects_never_joins(tmp_path, monkeypatch):
+    from starlette.testclient import TestClient
+    from starlette.websockets import WebSocketDisconnect
+    d = tmp_path / "phone"
+    for name, value in {"PHONE_DIR": d, "DEVICES": d / "devices.json", "PAIRING": d / "pairing.json",
+                        "INBOX": d / "inbox.jsonl", "FILES": d / "files", "STATUS": tmp_path / "phone.json"}.items():
+        monkeypatch.setattr(phone, name, value)
+    monkeypatch.setattr(phone_server, "STATE_FILE", tmp_path / "state.json")
+    code, _ = phone.start_pairing()
+    dev, token = phone.pair(code, "Pixel")
+    seen = phone.seen
+
+    def seen_then_unpaired(dev_id):                  # the unpair lands while lastSeen is written
+        seen(dev_id)
+        phone.revoke(dev_id)
+    monkeypatch.setattr(phone, "seen", seen_then_unpaired)
+    hooked: list = []
+    monkeypatch.setattr(phone_server, "ON_CONNECT", [lambda hub, conn: hooked.append(conn)])
+    hub = phone_server.Hub(_Daemon())
+    hub.conns = _Joining()
+    with TestClient(phone_server.app(hub)) as client, \
+            client.websocket_connect("/v1/ws", headers={"Authorization": f"Bearer {token}"}) as ws, \
+            pytest.raises(WebSocketDisconnect) as closed:
+        ws.receive_json()
+    assert closed.value.code == 4401
+    assert hub.conns.queued == [] and not hub.conns and hooked == []      # no hello, never joined, no hooks
 
 
 # --- the tools ------------------------------------------------------------------------------------
@@ -448,6 +489,7 @@ class AlertDaemon:
     """What Alerts and yes_no read of the daemon; yes_no is the daemon's own. Phone p1 is connected."""
 
     yes_no = daemon.Daemon.yes_no
+    _needs_fingerprint = daemon.Daemon._needs_fingerprint
 
     def __init__(self, **settings):
         self.settings = {"phone.alerts": True, "safety.phone_key": True, "phone.away_after": 300, **settings}
@@ -456,14 +498,16 @@ class AlertDaemon:
         self.phone = SimpleNamespace(conns=[_conn("p1")])
         self._wipe_pending = None
         self.answered: list = []
+        self.signed: list = []
         self.free = True
         self.at = time.time()
 
     def admit(self, turn):
         return self.free
 
-    async def answer(self, yes, source, tokens, turn):
+    async def answer(self, yes, source, tokens, turn, signed=False):
         self.answered.append((yes, source, tokens))
+        self.signed.append(signed)
 
     def ask(self, *questions, ago: float = 0.0):
         self.at = time.time() - ago
@@ -471,8 +515,8 @@ class AlertDaemon:
                                             for i, q in enumerate(questions)]
 
 
-def _alerts():
-    return phone_features.Alerts(presence=phone_features.Presence(lambda: False, lambda: None), host="desk")
+def _alerts(locked: bool = False):
+    return phone_features.Alerts(presence=phone_features.Presence(lambda: locked, lambda: None), host="desk")
 
 
 @pytest.fixture
@@ -534,6 +578,7 @@ def test_approve_with_a_signed_fingerprint_answers_the_same_questions(keyed):
     [msg] = a.tick(d, away=True)
     assert _answer(d, a, msg, "approve") == "approved 1"
     assert d.answered == [(True, "phone", {t for t, _ in d.tools.confirmations.waiting})]
+    assert d.signed == [True]                             # the one yes from the phone that may approve it
     assert msg["id"] not in a.live
 
 
@@ -621,18 +666,32 @@ def test_with_the_phone_key_off_no_approval_goes_and_none_is_taken(keyed):
     assert d.answered == []
 
 
-def test_a_plain_yes_cant_answer_what_went_as_a_fingerprint_approval(keyed):
+def test_each_question_sent_as_a_fingerprint_approval_is_marked_until_it_expires(keyed):
     d, a = AlertDaemon(), _alerts()
-    d.ask("Send the email?")
-    assert a.refuses(d, True) is None                    # not sent to the phone as an approval: a yes may answer
+    d.ask("Send the email?", "Delete notes.txt?", ago=100)
+    first = [t for t, _ in d.tools.confirmations.waiting]
+    assert not a.needs_fingerprint(first)                # not sent to the phone as an approval: a yes may answer
     a.tick(d, away=True)
-    assert a.refuses(d, True) == "error: approve it with your fingerprint from the notification"
-    assert a.refuses(d, False) is None                   # no is always fine
-    d.ask("Something else?")
-    assert a.refuses(d, True) is None
+    assert a.needs_fingerprint(first[:1]) and a.needs_fingerprint(first[1:])
+    d.tools.confirmations.waiting = d.tools.confirmations.waiting[1:]     # one answered at the PC: a new batch
+    a.tick(d, away=False)                                # back at the PC: the alert clears, the mark stays
+    assert a.needs_fingerprint(first[1:])
+    d.tools.confirmations.waiting.append(("tokNew", SimpleNamespace(question="Close Slack?", at=time.time())))
+    assert not a.needs_fingerprint(["tokNew"])           # asked since, never sent to the phone
+    a.marked[first[1]] = time.time() - 1                 # its 5 minutes are up
+    assert not a.needs_fingerprint(first[1:])
 
 
-def test_the_phone_servers_answer_refuses_a_plain_yes_for_a_fingerprint_approval(keyed, monkeypatch):
+@pytest.fixture
+def marked(monkeypatch):
+    """Question tok0 went to the phone as a fingerprint approval."""
+    a = _alerts()
+    a.marked["tok0"] = time.time() + 300
+    monkeypatch.setattr(phone_features, "_alerts", a)
+    return a
+
+
+def test_the_phones_answer_button_cant_say_yes_to_a_fingerprint_approval(keyed, monkeypatch):
     d, a = AlertDaemon(), _alerts()
     monkeypatch.setattr(phone_features, "_alerts", a)
     d.ask("Send the email?")
@@ -645,12 +704,85 @@ def test_the_phone_servers_answer_refuses_a_plain_yes_for_a_fingerprint_approval
         hub.conns.add(c)
         yes = await hub.request(c, {"type": "answer", "id": "a1", "yes": True, "ask": ask})
         no = await hub.request(c, {"type": "answer", "id": "a2", "yes": False, "ask": ask})
+        desk = d.yes_no(True, daemon.Turn("desk"), "ctl")                     # auren-ctl yes, at the PC
         await asyncio.sleep(0)
-        return yes, no
+        return yes, no, desk
 
-    yes, no = asyncio.run(go())
+    yes, no, desk = asyncio.run(go())
+    tokens = {t for t, _ in d.tools.confirmations.waiting}
     assert yes["status"] == "error: approve it with your fingerprint from the notification"
-    assert no["status"] == "dropped 1" and d.answered == [(False, "phone", {t for t, _ in d.tools.confirmations.waiting})]
+    assert no["status"] == "dropped 1" and desk == "approved 1"
+    assert d.answered == [(False, "phone", tokens), (True, "ctl", tokens)]
+
+
+class Answering:
+    """What respond and _answer read of the daemon (they are the daemon's own): question tok0 waiting, the
+    user's next yes or no answers it."""
+
+    respond = daemon.Daemon.respond
+    _answer = daemon.Daemon._answer
+    _needs_fingerprint = daemon.Daemon._needs_fingerprint
+    _fingerprint_guard = daemon.Daemon._fingerprint_guard
+
+    def __init__(self):
+        self.busy = asyncio.Lock()
+        self._proactive = self.phone = self._wipe_pending = None
+        self._earlier, self._request, self._open = (), "send the email to Sam", ()
+        self.ran: list = []
+        self.replies: list = []
+        conf = Confirmations()
+        conf.waiting = [("tok0", SimpleNamespace(question="Send the email?", at=time.time()))]
+        self.tools = SimpleNamespace(blindfold=False, confirmations=conf, answerable=lambda sid: True,
+                                     new_turn=lambda *a, **k: 1, cancelled=lambda sid: False, answer=self._run)
+
+    def _run(self, sid, yes, tokens):
+        self.ran.append(yes)
+        return [tools.Outcome("Send the email?", True, "sent", "Sent.")]
+
+    def set_state(self, *a, **k):
+        pass
+
+    def _show(self, *a, **k):
+        pass
+
+    def _close(self, turn):
+        pass
+
+    async def _finish_answer(self, said, source, heard_s, t0, reply, used, turn=None):
+        self.replies.append(reply)
+
+    async def _think(self, *a, **k):
+        raise AssertionError("a plain yes is read without the brain")
+
+
+@pytest.mark.parametrize("source", ["phone", "phone-voice"])
+def test_a_yes_typed_or_said_on_the_phone_cant_approve_a_fingerprint_approval(marked, source):
+    d = Answering()
+    asyncio.run(d.respond("yes", source, turn=daemon.Turn("phone", "r1", "p1")))
+    assert d.ran == [] and d.replies == ["Approve that one with your fingerprint, from the notification on your phone."]
+    asyncio.run(d.respond("no", source, turn=daemon.Turn("phone", "r2", "p1")))
+    assert d.ran == [False]                                                  # a no is always taken
+
+
+def test_a_yes_said_at_the_pc_approves_it_and_the_phones_signed_one_does_too(marked):
+    d = Answering()
+    asyncio.run(d.respond("yes", "voice", turn=daemon.Turn("desk")))
+    assert d.ran == [True] and d.replies == ["Sent."]
+    d = Answering()
+    asyncio.run(d._answer(True, "phone", tokens={"tok0"}, turn=daemon.Turn("phone", "approval-x", "p1"), signed=True))
+    assert d.ran == [True]                                                   # the alert's verified alert.action
+
+
+def test_the_brains_confirm_action_is_refused_on_a_phones_turn(marked, rt):
+    d = Answering()
+    d._open = (daemon.Turn("phone", "r1", "p1"),)
+    assert d._fingerprint_guard(["tok0"]) == phone_features.FINGERPRINT
+    assert d._fingerprint_guard(["tok9"]) is None                            # not sent to the phone
+    d._open = (daemon.Turn("desk"),)
+    assert d._fingerprint_guard(["tok0"]) is None                            # the PC's yes
+    d._open = (daemon.Turn("phone", "r1", "p1"),)
+    rt.redeem_guard = d._fingerprint_guard
+    assert call(rt, "confirm_action", {"token": "tok0"}) == ["error: " + phone_features.FINGERPRINT]
 
 
 def test_a_key_is_registered_once_per_phone_and_must_be_p256(tmp_path):
@@ -669,15 +801,100 @@ def test_a_key_is_registered_once_per_phone_and_must_be_p256(tmp_path):
     assert phone_features.KEYS_FILE.stat().st_mode & 0o777 == 0o600
 
 
-def test_key_register_is_answered_through_the_phone_server():
+def test_a_first_key_is_taken_only_soon_after_pairing_or_while_the_desktop_opened_enrollment():
+    now = 1_000_000.0
+    assert _register("p1", ago=601, now=now) == phone_features.NO_ENROLL == \
+        "error: re-pair the phone to set up the approval key"
+    assert not phone_features.KEYS_FILE.exists()
+    assert phone_features.open_enrollment(now=now).startswith("a paired phone can set up its approval key")
+    assert _register("p1", ago=86400 * 30, now=now + 599) == "ok"             # paired a month ago
+    assert _register("p2", key=ec.generate_private_key(ec.SECP256R1()), ago=86400, now=now + 601) == \
+        phone_features.NO_ENROLL                                               # the window has closed
+    assert _register("p2", key=ec.generate_private_key(ec.SECP256R1()), ago=600, now=now + 601) == "ok"
+
+
+def test_only_the_desktop_opens_enrollment(monkeypatch):
+    desk = SimpleNamespace(focus=None)
+    out = asyncio.run(daemon.Daemon.command(desk, "phone-key-enroll"))
+    assert out.startswith("a paired phone can set up its approval key") and phone_features._enroll_until > time.time()
+    monkeypatch.setattr(phone_features, "_enroll_until", 0.0)
+
+    class PhoneSide(_Daemon):
+        async def command(self, line):                  # the daemon's own: would open it if a phone reached it
+            return await daemon.Daemon.command(SimpleNamespace(focus=None), line)
+
+    async def go():
+        hub = phone_server.Hub(PhoneSide())
+        c = _conn()
+        hub.conns.add(c)
+        return [await hub.request(c, msg) for msg in (
+            {"type": "setting", "id": "s1", "name": "phone-key-enroll", "value": "1"},
+            {"type": "phone-key-enroll", "id": "s2"},
+            {"type": "command", "id": "s3", "text": "phone-key-enroll"})]
+
+    acks = asyncio.run(go())
+    assert acks[0]["status"].startswith("error: can't set") and phone_features._enroll_until == 0.0
+    assert all(a is None or a.get("status", "error").startswith("error") for a in acks[1:])
+    assert phone_features._enroll_until == 0.0
+
+
+@pytest.mark.parametrize("broken", ["unreadable", "not json", "not a table"])
+def test_keys_that_cant_be_read_register_and_verify_nothing(monkeypatch, broken):
+    assert _register("p1") == "ok"
+    before = phone_features.KEYS_FILE.read_text()
+    if broken == "unreadable":
+        read = pathlib.Path.read_text
+
+        def denied(self, *a, **k):
+            if self == phone_features.KEYS_FILE:
+                raise PermissionError(13, "Permission denied")
+            return read(self, *a, **k)
+        monkeypatch.setattr(pathlib.Path, "read_text", denied)
+    else:
+        phone_features.KEYS_FILE.write_text("{nope" if broken == "not json" else '["a"]')
+        before = phone_features.KEYS_FILE.read_text()
+    assert _register("p2", key=ec.generate_private_key(ec.SECP256R1())).startswith(
+        "error: the approval keys can't be read")
+    sig = _sign("approval-x", "approve", "Y2g=")
+    assert phone_features.verify("p1", "approval-x", "approve", "Y2g=", sig).startswith(
+        "error: the approval keys can't be read")
     d = AlertDaemon()
+    assert phone_features.keyed_devices(d) == set()                          # no approval alert goes
+    if broken == "unreadable":
+        monkeypatch.setattr(pathlib.Path, "read_text", read)
+    assert phone_features.KEYS_FILE.read_text() == before                    # untouched
+
+
+def test_two_phones_registering_at_once_read_compare_and_write_in_turn(monkeypatch):
+    keys = phone_features._keys
+    monkeypatch.setattr(phone_features, "_keys", lambda: (keys(), time.sleep(0.05))[0])    # a wide gap after reading
+    start = threading.Barrier(2)
+    others = [ec.generate_private_key(ec.SECP256R1()) for _ in range(2)]
+    out: list = [None, None]
+
+    def register(i):
+        start.wait(2)
+        out[i] = _register("p1", key=others[i])
+    threads = [threading.Thread(target=register, args=(i,)) for i in range(2)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join(5)
+    assert sorted(out) == ["error: a different approval key is registered: pair the phone again to replace it", "ok"]
+    won = others[out.index("ok")]
+    assert json.loads(phone_features.KEYS_FILE.read_text())["p1"]["publicKey"] == _pub(won)
+    assert [p.name for p in phone_features.KEYS_FILE.parent.iterdir() if p.name.endswith(".tmp")] == []
+
+
+def test_key_register_is_answered_through_the_phone_server():
+    d, paired = AlertDaemon(), time.time() - 5
 
     async def go():
         hub = phone_server.Hub(d)
         c = _conn("p1")
         hub.conns.add(c)
         with pytest.MonkeyPatch.context() as m:
-            m.setattr(phone, "devices", lambda: [{"id": "p1", "name": "p1"}])
+            m.setattr(phone, "devices", lambda: [{"id": "p1", "name": "p1", "created": paired}])
             return await hub.request(c, {"type": "key.register", "id": "k1", "publicKey": _pub(), "alg": "ES256"})
 
     assert asyncio.run(go()) == {"type": "ack", "id": "k1", "status": "ok"}
@@ -708,7 +925,7 @@ def test_what_auren_would_say_goes_to_the_phone_while_away_and_clears_once_said(
 
 def test_the_phone_server_routes_alert_action_and_a_new_phone_gets_open_alerts(keyed, monkeypatch):
     d = AlertDaemon()
-    a = _alerts()
+    a = _alerts(locked=True)
     monkeypatch.setattr(phone_features, "_alerts", a)
     monkeypatch.setattr(phone_features, "_task", object())      # no watch loop in this test
     d.ask("Send the email?", ago=100)
@@ -718,7 +935,7 @@ def test_the_phone_server_routes_alert_action_and_a_new_phone_gets_open_alerts(k
         hub = phone_server.Hub(d)
         c = _conn()
         hub.conns.add(c)
-        phone_features._connected(hub, c)
+        await phone_features._connected(hub, c)
         got = c.out.get_nowait()
         ack = await hub.request(c, {"type": "alert.action", "id": msg["id"], "action": "approve", "biometric": True,
                                     "signature": _sign(msg["id"], "approve", msg["challenge"])})
@@ -732,7 +949,7 @@ def test_the_phone_server_routes_alert_action_and_a_new_phone_gets_open_alerts(k
 
 
 def test_a_reconnecting_phone_gets_only_what_is_still_open(keyed, monkeypatch):
-    d, a = AlertDaemon(), _alerts()
+    d, a = AlertDaemon(), _alerts(locked=True)
     monkeypatch.setattr(phone_features, "_alerts", a)
     monkeypatch.setattr(phone_features, "_task", object())
     d.ask("Send the email?")
@@ -745,13 +962,33 @@ def test_a_reconnecting_phone_gets_only_what_is_still_open(keyed, monkeypatch):
         hub = phone_server.Hub(d)
         stays, comes = _conn("p2"), _conn("p1")
         hub.conns |= {stays, comes}
-        phone_features._connected(hub, comes)
+        await phone_features._connected(hub, comes)
         return [comes.out.get_nowait() for _ in range(comes.out.qsize())], stays.out.get_nowait()
 
     got, told = asyncio.run(go())
     assert got[0] == {"type": "alert.clear", "id": approval["id"]}          # the recent clear first
     assert [m["id"] for m in got[1:]] == [reminder["id"]]                   # the approval isn't replayed
     assert told == {"type": "alert.clear", "id": approval["id"]}            # the phone already there drops it too
+
+
+def test_a_phone_connecting_once_the_user_is_back_gets_no_approval(keyed, monkeypatch):
+    locked = [True]
+    a = phone_features.Alerts(presence=phone_features.Presence(lambda: locked[0], lambda: None), host="desk")
+    d = AlertDaemon()
+    monkeypatch.setattr(phone_features, "_alerts", a)
+    monkeypatch.setattr(phone_features, "_task", object())
+    d.ask("Send the email?")
+    [approval] = a.tick(d, away=True)
+    locked[0] = False                                   # back at the PC; no tick has run since
+
+    async def go():
+        hub = phone_server.Hub(d)
+        c = _conn("p1")
+        hub.conns.add(c)
+        await phone_features._connected(hub, c)
+        return [c.out.get_nowait() for _ in range(c.out.qsize())]
+
+    assert asyncio.run(go()) == [{"type": "alert.clear", "id": approval["id"]}]   # looked again: not replayed
 
 
 # --- the mirror ------------------------------------------------------------------------------------------
@@ -799,6 +1036,7 @@ def scrcpy(monkeypatch, tmp_path):
     monkeypatch.setattr(android.shutil, "which", lambda name: "/usr/bin/" + name)
     procs: dict = {}
     monkeypatch.setattr(android, "_identity", lambda pid: procs.get(pid))
+    monkeypatch.setattr(android, "_pidfd", lambda pid: None)      # the fakes are signalled by pid
     killed: list = []
     stubborn: set = set()
 
@@ -847,6 +1085,17 @@ def test_a_reused_pid_is_never_stopped(scrcpy):
     assert scrcpy.killed == [] and not scrcpy.record.exists()
 
 
+def test_a_pid_reused_just_before_its_handle_was_taken_is_never_signalled(scrcpy, monkeypatch):
+    usb = adb({"devices": DEVICES + "0A1B2C device usb:1-2\n"})
+    android.mirror(True, run=usb, popen=scrcpy.popen)
+
+    def reused(pid):                                   # the mirror ended and its pid went to another program
+        scrcpy.procs[pid] = ("bash", "901")
+    monkeypatch.setattr(android, "_pidfd", reused)
+    assert android.mirror(False) == "closed the phone mirror"
+    assert scrcpy.killed == [] and not scrcpy.record.exists()
+
+
 def test_a_mirror_that_wont_close_keeps_its_record(scrcpy):
     usb = adb({"devices": DEVICES + "0A1B2C device usb:1-2\n"})
     android.mirror(True, run=usb, popen=scrcpy.popen)
@@ -858,10 +1107,26 @@ def test_a_mirror_that_wont_close_keeps_its_record(scrcpy):
     assert android.mirror(False) == "closed the phone mirror" and not scrcpy.record.exists()
 
 
-def test_starting_and_stopping_the_mirror_take_turns(scrcpy):
+def test_starting_and_stopping_the_mirror_take_turns(scrcpy, monkeypatch):
     usb = adb({"devices": DEVICES + "0A1B2C device usb:1-2\n"})
-    inside = threading.Event()
-    release = threading.Event()
+    inside, release, stop_waits = threading.Event(), threading.Event(), threading.Event()
+    order: list = []
+    mirror = android._mirror
+
+    def noted(on, run, popen):
+        order.append(("on" if on else "off", "in"))
+        try:
+            return mirror(on, run, popen)
+        finally:
+            order.append(("on" if on else "off", "out"))
+    monkeypatch.setattr(android, "_mirror", noted)
+    flock = android.fcntl.flock
+
+    def flock_noted(f, how):                           # the stop's attempt at the lock, seen before it blocks
+        if how == android.fcntl.LOCK_EX and threading.current_thread().name == "stop":
+            stop_waits.set()
+        return flock(f, how)
+    monkeypatch.setattr(android.fcntl, "flock", flock_noted)
 
     def slow_popen(cmd, **kw):
         inside.set()
@@ -872,19 +1137,70 @@ def test_starting_and_stopping_the_mirror_take_turns(scrcpy):
                      daemon=True).start()
     assert inside.wait(2)
     closed = concurrent.futures.Future()
-    threading.Thread(target=lambda: closed.set_result(android.mirror(False)), daemon=True).start()
-    time.sleep(0.1)
-    assert not closed.done()                                   # waits for the start to finish
+    threading.Thread(target=lambda: closed.set_result(android.mirror(False)), name="stop", daemon=True).start()
+    assert stop_waits.wait(2)                          # the stop is at the lock while the start holds it
     release.set()
     assert "opened the phone mirror" in opened.result(2)
     assert closed.result(2) == "closed the phone mirror"       # and then stops the one it started
+    assert order == [("on", "in"), ("on", "out"), ("off", "in"), ("off", "out")]
+
+
+def test_an_older_auren_s_mirror_record_is_kept_while_its_pid_lives(scrcpy, monkeypatch):
+    alive = {777}
+    monkeypatch.setattr(android, "_alive", lambda pid: pid in alive)
+    scrcpy.record.write_text(json.dumps({"pid": 777, "serial": "0A1B2C"}))          # no exe, no start time
+    usb = adb({"devices": DEVICES + "0A1B2C device usb:1-2\n"})
+    said = "error: an older Auren opened the phone mirror (pid 777): close its window"
+    assert android.mirror(False) == said and android.mirror(True, run=usb, popen=scrcpy.popen) == said
+    assert android.mirror_pid() is None and scrcpy.record.exists() and scrcpy.killed == scrcpy.started == []
+    alive.clear()                                                                    # it has gone
+    assert android.mirror(False) == "the phone mirror isn't open" and not scrcpy.record.exists()
+
+
+@pytest.mark.skipif(not hasattr(os, "pidfd_open"), reason="pidfd: Linux only")
+@pytest.mark.parametrize("stubborn", [False, True])
+def test_a_real_mirror_is_stopped_through_its_pidfd(tmp_path, monkeypatch, stubborn):
+    """A real process named scrcpy (a copy of sh): stopped by a signal through its pidfd, and by SIGKILL
+    when it ignores SIGTERM."""
+    monkeypatch.setattr(config, "RUNTIME_DIR", tmp_path)
+    monkeypatch.setattr(android, "_proc", None)
+    monkeypatch.setattr(android, "STOP_WAIT", 2.0 if not stubborn else 0.3)
+    monkeypatch.setattr(android.shutil, "which", lambda name: "/usr/bin/" + name)
+    sh = tmp_path / "scrcpy"
+    shutil.copy("/bin/sh", sh)
+    sent: list = []
+    send = android.signal.pidfd_send_signal
+    monkeypatch.setattr(android.signal, "pidfd_send_signal", lambda fd, sig: (sent.append(sig), send(fd, sig))[1])
+    monkeypatch.setattr(android.os, "kill", lambda pid, sig: pytest.fail("signalled by pid"))
+
+    def deaf():                                     # SIGTERM ignored from the start: a shell can't undo that
+        android.signal.signal(android.signal.SIGTERM, android.signal.SIG_IGN)
+
+    def popen(cmd, **kw):
+        return android.subprocess.Popen([str(sh), "-c", "while :; do sleep 0.05; done"],
+                                        preexec_fn=deaf if stubborn else None, **kw)
+    usb = adb({"devices": DEVICES + "0A1B2C device usb:1-2\n"})
+    assert "opened the phone mirror" in android.mirror(True, run=usb, popen=popen)
+    proc = android._proc
+    try:
+        assert android.mirror_pid() == proc.pid
+        assert android.mirror(False) == "closed the phone mirror"
+        assert proc.wait(1) is not None and not (tmp_path / "phone-mirror.json").exists()
+        signals = [android.signal.SIGTERM, android.signal.SIGKILL] if stubborn else [android.signal.SIGTERM]
+        assert sent == signals
+    finally:
+        if proc.poll() is None:
+            proc.kill()
+            proc.wait(2)
 
 
 def test_identity_reads_this_process(tmp_path):
-    import os
-    import sys
     exe, start = android._identity(os.getpid())
-    assert exe == os.path.basename(os.path.realpath(sys.executable)) and start.isdigit()
+    assert exe == os.path.basename(os.path.realpath(sys.executable))
+    if sys.platform.startswith("linux"):
+        assert start.isdigit()                                             # /proc's start time, in ticks
+    else:
+        assert len(start) == 24 and start[-4:].isdigit()                   # ps's lstart: "Mon Dec  7 10:00:00 2026"
     assert android._identity(2 ** 22 + 1) is None
 
 

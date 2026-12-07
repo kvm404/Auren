@@ -389,10 +389,8 @@ class Hub:
             status = "cancelled"
         elif kind == "answer":
             # Bound to the question the phone showed: a yes kept from before a reconnect approves nothing new.
-            # A batch sent as a fingerprint approval alert is approved only by the signed alert.action.
-            yes = bool(msg.get("yes"))
-            status = (phone_features.answer_refused(d, yes)
-                      or d.yes_no(yes, self._turn(rid, dev), "phone", str(msg.get("ask") or "")))
+            # A question sent as a fingerprint approval alert is approved only by the signed alert.action.
+            status = d.yes_no(bool(msg.get("yes")), self._turn(rid, dev), "phone", str(msg.get("ask") or ""))
         elif kind == "voice.set":
             # The same setting as auren-ctl voice-name: the PC speaks with it, and the phone reads it from the state.
             try:
@@ -978,6 +976,9 @@ def app(hub: Hub) -> Starlette:
         await ws.accept()
         conn = Conn(ws, dev)
         await asyncio.to_thread(phone.seen, dev["id"])
+        if not phone.authenticate(_bearer(ws.headers)):     # unpaired while that was written: it never joins
+            await ws.close(4401)
+            return
         # hello is queued before the phone joins hub.conns: nothing (a Hub.call, a broadcast) reaches it first.
         conn.send({"type": "hello", **where(), "device": dev, "inboxLast": phone.last_id(), "state": hub.snapshot(),
                    "caps": CAPS, "sessionId": hub.session_id()})

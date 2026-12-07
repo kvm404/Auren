@@ -17,10 +17,12 @@ PC's mouse and keyboard, and a screenshot for when the accessibility tree can't 
 from __future__ import annotations
 
 import contextlib
+import fcntl
 import io
 import json
 import os
 import re
+import select
 import shutil
 import signal
 import subprocess
@@ -235,8 +237,6 @@ def _mirror_file() -> Path:
 @contextlib.contextmanager
 def _mirror_lock():
     """One start or stop at a time, across Auren's processes (the daemon, the CLI)."""
-    import fcntl
-
     config.RUNTIME_DIR.mkdir(parents=True, exist_ok=True)
     with open(config.RUNTIME_DIR / "phone-mirror.lock", "a") as f:
         fcntl.flock(f, fcntl.LOCK_EX)
@@ -266,30 +266,67 @@ def _identity(pid: int) -> tuple[str, str] | None:
     return os.path.basename(out[24:].strip()), out[:24]
 
 
-def _recorded() -> tuple[int, tuple[str, str]] | None:
+def _recorded() -> tuple[int, tuple[str, str] | None] | None:
+    """The mirror's record: (pid, (exe, start time)), or (pid, None) for one an older Auren wrote without
+    the identity (it can't be told from another process that got the pid since)."""
     try:
         rec = json.loads(_mirror_file().read_text())
-        return int(rec["pid"]), (str(rec["exe"]), str(rec["start"]))
+        pid = int(rec["pid"])
     except (OSError, ValueError, KeyError, TypeError):
         return None
+    if "exe" not in rec or "start" not in rec:
+        return pid, None
+    return pid, (str(rec["exe"]), str(rec["start"]))
+
+
+def _alive(pid: int) -> bool:
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except OSError:                                         # someone else's: alive
+        return True
+    return True
 
 
 def mirror_pid() -> int | None:
     """The mirror Auren opened, if it is still running: its pid, while that pid is still the scrcpy recorded
-    at launch (the executable and the start time). A record of one that has ended is removed."""
+    at launch (the executable and the start time). A record of one that has ended is removed; an older
+    Auren's record (no identity) is kept while its pid is alive, as nothing can tell what that pid is now."""
     rec = _recorded()
-    if rec is not None and rec[1][0] == "scrcpy" and _identity(rec[0]) == rec[1]:
+    if rec is not None and rec[1] is None and _alive(rec[0]):
+        return None
+    if rec is not None and rec[1] is not None and rec[1][0] == "scrcpy" and _identity(rec[0]) == rec[1]:
         return rec[0]
     _mirror_file().unlink(missing_ok=True)
     return None
 
 
-def _ended(pid: int, ident: tuple[str, str], wait: float) -> bool:
-    """Has the process recorded as (pid, ident) ended, within wait seconds?"""
+def _pidfd(pid: int) -> int | None:
+    """A handle on the process itself (Linux): a signal through it can't reach another process that gets
+    the pid later. None where there is none (macOS, an old kernel)."""
+    try:
+        return os.pidfd_open(pid)
+    except (AttributeError, OSError):
+        return None
+
+
+def _signal(pid: int, fd: int | None, sig: int) -> None:
+    with contextlib.suppress(ProcessLookupError):
+        if fd is None:
+            os.kill(pid, sig)
+        else:
+            signal.pidfd_send_signal(fd, sig)
+
+
+def _ended(pid: int, ident: tuple[str, str], wait: float, fd: int | None = None) -> bool:
+    """Has the process recorded as (pid, ident) ended, within wait seconds? (Its pidfd reads ready once it has.)"""
     end = time.monotonic() + wait
     while True:
         if _proc is not None and _proc.pid == pid:
             _proc.poll()                                      # reap our own child: a zombie isn't gone
+        if fd is not None and select.select([fd], [], [], 0)[0]:
+            return True
         if _identity(pid) != ident:
             return True
         if time.monotonic() >= end:
@@ -307,19 +344,30 @@ def mirror(on: bool = True, run: Callable[[list[str]], str] = adb, popen: Callab
 
 def _mirror(on: bool, run: Callable[[list[str]], str], popen: Callable) -> str:
     global _proc
+    rec = _recorded()
+    if rec is not None and rec[1] is None and _alive(rec[0]):
+        return f"error: an older Auren opened the phone mirror (pid {rec[0]}): close its window"
     if not on:
-        if mirror_pid() is None or (rec := _recorded()) is None:
+        if mirror_pid() is None or (rec := _recorded()) is None or rec[1] is None:
             return "the phone mirror isn't open"
         pid, ident = rec
-        for sig, wait in ((signal.SIGTERM, STOP_WAIT), (signal.SIGKILL, STOP_WAIT)):
-            with contextlib.suppress(ProcessLookupError):
-                os.kill(pid, sig)
-            if _ended(pid, ident, wait):
-                if _proc is not None and _proc.pid == pid:
-                    _proc = None
-                _mirror_file().unlink(missing_ok=True)
-                return "closed the phone mirror"
-        return f"error: the phone mirror (pid {pid}) didn't close"
+        fd = _pidfd(pid)
+        try:
+            # Checked again once the handle is held: the pid may have gone to another process since.
+            if _identity(pid) == ident:
+                for sig in (signal.SIGTERM, signal.SIGKILL):
+                    _signal(pid, fd, sig)
+                    if _ended(pid, ident, STOP_WAIT, fd):
+                        break
+                else:
+                    return f"error: the phone mirror (pid {pid}) didn't close"
+        finally:
+            if fd is not None:
+                os.close(fd)
+        if _proc is not None and _proc.pid == pid:
+            _proc = None
+        _mirror_file().unlink(missing_ok=True)
+        return "closed the phone mirror"
     if not shutil.which("scrcpy"):
         raise PhoneError(NO_SCRCPY)
     if mirror_pid() is not None:

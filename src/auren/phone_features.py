@@ -21,13 +21,18 @@ from __future__ import annotations
 import asyncio
 import base64
 import binascii
+import contextlib
 import datetime as dt
+import fcntl
 import json
 import logging
+import os
 import re
 import secrets
 import socket
 import subprocess
+import tempfile
+import threading
 import time
 from collections import deque
 from collections.abc import Callable
@@ -101,12 +106,57 @@ def ask(op: str, args: dict | None = None, timeout: float = 10.0, device: str = 
 
 # --- the approval key ----------------------------------------------------------------------------------
 
+ENROLL = 600.0              # seconds after pairing (or after auren-ctl phone-key-enroll) a phone may set its key
+NO_ENROLL = "error: re-pair the phone to set up the approval key"
+_enroll_until = 0.0         # until when the desktop's phone-key-enroll lets any paired phone without a key set it
+_keys_lock = threading.Lock()   # with the file lock: one read-compare-write of the keys at a time
+
+
+class KeysUnreadable(Exception):
+    """The keys file exists but can't be read or makes no sense: nothing is registered or verified."""
+
+
 def _keys() -> dict:
+    """The keys file: {} only when there is none. Raises KeysUnreadable otherwise (fail closed)."""
     try:
-        data = json.loads(KEYS_FILE.read_text())
-    except (OSError, ValueError):
+        text = KEYS_FILE.read_text()
+    except FileNotFoundError:
         return {}
-    return data if isinstance(data, dict) else {}
+    except OSError as e:
+        raise KeysUnreadable(f"can't read {KEYS_FILE.name}: {e.strerror or e}") from None
+    try:
+        data = json.loads(text)
+    except ValueError:
+        raise KeysUnreadable(f"{KEYS_FILE.name} isn't valid JSON") from None
+    if not isinstance(data, dict) or not all(isinstance(v, dict) for v in data.values()):
+        raise KeysUnreadable(f"{KEYS_FILE.name} isn't a table of keys")
+    return data
+
+
+@contextlib.contextmanager
+def _keys_held():
+    """The keys, held for a read-compare-write: the in-process lock, then a file lock beside the file."""
+    with _keys_lock:
+        KEYS_FILE.parent.mkdir(parents=True, exist_ok=True)
+        with open(KEYS_FILE.with_name(KEYS_FILE.name + ".lock"), "a") as f:
+            fcntl.flock(f, fcntl.LOCK_EX)
+            try:
+                yield
+            finally:
+                fcntl.flock(f, fcntl.LOCK_UN)
+
+
+def _save_keys(keys: dict) -> None:
+    """Atomically, mode 600, through a temporary file of its own."""
+    fd, tmp = tempfile.mkstemp(prefix=f".{KEYS_FILE.name}.", suffix=".tmp", dir=KEYS_FILE.parent)
+    try:
+        with os.fdopen(fd, "w") as f:
+            f.write(json.dumps(keys, indent=1))
+        os.replace(tmp, KEYS_FILE)
+    except BaseException:
+        with contextlib.suppress(OSError):
+            os.unlink(tmp)
+        raise
 
 
 def _public_key(b64: str) -> ec.EllipticCurvePublicKey:
@@ -120,31 +170,58 @@ def _public_key(b64: str) -> ec.EllipticCurvePublicKey:
     return key
 
 
-def register_key(device: str, public_key: str, alg: str) -> str:
-    """key.register: a device's approval key, kept if it has none. The same key again is fine; another one
-    is refused (a phone that lost its key pairs again, as a new device)."""
+def open_enrollment(now: float | None = None) -> str:
+    """auren-ctl phone-key-enroll (the desktop's socket only, never a phone message): for ENROLL seconds,
+    a paired phone without an approval key may set one, however long ago it was paired."""
+    global _enroll_until
+    _enroll_until = (time.time() if now is None else now) + ENROLL
+    log.info("phone approval key enrollment open for %d minutes", ENROLL // 60)
+    return f"a paired phone can set up its approval key in the next {int(ENROLL // 60)} minutes: open the Auren app on it"
+
+
+def register_key(device: str, public_key: str, alg: str, now: float | None = None) -> str:
+    """key.register: a device's approval key, kept if it has none and it was paired (or the desktop opened
+    enrollment) in the last ENROLL seconds. The same key again is fine; another one is refused (a phone that
+    lost its key pairs again, as a new device)."""
+    now = time.time() if now is None else now
     if alg != "ES256":
         return "error: the approval key must be ES256"
     try:
         _public_key(public_key)
     except ValueError as e:
         return f"error: {e}"
-    keys = _keys()
-    have = keys.get(device, {}).get("publicKey")
-    if have:
-        return "ok" if have == public_key else ("error: a different approval key is registered: pair the phone "
-                                                "again to replace it")
-    paired = {d["id"] for d in phone.devices()}
-    keys = {k: v for k, v in keys.items() if k in paired}       # unpaired phones' keys go
-    keys[device] = {"publicKey": public_key, "alg": alg, "at": time.time()}
-    phone._write(KEYS_FILE, json.dumps(keys, indent=1))
+    with _keys_held():
+        try:
+            keys = _keys()
+        except KeysUnreadable as e:
+            log.error("phone %s: approval key refused: %s", device, e)
+            return f"error: the approval keys can't be read ({e}): nothing was registered"
+        have = keys.get(device, {}).get("publicKey")
+        if have:
+            return "ok" if have == public_key else ("error: a different approval key is registered: pair the "
+                                                    "phone again to replace it")
+        devices = {d["id"]: d for d in phone.devices()}
+        if device not in devices:
+            return "error: this phone isn't paired"
+        paired_at = devices[device].get("created")
+        fresh = isinstance(paired_at, int | float) and 0 <= now - paired_at <= ENROLL
+        if not fresh and now > _enroll_until:
+            log.warning("phone %s: approval key refused: paired too long ago", device)
+            return NO_ENROLL
+        keys = {k: v for k, v in keys.items() if k in devices}       # unpaired phones' keys go
+        keys[device] = {"publicKey": public_key, "alg": alg, "at": now}
+        _save_keys(keys)
     log.info("phone %s: approval key registered", device)
     return "ok"
 
 
 def verify(device: str, alert_id: str, action: str, challenge: str, signature: str) -> str | None:
     """Why the phone's signature doesn't approve this (None: it does)."""
-    have = _keys().get(device, {}).get("publicKey")
+    try:
+        have = _keys().get(device, {}).get("publicKey")
+    except KeysUnreadable as e:
+        log.error("phone %s: approval refused: %s", device, e)
+        return f"error: the approval keys can't be read ({e})"
     if not have:
         return "error: this phone has no approval key: open the Auren app with a fingerprint set up, then try again"
     if not signature:
@@ -240,7 +317,8 @@ def _approval(batch: list, now: float) -> dict:
             "body": body, "detail": detail,
             "actions": [{"id": "approve", "label": "Approve", "biometric": True}, {"id": "deny", "label": "Deny"}],
             "ask": "\n".join(questions), "challenge": base64.b64encode(secrets.token_bytes(32)).decode(),
-            "_until": min(p.at for _, p in batch) + TOKEN_TTL, "_ask": ask_id(batch)}
+            "_until": min(p.at for _, p in batch) + TOKEN_TTL, "_ask": ask_id(batch),
+            "_tokens": {t: p.at + TOKEN_TTL for t, p in batch}}
 
 
 def _clock(due: str) -> str:
@@ -279,7 +357,11 @@ def _spoken(it: dict, host: str, now: float) -> dict | None:
 def keyed_devices(daemon) -> set[str]:
     """The connected phones that have an approval key: only they can approve, so only then do approvals go."""
     conns = getattr(getattr(daemon, "phone", None), "conns", None) or ()
-    keys = _keys()
+    try:
+        keys = _keys()
+    except KeysUnreadable as e:
+        log.error("no approval alerts: %s", e)
+        return set()
     return {c.device["id"] for c in conns if c.device["id"] in keys}
 
 
@@ -292,7 +374,7 @@ class Alerts:
         self.host = host or socket.gethostname()
         self.live: dict[str, dict] = {}                 # id -> the alert sent, with what only the PC keeps (_...)
         self.cleared: deque[str] = deque(maxlen=20)     # recently cleared, for a phone that missed it
-        self.keyed: deque[str] = deque(maxlen=50)       # ask ids sent as approvals: a plain yes can't answer them
+        self.marked: dict[str, float] = {}              # token -> its expiry: sent as a fingerprint approval
         self.used: deque[str] = deque(maxlen=200)       # challenges already spent
         self.away = False                               # the last look's answer
 
@@ -303,6 +385,7 @@ class Alerts:
 
         now = time.time() if now is None else now
         self.away = away
+        self.marked = {t: until for t, until in self.marked.items() if until > now}
         s = daemon.settings
         alerts_on, key_on = s.get("phone.alerts", True) is True, s.get("safety.phone_key", True) is True
         want: set[str] = set()
@@ -327,8 +410,8 @@ class Alerts:
         for a in new:
             if a["id"] in want and a["_until"] > now:
                 self.live[a["id"]] = a
-                if a["kind"] == "approval":
-                    self.keyed.append(a["_ask"])
+                if a["kind"] == "approval":           # each of its questions now needs the fingerprint
+                    self.marked.update(a["_tokens"])
                 out.append(shown(a, now))
         return out
 
@@ -364,23 +447,15 @@ class Alerts:
                 return "error: that approval has expired: approve the newer one"
             if why := verify(device, alert_id, action, challenge, str(msg.get("signature") or "")):
                 return why
-        status = daemon.yes_no(action == "approve", turn(), "phone", a["_ask"])
+        status = daemon.yes_no(action == "approve", turn(), "phone", a["_ask"], signed=action == "approve")
         if status != "busy":
             self.forget(alert_id)                       # answered, or gone: its challenge is spent either way
         return status
 
-    def refuses(self, daemon, yes: bool) -> str | None:
-        """A plain `answer` yes from a phone, for questions sent as a fingerprint approval: refused."""
-        from .daemon import SESSION, ask_id
-        if not yes:
-            return None
-        try:
-            batch = daemon.tools.confirmations.batch(SESSION)
-        except AttributeError:
-            return None
-        if batch and ask_id(batch) in self.keyed:
-            return "error: approve it with your fingerprint from the notification"
-        return None
+    def needs_fingerprint(self, tokens) -> bool:
+        """Was any of these questions sent to the phone as a fingerprint approval (and not yet expired)?"""
+        now = time.time()
+        return any(self.marked.get(t, 0) > now for t in tokens)
 
 
 def shown(alert: dict, now: float | None = None) -> dict:
@@ -392,9 +467,12 @@ def shown(alert: dict, now: float | None = None) -> dict:
 _alerts = Alerts()
 
 
-def answer_refused(daemon, yes: bool) -> str | None:
-    """For phone_server's `answer`: why a phone's plain answer can't be taken (None: it can)."""
-    return _alerts.refuses(daemon, yes)
+FINGERPRINT = "approve it with your fingerprint from the notification"
+
+
+def needs_fingerprint(tokens) -> bool:
+    """For the daemon: a yes from a phone that isn't the signed alert.action can't approve these."""
+    return _alerts.needs_fingerprint(tokens)
 
 
 async def _watch(daemon) -> None:
@@ -414,27 +492,45 @@ async def _watch(daemon) -> None:
         _task = None
 
 
-def _connected(hub, conn) -> None:
-    """A phone connected: what is open is brought up to date first (the questions waiting, the settings, the
-    last look at whether the user is away), then this phone gets the recent clears and the alerts still open,
-    and the watch starts if it isn't running."""
-    global _daemon, _task
-    _daemon = d = hub.daemon
+_replays: set[asyncio.Task] = set()
+
+
+async def _replay(hub, conn) -> None:
+    """A phone connected: what is open is brought up to date first (a fresh look at whether the user is
+    away, the questions waiting, the settings; any clear goes to the other phones too), then this phone gets
+    the recent clears and the alerts still open."""
+    d = hub.daemon
     try:
-        changed = _alerts.tick(d, _alerts.away)
+        after = float(d.settings.get("phone.away_after", 300))
+        away = await asyncio.to_thread(_alerts.presence.away, after)
+        changed = _alerts.tick(d, away)
     except Exception:  # noqa: BLE001 - a daemon without alerts (tests, a stopped one): nothing to bring up
         changed = []
     for m in changed:
         for c in list(hub.conns):
             if c is not conn:
                 c.send(m)
+    if conn not in hub.conns:                           # gone (or revoked) meanwhile
+        return
     for i in _alerts.cleared:
         conn.send({"type": "alert.clear", "id": i})
     now = time.time()
     for a in _alerts.live.values():
         conn.send(shown(a, now))
+
+
+def _connected(hub, conn) -> asyncio.Task:
+    """A phone connected: it gets what is open (_replay, the task returned), and the watch starts if it isn't
+    running."""
+    global _daemon, _task
+    _daemon = d = hub.daemon
+    loop = asyncio.get_running_loop()
+    replay = loop.create_task(_replay(hub, conn))
+    _replays.add(replay)                                # held until done: a task only weakly referenced may vanish
+    replay.add_done_callback(_replays.discard)
     if _task is None:
-        _task = asyncio.get_running_loop().create_task(_watch(d))
+        _task = loop.create_task(_watch(d))
+    return replay
 
 
 ON_CONNECT.append(_connected)

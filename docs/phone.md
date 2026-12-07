@@ -280,7 +280,11 @@ then `adb pair <ip:port> <code>` on the PC. Without scrcpy it says to install it
 on a Mac `brew install scrcpy`). Its pid, executable and start time are kept in
 `$XDG_RUNTIME_DIR/auren/phone-mirror.json`, and closing stops only that process, while the pid still has
 that executable (`scrcpy`) and start time: SIGTERM, then SIGKILL after 5 s; the record stays until it has
-ended. Starting and stopping take turns, across processes, on `phone-mirror.lock` beside it.
+ended. On Linux both signals go through a pidfd opened before the identity is checked again, so they can't
+reach another process that got the pid since (macOS signals by pid). A record an older Auren wrote, without
+the executable and start time, is kept while its pid is alive (start and stop then say
+`error: an older Auren opened the phone mirror (pid N): close its window`) and removed once it has gone.
+Starting and stopping take turns, across processes, on `phone-mirror.lock` beside it.
 
 ## Alerts while away
 
@@ -303,15 +307,22 @@ queue, so they need proactive announcements on (memory on); the approval key doe
 The PC looks every 15 s while a phone is connected. An alert is cleared (`alert.clear`) once the PC has
 dealt with it: said out loud when you're back, answered, gone or expired. Each alert carries `ttl`, the
 seconds left until its absolute expiry (an approval: its questions' 5 minutes; others an hour). A phone
-that connects first has the open alerts brought up to date (the questions waiting, the settings, the last
-away look; any clear goes to the phones already there), then gets the recent clears and what is still open.
+that connects first has the open alerts brought up to date (a fresh look at whether you are away, the
+questions waiting, the settings; any clear goes to the phones already there), then gets the recent clears
+and what is still open: an approval isn't replayed once you are back at the PC.
 
 **The phone as approval key** (`safety.phone_key`, on by default). On every connect the app sends
 `{"type":"key.register", id, publicKey, alg:"ES256"}`: an Android Keystore EC P-256 key that only a strong
 fingerprint unlocks (base64 X.509 SubjectPublicKeyInfo DER). The PC keeps one per phone in
 `~/.local/state/auren/phone-keys.json` (600): the same key again is `ok`; another one is
 `error: a different approval key is registered: pair the phone again to replace it`. Keys of unpaired
-phones are dropped at the next registration.
+phones are dropped at the next registration. A phone's first key is taken only within 10 minutes of its
+pairing (the device's `created`), or within 10 minutes of `auren-ctl phone-key-enroll` on the PC (for a
+phone paired earlier; it has no phone message, so a phone can't open the window); otherwise
+`error: re-pair the phone to set up the approval key`. Registrations read, compare and write in turn (a
+lock in the daemon and `flock` on `phone-keys.json.lock`), each through its own temporary file. A keys
+file that exists but can't be read or isn't a table of keys fails closed: nothing is registered or
+verified, no approval alert goes, and the log says why; only a missing file means no keys.
 
 A yes/no question waiting while you are away goes as an approval alert, only while a connected phone has
 a key. It carries `detail` (every question of the batch) and `challenge` (base64 of 32 random bytes,
@@ -322,9 +333,13 @@ no `biometric: true`, no signature, a phone without a key, a signature that does
 spent challenge, an expired alert. Deny needs no signature. Both go through the daemon's `yes_no`, bound
 to the batch the alert was about (its id is `approval-<ask id>`, the same id as the `answer` request's
 `ask`), so a stale Approve approves nothing new. `busy` keeps the alert open and its challenge unspent, so
-the phone can try again; any other answer spends it. A plain `answer` yes for a batch sent as an approval
-alert is refused (`error: approve it with your fingerprint from the notification`). When you are back at
-the PC, the approval alert is cleared and the question is answered there.
+the phone can try again; any other answer spends it. Each question sent in an approval alert is marked
+until it expires, and from the phone only the signed Approve can say yes to it: a plain `answer` yes is
+refused (`error: approve it with your fingerprint from the notification`), a "yes" typed or said on the
+phone gets "Approve that one with your fingerprint, from the notification on your phone." and leaves it
+waiting, and the brain's `confirm_action` on a phone's turn is refused. A no from the phone is always
+taken. When you are back at the PC, the approval alert is cleared and the question is answered there
+(a yes at the PC, spoken or clicked, approves it).
 
 ## Protocol (API v1)
 
@@ -339,7 +354,8 @@ on, even when Android's default network is mobile data (a Wi-Fi without internet
 Every call except `GET /v1/hello` (without a token) and `POST /v1/pair` needs
 `Authorization: Bearer <device token>`; a missing, wrong or revoked token gets 401 (on the WebSocket, the
 handshake is refused with 401). `/v1/share` checks the token again after the upload, so a phone revoked
-meanwhile gets 401 and nothing runs.
+meanwhile gets 401 and nothing runs. The WebSocket checks it again after recording when the phone was last
+seen: one revoked meanwhile is closed with 4401 before its hello, and never joins.
 
 `POST /v1/pair` is refused (403) before its body is read while no pairing is open, takes at most 4 KB
 (413), and allows 10 tries a minute from everyone together (429). Refused tries are logged with the
@@ -507,7 +523,7 @@ the stream on the PC.
 On the phone, the PC's addresses, its certificate fingerprint and the device token are kept in the app's
 private storage. Pairing again or unpairing clears the old PC's conversation, inbox and cursor.
 
-Tested: `tests/test_phone_features.py` (phone.req through the Hub to the phone named, calls given up on, hello before anything else, the tools, away, alerts and their replay, the signed approval key and each refusal, the mirror's device choice and identity) and `tests/test_phone.py` (pairing and its limits, tokens and revoke, refused requests, one turn at a
+Tested: `tests/test_phone_features.py` (phone.req through the Hub to the phone named, calls given up on, hello before anything else, the tools, away, alerts and their replay, the signed approval key and each refusal on every phone path, key enrollment and an unreadable or contended keys file, a phone revoked while it connects, the mirror's device choice, identity, lock and pidfd stop) and `tests/test_phone.py` (pairing and its limits, tokens and revoke, refused requests, one turn at a
 time per phone, request ids and in-progress retries, answers bound to their question, replies kept for a
 resume, the inbox cursor, `send_to_phone`, the certificate, the addresses it binds, pinned TLS with a
 wrong pin refused, reload stopping and moving the server, listening from a PCM queue against a stand-in
