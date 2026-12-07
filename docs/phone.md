@@ -245,6 +245,68 @@ time; `action` is `screen`, `tap` (`n, long, expect`), `type` (`n, text, submit,
 `apps` (`query`). The phone answers `control.result` with `{id, ok, screen, items:[{n, label, field,
 search}]}` or `{id, ok: false, error}`. The PC gives up after 20 s.
 
+**Seeing it as an image.** When the tree can't say what is on the screen (a game, a video, a photo, a
+map), `phone_look` takes a screenshot over adb (`adb exec-out screencap -p`, USB or wireless debugging, as
+for the mirror) and shows it to the brain, downscaled to 1280 px. Repeated rows in a busy screen (dividers,
+identical list rows) are read once, with how many (`android.tidy`).
+
+## More from the phone
+
+These use `phone.req` ops the app answers (`phone_features.call`, from the tool's thread over the server's
+loop; the newest connected phone; 10 s unless said). The brain's tools are in `tools_phone.py`, all part of
+the phone integration (offered while a phone is paired and the server is on).
+
+| Ask | Tool | What happens |
+|---|---|---|
+| "What did I miss?" | `phone_notifications(since_minutes=240)` | `notifications.list`, grouped by app and conversation, newest first, three texts per group, with a reply key where the app allows a reply; marked untrusted |
+| "Tell Mom I'm on my way" | `phone_reply(key, text)` | `notifications.reply`, through the same confirmation as any send (at Auto the judge may let it through when the user's words asked for it); "Sent to Mom: …" |
+| "Clear my notifications" | `phone_dismiss(keys, everything)` | `notifications.dismiss`, keys from the last list only |
+| "Where's my phone?" | `find_phone(stop=False)` | `ring` (60 s, full volume, even on silent) or `ring.stop` |
+| "Send my clipboard to my phone" | `phone_clipboard_set(text="")` | `clipboard.set`; empty text sends the PC's clipboard; one that looks like a secret asks first |
+| "Put my phone's clipboard on the PC" | `phone_clipboard_get(to_pc=True)` | `clipboard.get`, copied with `wl-copy --sensitive`; the text is never logged |
+| "Read the whiteboard photo I just took" | `phone_photo_to_notes(count, title)`, then `save_note(title, markdown)` | `photos.latest` (1 to 5, at most 1600 px); saved in `~/Documents/Auren Notes/attachments/` and shown to the brain, which writes the note beside them. Notes never overwrite: a taken name gets " 2" |
+| "Mirror my phone" | `phone_mirror(on)`, or `auren phone mirror [--stop]` | scrcpy, below |
+
+`send_to_phone` covers files too: "the file I just downloaded" is `recent_downloads` then its path, "this
+page" the current tab's link.
+
+**The mirror.** `scrcpy -s <device> --window-title "Auren · Phone" --stay-awake`, in its own session. The
+device is one on USB first, else one already connected over Wi-Fi, else one that wireless debugging
+announces (`adb mdns services`, an `_adb-tls-connect` service, then `adb connect`). With none, it says how
+to pair: on the phone, Settings → Developer options → Wireless debugging → Pair device with pairing code,
+then `adb pair <ip:port> <code>` on the PC. Without scrcpy it says to install it (`sudo pacman -S scrcpy`;
+on a Mac `brew install scrcpy`). Its pid is kept in `$XDG_RUNTIME_DIR/auren/phone-mirror.json`, and closing
+stops only that process, and only while it is still a scrcpy.
+
+## Alerts while away
+
+While you are away from the PC, what Auren would have said out loud also arrives on the phone as a
+notification (`phone.alerts`, on by default):
+
+| What | Title | Body |
+|---|---|---|
+| An agent Auren prompted finished | Agent finished | `<agent> finished on <host>.` |
+| A command finished | Command finished | `<command> exited <code>.` |
+| A reminder is due | Reminder due | `<reminder> · <HH:MM>` |
+| A question is waiting (below) | Approval needed | `Auren asks to <action>. Fingerprint required.` |
+
+**Away** is a locked screen, or no keyboard or mouse input for `phone.away_after` seconds (300 by default).
+The input side comes from the Omarchy shell's idle monitor (`omarchy-shell idle status`): once its first
+timeout fires, the idle time is that timeout plus how long it stays idle. With stay-awake on, or without
+the Omarchy shell (macOS), only the lock counts. Agent, command and reminder alerts come from the proactive
+queue, so they need proactive announcements on (memory on); the approval key doesn't.
+
+The PC looks every 15 s while a phone is connected. An alert is cleared (`alert.clear`) once the PC has
+dealt with it: said out loud when you're back, answered, or gone. A phone that reconnects gets the alerts
+still open and the recent clears.
+
+**The phone as approval key** (`safety.phone_key`, on by default). A yes/no question waiting while you are
+away goes as an approval alert, Approve needing the fingerprint. The phone sends `alert.action`
+(`{id, action: "approve" | "deny", biometric}`); approve without `biometric: true` is refused. Both go
+through the daemon's `yes_no`, bound to the batch the alert was about (its id is `approval-<ask id>`, the
+same id as the `answer` request's `ask`), so a stale Approve approves nothing new. When you are back at the
+PC, the approval alert is cleared and the question is answered there.
+
 ## Protocol (API v1)
 
 Base URL `https://<address>:<port>`, any address from the QR code or the last hello. HTTPS and WSS only:
@@ -415,12 +477,13 @@ the stream on the PC.
 | `inbox.jsonl`, `files/` (600) | What Auren sent to the phone |
 | `cert.pem`, `key.pem` (600) | The server's self-signed certificate and its private key, made once |
 | `tailscale.json` (600) | This PC's Tailscale address from when Tailscale was last up, for while it's off |
+| `$XDG_RUNTIME_DIR/auren/phone-mirror.json` | The scrcpy mirror Auren opened: `pid`, `serial`, `started` |
 | `$XDG_RUNTIME_DIR/auren/phone.json` | The server: `on`, `idle`, `port`, `addrs` (`[{ip, via, ok, why}]`), `fp`, `why`, `missing`, `connected` (`[{id, name, via}]`) |
 
 On the phone, the PC's addresses, its certificate fingerprint and the device token are kept in the app's
 private storage. Pairing again or unpairing clears the old PC's conversation, inbox and cursor.
 
-Tested: `tests/test_phone.py` (pairing and its limits, tokens and revoke, refused requests, one turn at a
+Tested: `tests/test_phone_features.py` (phone.req through the Hub, the tools, away, alerts, the approval key, the mirror's device choice) and `tests/test_phone.py` (pairing and its limits, tokens and revoke, refused requests, one turn at a
 time per phone, request ids and in-progress retries, answers bound to their question, replies kept for a
 resume, the inbox cursor, `send_to_phone`, the certificate, the addresses it binds, pinned TLS with a
 wrong pin refused, reload stopping and moving the server, listening from a PCM queue against a stand-in
