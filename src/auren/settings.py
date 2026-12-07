@@ -155,6 +155,8 @@ KEYS = [
         "How much Auren asks before a risky action: ask (every time), task (once per task: a yes covers the rest of it), "
         "free (auto: windows and files just run; sending, publishing, root, packages, secrets, buying and wiping still ask) "
         "or never (full access: nothing asks)"),
+    Key("safety.phone_key", "safety.phone_key", True, _boolean,
+        "While you are away from the PC, a question Auren asks also goes to the phone, approved there with your fingerprint: true or false"),
     Key("blindfold.enabled", "blindfold", False, _boolean,
         "Blindfold mode, only for the blindfold test: silent, no questions (approval level never), works only in the "
         "focused window, and the bar shows green or red (see docs/blindfold.md)"),
@@ -170,6 +172,10 @@ KEYS = [
         "Port of the phone remote's server (on the Tailscale and Wi-Fi/LAN addresses): 1024 to 65535"),
     Key("phone.lan", "phone.lan", True, _boolean,
         "Let the phone reach the PC over the same Wi-Fi/LAN (private addresses only), not just Tailscale: true or false"),
+    Key("phone.alerts", "phone.alerts", True, _boolean,
+        "While you are away from the PC, send what Auren would say (an agent or command finished, a reminder) to the phone as a notification: true or false"),
+    Key("phone.away_after", "phone.away_after", 300, _number(60, 3600, whole=True),
+        "Seconds without keyboard or mouse input (or a locked screen) before you count as away, for phone alerts: 60 to 3600"),
     Key("browser.name", "browser.name", "auto", _name,
         "Browser for the browser tools: auto (a connected one, preferring your default browser), or chrome, chromium, brave, helium, edge, vivaldi"),
     Key("browser.profile", "browser.profile", "auto", _name,
