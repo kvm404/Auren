@@ -290,8 +290,8 @@ ShellRoot {
   // ---- the pointer anywhere on screen: the eyes follow it ---------------------------------------
   // Outside its body the surface is click-through, so Qt never sees the pointer there. Hyprland's
   // socket says where it is (in layout coordinates); ask 20 times a second while the eyes would follow
-  // it: awake, idle or speaking, and not faded in the cheap mode (sleepAnimation off). The eyes only
-  // follow while it moves, then go back to glancing around.
+  // it: idle or speaking, and neither faded nor asleep. The eyes only follow while it moves, then go
+  // back to glancing around.
   readonly property string hyprSignature: Quickshell.env("HYPRLAND_INSTANCE_SIGNATURE") || ""
   property real cursorX: 0
   property real cursorY: 0
@@ -328,8 +328,8 @@ ShellRoot {
     id: cursorPoll
     interval: 50
     repeat: true
-    running: root.hyprSignature !== "" && win.visible && !root.asleep && !root.dragging
-             && (root.mood === "idle" || root.mood === "speaking") && (prefs.sleepAnimation || !root.drowsy)
+    running: root.hyprSignature !== "" && win.visible && !root.drowsy && !root.asleep && !root.dragging
+             && (root.mood === "idle" || root.mood === "speaking")
     onTriggered: {
       if (!hypr.connected) { hypr.connected = true; return }
       if (++hypr.waited > 20) hypr.connected = false     // no answer in a second: drop it, ask again

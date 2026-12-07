@@ -49,6 +49,10 @@ Item {
       watcher.mood = "thinking"         // keeps its own look: up
       tryCompare(watcher, "lookY", -0.9)
       watcher.mood = "idle"
+      watcher.drowsy = true             // faded: doesn't watch
+      verify(!watcher.followPointer)
+      watcher.drowsy = false
+      verify(watcher.followPointer)
       watcher.watching = false          // pointer still: back to glancing
       verify(!watcher.followPointer)
     }

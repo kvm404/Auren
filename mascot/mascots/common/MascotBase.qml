@@ -169,10 +169,11 @@ Item {
   }
 
   // Where the eyes look (-1..1): the pointer when hovered, or when it moves anywhere while the mascot
-  // is idle or speaking (thinking, working and listening keep their own looks); otherwise by mood.
+  // is awake and idle or speaking (thinking, working and listening keep their own looks; faded or
+  // asleep it doesn't watch); otherwise by mood.
   // Over the body the eyes follow the pointer directly; outside it they point towards it, so they
   // never leave the face however far away it is.
-  readonly property bool followPointer: hovered || watching && (mood === "idle" || mood === "speaking")
+  readonly property bool followPointer: hovered || watching && !drowsy && !asleep && (mood === "idle" || mood === "speaking")
   readonly property real pointerDX: (pointerX - 0.5) * 2
   readonly property real pointerDY: (pointerY - 0.5) * 2
   readonly property real pointerReach: Math.max(1, Math.sqrt(pointerDX * pointerDX + pointerDY * pointerDY))

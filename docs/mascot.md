@@ -37,7 +37,7 @@ Both characters show every state (their poses are in the table above); the bubbl
 | Auren is | Mascot | Bubble |
 |---|---|---|
 | starting | wakes up | "Waking up…" |
-| idle | hovers, blinks, glances around; its eyes follow the pointer while it moves; fades after 12 s; falls asleep (z's) after 4 min | — |
+| idle | hovers, blinks, glances around; its eyes follow the pointer while it moves (until it fades); fades after 12 s; falls asleep (z's) after 4 min | — |
 | listening | rings that grow with your voice | the live transcript; after 3 s of quiet (auto-send off) "Press Super+A to send" under it |
 | thinking | thinking pose | what you said |
 | working | typing; holds a clicking pointer when it uses the mouse | what it's doing ("Opening WhatsApp", "Clicking Allow button") |
@@ -92,8 +92,7 @@ systemctl --user restart auren-mascot
   its loudness envelope; a small thread reports the current sentence and level (`src/auren/voice.py`).
   The mic level comes from the audio chunks the ears already read (`src/auren/ears.py`).
 - **Following the pointer:** the surface is click-through outside the body, so Qt never sees the
-  pointer there. While the eyes would follow it (awake, idle or speaking, and not faded with
-  `sleepAnimation` off), `shell.qml` asks Hyprland's socket for `j/cursorpos` 20 times a second: no
+  pointer there. While the eyes would follow it (idle or speaking, neither faded nor asleep), `shell.qml` asks Hyprland's socket for `j/cursorpos` 20 times a second: no
   process is spawned, and it measured within noise of the idle animation alone. The eyes follow while
   the pointer moves and go back to glancing 4 s after it stops. It hangs up as soon as the answer is
   in, because Quickshell logs a warning each time Hyprland closes the socket; a request with no answer
