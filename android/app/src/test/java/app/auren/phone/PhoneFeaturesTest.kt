@@ -22,4 +22,14 @@ class PhoneFeaturesTest {
         // The changed notification is said first: unlocking wouldn't help.
         assertEquals("that notification changed: read them again", replyProblem(6, 5, authRequired = true, keyguardLocked = true))
     }
+
+    @Test
+    fun `a reply to another profile's notification is refused, its lock can't be read`() {
+        val why = "this one is from another profile (like Work), and Auren can't tell if it's unlocked: reply on the phone"
+        // Even with the phone unlocked and no authentication asked for: the work profile locks on its own.
+        assertEquals(why, replyProblem(5, 5, authRequired = false, keyguardLocked = false, ownProfile = false))
+        assertEquals(why, replyProblem(5, 5, authRequired = true, keyguardLocked = true, ownProfile = false))
+        assertNull(replyProblem(5, 5, authRequired = false, keyguardLocked = false, ownProfile = true))
+        assertEquals("that notification changed: read them again", replyProblem(6, 5, false, false, ownProfile = false))
+    }
 }

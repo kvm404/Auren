@@ -662,7 +662,10 @@ object Remote {
                 } catch (e: Exception) {
                     JSONObject().put("ok", false).put("error", e.message ?: "that didn't work on the phone")
                 }
-                send(Outgoing.phoneRes(m.id, out))
+                // Measured as sent: a reply over the limit the PC reads would close the link instead of answering.
+                val text = Outgoing.phoneRes(m.id, out).takeIf { it.toByteArray(Charsets.UTF_8).size <= PhoneOps.MAX_RES }
+                    ?: Outgoing.phoneRes(m.id, JSONObject().put("ok", false).put("error", "the reply is too big to send"))
+                send(text)
             }
             is Incoming.Alert -> Alerts.show(app, m.alert)
             is Incoming.AlertClear -> Alerts.clear(app, m.id)

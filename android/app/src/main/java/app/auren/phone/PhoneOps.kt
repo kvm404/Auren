@@ -125,48 +125,83 @@ object PhoneOps {
         }
         return withContext(Dispatchers.IO) {
             val uri = MediaStore.Images.Media.EXTERNAL_CONTENT_URI
-            val cols = arrayOf(MediaStore.Images.Media._ID, MediaStore.Images.Media.DISPLAY_NAME, MediaStore.Images.Media.DATE_TAKEN,
-                MediaStore.Images.Media.DATE_ADDED)
-            // Newest by when it was taken (ms), else when it was added (s): among the most recently added, since
-            // a photo is added when it's taken. Sorted here, so no SQL expression depends on MediaProvider's grammar.
-            class Shot(val id: Long, val name: String, val at: Double)
-            val shots = ArrayList<Shot>()
-            ctx.contentResolver.query(uri, cols, null, null, "${MediaStore.Images.Media.DATE_ADDED} DESC")?.use { c ->
-                while (c.moveToNext() && shots.size < CANDIDATES) {
-                    val id = c.getLong(0)
-                    val taken = c.getLong(2).takeIf { it > 0 }?.div(1000.0) ?: c.getLong(3).toDouble()
-                    shots += Shot(id, c.getString(1) ?: "photo-$id.jpg", taken)
-                }
-            }
-            shots.sortByDescending { it.at }
+            val shots = newest(ctx, uri, count + SPARE)
+            // The reply is measured as it's built, as the UTF-8 JSON it will be (org.json writes "/" as "\/", so
+            // base64 grows a little): each photo gets an even share of the room left, and shrinks until it fits.
+            val res = ok()
             val out = JSONArray()
-            var left = PHOTO_BYTES                  // raw JPEG bytes the whole reply can still carry
+            res.put("photos", out)
+            var used = utf8(res) + ENVELOPE
             var tooBig = false
             for (shot in shots) {
                 if (out.length() >= count) break
                 val item = ContentUris.withAppendedId(uri, shot.id)
-                // Each photo gets an even share of what's left, so the later ones still fit.
-                val share = left / (count - out.length())
-                val bytes = try {
-                    jpeg(ctx, item, maxSide, share)
+                val share = (MAX_RES - used) / (count - out.length())
+                var budget = (share - ITEM_JSON) / 4 * 3 * 96 / 100     // raw JPEG bytes that should fit the share
+                var entry: JSONObject? = null
+                var size = 0
+                try {
+                    for (attempt in 0 until 4) {
+                        val bytes = if (budget > 0) jpeg(ctx, item, maxSide, budget) else null
+                        if (bytes == null) break
+                        val e = JSONObject().put("name", shot.name).put("takenAt", shot.at)
+                            .put("mime", "image/jpeg").put("data", Base64.encodeToString(bytes, Base64.NO_WRAP))
+                        size = utf8(e) + 1                                 // and the comma between items
+                        if (size <= share) {
+                            entry = e
+                            break
+                        }
+                        budget = budget * 9 / 10
+                    }
                 } catch (_: Exception) {
-                    continue
+                    continue                        // unreadable: the next one
                 }
-                if (bytes == null) {
+                if (entry == null) {
                     tooBig = true
                     break
                 }
-                left -= bytes.size
-                out.put(JSONObject().put("name", shot.name).put("takenAt", shot.at)
-                    .put("mime", "image/jpeg").put("data", Base64.encodeToString(bytes, Base64.NO_WRAP)))
+                out.put(entry)
+                used += size
             }
+            // The whole reply, measured as it will go: drop photos from the end until it fits.
+            while (out.length() > 0 && utf8(res) + ENVELOPE > MAX_RES) out.remove(out.length() - 1)
             when {
-                out.length() > 0 -> ok().put("photos", out)
+                out.length() > 0 -> res
                 tooBig -> fail("the photo is too big to send, even made smaller")
                 else -> fail("there are no photos on the phone")
             }
         }
     }
+
+    private class Shot(val id: Long, val name: String, val at: Double)
+
+    /**
+     * The [n] newest photos by when they were taken, across the whole library: those with a capture time by it
+     * (ms), and those without by when they were added (s), merged here. Two plain queries, so no SQL expression
+     * depends on MediaProvider's grammar.
+     */
+    private fun newest(ctx: Context, uri: android.net.Uri, n: Int): List<Shot> {
+        val taken = MediaStore.Images.Media.DATE_TAKEN
+        val added = MediaStore.Images.Media.DATE_ADDED
+        val cols = arrayOf(MediaStore.Images.Media._ID, MediaStore.Images.Media.DISPLAY_NAME, taken, added)
+        val shots = ArrayList<Shot>()
+        fun read(selection: String, order: String) {
+            ctx.contentResolver.query(uri, cols, selection, null, order)?.use { c ->
+                var read = 0
+                while (read < n && c.moveToNext()) {
+                    read++
+                    val id = c.getLong(0)
+                    val at = c.getLong(2).takeIf { it > 0 }?.div(1000.0) ?: c.getLong(3).toDouble()
+                    shots += Shot(id, c.getString(1) ?: "photo-$id.jpg", at)
+                }
+            }
+        }
+        read("$taken > 0", "$taken DESC")
+        read("$taken IS NULL OR $taken <= 0", "$added DESC")
+        return shots.sortedByDescending { it.at }.take(n)
+    }
+
+    private fun utf8(o: JSONObject) = o.toString().toByteArray(Charsets.UTF_8).size
 
     /**
      * The photo as a JPEG of at most [budget] bytes: [maxSide] at quality 85, then lower quality, then smaller
@@ -205,13 +240,18 @@ object PhoneOps {
     }
 
     /**
-     * The PC takes messages up to 8 MiB; the whole `phone.res` stays under 6 MiB (protocol-v2 §3). Base64 makes
-     * 4 bytes of 3, and 64 KiB is left for the names and the JSON around them.
+     * The PC takes messages up to 8 MiB; a whole `phone.res` stays under this (protocol-v2 §3), measured as the
+     * UTF-8 text that is sent. [Remote] refuses any bigger reply with an error instead.
      */
-    private const val PHOTO_BYTES = (6 * 1024 * 1024 - 64 * 1024) / 4 * 3
+    const val MAX_RES = 6 * 1024 * 1024
+    /** `{"type":"phone.res","id":"..."}` around the reply: the id is at most 64 characters, escaped. */
+    private const val ENVELOPE = 512
+    /** A photo's JSON around its data: the name (up to 255 characters, escaped), takenAt, mime. */
+    private const val ITEM_JSON = 2048
+    /** Candidates past [count]: one that can't be read is skipped for the next. */
+    private const val SPARE = 10
     private val QUALITIES = intArrayOf(85, 70, 55, 40)
     private const val MIN_SIDE = 480
-    private const val CANDIDATES = 50
 
     private fun ok() = JSONObject().put("ok", true)
     private fun fail(why: String) = JSONObject().put("ok", false).put("error", why)

@@ -9,6 +9,7 @@ import android.content.Context
 import android.content.Intent
 import android.os.Build
 import android.os.Bundle
+import android.os.Process
 import android.service.notification.NotificationListenerService
 import android.service.notification.StatusBarNotification
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -79,7 +80,9 @@ class NotesService : NotificationListenerService() {
         val (action, input) = replyAction(sbn.notification) ?: return fail("can't reply to this one")
         val auth = Build.VERSION.SDK_INT >= 31 && action.isAuthenticationRequired
         val locked = getSystemService(KeyguardManager::class.java)?.isKeyguardLocked ?: true
-        replyProblem(sbn.postTime, postTime, auth, locked)?.let { return fail(it) }
+        // Whose action it is: another profile (Work) locks on its own, and Android doesn't tell an app that lock.
+        val own = action.actionIntent?.creatorUserHandle == Process.myUserHandle()
+        replyProblem(sbn.postTime, postTime, auth, locked, own)?.let { return fail(it) }
         val intent = Intent().addFlags(Intent.FLAG_RECEIVER_FOREGROUND)
         val results = Bundle().apply { putCharSequence(input.resultKey, text) }
         RemoteInput.addResultsToIntent(action.remoteInputs, intent, results)
@@ -143,11 +146,13 @@ class NotesService : NotificationListenerService() {
 
 /**
  * Why a reply must not go out, or null when it may (protocol-v2 §2): the live notification under the key isn't
- * the one the PC read ([asked] postTime, missing counts as a mismatch), or the app wants the phone unlocked
- * ([authRequired]) while it's locked.
+ * the one the PC read ([asked] postTime, missing counts as a mismatch); the action belongs to another profile
+ * ([ownProfile] false: a work profile, whose separate lock Auren can't read, so it can't tell it's unlocked);
+ * or the app wants the phone unlocked ([authRequired]) while it's locked.
  */
-fun replyProblem(livePostTime: Long, asked: Long?, authRequired: Boolean, keyguardLocked: Boolean): String? = when {
+fun replyProblem(livePostTime: Long, asked: Long?, authRequired: Boolean, keyguardLocked: Boolean, ownProfile: Boolean = true): String? = when {
     asked == null || asked != livePostTime -> "that notification changed: read them again"
+    !ownProfile -> "this one is from another profile (like Work), and Auren can't tell if it's unlocked: reply on the phone"
     authRequired && keyguardLocked -> "unlock the phone to reply to this one"
     else -> null
 }
