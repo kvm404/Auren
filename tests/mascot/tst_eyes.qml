@@ -2,12 +2,14 @@ import QtQuick
 import QtTest
 import "../../mascot/mascots/common"
 
-// The bar panel measures the pointer from a box bigger than the mascot (its card), so pointerX/Y can
-// leave 0..1. The eyes must stay on the face anyway. Both mascots take lookX/lookY from MascotBase.
+// The pointer can be anywhere relative to the body: the bar panel measures it from its card, and the
+// desktop mascot follows it across the screen. The eyes must stay on the face and point towards it.
+// Both mascots take lookX/lookY from MascotBase.
 Item {
   width: 400; height: 400
 
   MascotBase { id: base; hovered: true }
+  MascotBase { id: watcher; watching: true }
 
   TestCase {
     name: "MascotEyes"
@@ -31,6 +33,24 @@ Item {
       compare(d.m.lookY, 1)
       look(d.m, 0.25, 0.5)      // inside: unchanged
       fuzzyCompare(d.m.lookX, -0.5, 0.001)
+    }
+    function test_far_pointer_points_the_eyes_towards_it() {
+      base.pointerX = 10.5      // far down-right, diagonally
+      base.pointerY = 10.5
+      tryVerify(() => Math.abs(base.lookX - Math.SQRT1_2) < 0.001 && Math.abs(base.lookY - Math.SQRT1_2) < 0.001)
+    }
+    function test_watching_follows_only_when_idle_or_speaking() {
+      watcher.pointerX = -5     // far left
+      watcher.pointerY = 0.5
+      watcher.mood = "idle"
+      tryCompare(watcher, "lookX", -1)
+      watcher.mood = "speaking"
+      tryCompare(watcher, "lookX", -1)
+      watcher.mood = "thinking"         // keeps its own look: up
+      tryCompare(watcher, "lookY", -0.9)
+      watcher.mood = "idle"
+      watcher.watching = false          // pointer still: back to glancing
+      verify(!watcher.followPointer)
     }
   }
 }

@@ -208,8 +208,9 @@ ShellRoot {
     m.mouse = Qt.binding(() => root.st.mouse === true)
     m.awaiting = Qt.binding(() => root.awaiting)
     m.hovered = Qt.binding(() => root.hovered)
-    m.pointerX = Qt.binding(() => area.mouseX / area.width)
-    m.pointerY = Qt.binding(() => area.mouseY / area.height)
+    m.watching = Qt.binding(() => root.cursorMoving)
+    m.pointerX = Qt.binding(() => (root.hovered ? area.mouseX : root.cursorX - root.posX - area.x) / area.width)
+    m.pointerY = Qt.binding(() => (root.hovered ? area.mouseY : root.cursorY - root.posY - area.y) / area.height)
     Qt.callLater(root.restorePosition)
     Qt.callLater(root.geometryChanged)
   }
@@ -283,6 +284,55 @@ ShellRoot {
         }
       }
 
+    }
+  }
+
+  // ---- the pointer anywhere on screen: the eyes follow it ---------------------------------------
+  // Outside its body the surface is click-through, so Qt never sees the pointer there. Hyprland's
+  // socket says where it is (in layout coordinates); ask 20 times a second while the eyes would follow
+  // it: awake, idle or speaking, and not faded in the cheap mode (sleepAnimation off). The eyes only
+  // follow while it moves, then go back to glancing around.
+  readonly property string hyprSignature: Quickshell.env("HYPRLAND_INSTANCE_SIGNATURE") || ""
+  property real cursorX: 0
+  property real cursorY: 0
+  property real cursorMovedAt: 0
+  readonly property bool cursorMoving: cursorMovedAt > 0 && now - cursorMovedAt < 4
+  function cursorAt(x, y) {
+    if (!isFinite(x) || !isFinite(y) || !win.screen) return
+    x -= win.screen.x
+    y -= win.screen.y
+    if (x === cursorX && y === cursorY) return
+    cursorX = x
+    cursorY = y
+    cursorMovedAt = Date.now() / 1000
+  }
+  Socket {
+    id: hypr
+    property string reply: ""
+    property int waited: 0      // polls since the request went out
+    path: (Quickshell.env("XDG_RUNTIME_DIR") || "") + "/hypr/" + root.hyprSignature + "/.socket.sock"
+    // Hang up as soon as the whole answer is in: Hyprland would, and Quickshell warns each time it does.
+    parser: SplitParser {
+      splitMarker: ""
+      onRead: (data) => {
+        hypr.reply += data
+        if (hypr.reply.indexOf("}") < 0) return
+        hypr.connected = false
+        try { var p = JSON.parse(hypr.reply); root.cursorAt(p.x, p.y); cursorPoll.interval = 50 } catch (e) {}
+      }
+    }
+    onConnectedChanged: if (connected) { reply = ""; waited = 0; write("j/cursorpos"); flush() }
+    onError: cursorPoll.interval = 2000         // no Hyprland there (any more): try again now and then
+  }
+  Timer {
+    id: cursorPoll
+    interval: 50
+    repeat: true
+    running: root.hyprSignature !== "" && win.visible && !root.asleep && !root.dragging
+             && (root.mood === "idle" || root.mood === "speaking") && (prefs.sleepAnimation || !root.drowsy)
+    onTriggered: {
+      if (!hypr.connected) { hypr.connected = true; return }
+      if (++hypr.waited > 20) hypr.connected = false     // no answer in a second: drop it, ask again
     }
   }
 

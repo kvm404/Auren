@@ -37,7 +37,7 @@ Both characters show every state (their poses are in the table above); the bubbl
 | Auren is | Mascot | Bubble |
 |---|---|---|
 | starting | wakes up | "Waking up…" |
-| idle | hovers, blinks, glances around; fades after 12 s; falls asleep (z's) after 4 min | — |
+| idle | hovers, blinks, glances around; its eyes follow the pointer while it moves; fades after 12 s; falls asleep (z's) after 4 min | — |
 | listening | rings that grow with your voice | the live transcript; after 3 s of quiet (auto-send off) "Press Super+A to send" under it |
 | thinking | thinking pose | what you said |
 | working | typing; holds a clicking pointer when it uses the mouse | what it's doing ("Opening WhatsApp", "Clicking Allow button") |
@@ -54,7 +54,8 @@ After a reply it smiles (^ ^).
 - **Click** it to talk (same as Super+A); click again to send. While Auren thinks, works or speaks, a click stops it (the bubble says "Press Super+A to stop"). When Auren is off, a click starts it.
 - **Right-click** for a poke (it hops).
 - **Scroll** over it to resize.
-- **Hover**: it wakes up, looks at the pointer, and shows the hint.
+- **Hover**: it wakes up, looks at the pointer, and shows the hint. Anywhere else on screen, its eyes
+  follow the pointer while it moves (when idle or speaking).
 
 Remote control (for the bar plugin):
 
@@ -90,6 +91,13 @@ systemctl --user restart auren-mascot
 - **Captions and bounce:** the voice keeps a timeline of when each sentence's audio actually plays and
   its loudness envelope; a small thread reports the current sentence and level (`src/auren/voice.py`).
   The mic level comes from the audio chunks the ears already read (`src/auren/ears.py`).
+- **Following the pointer:** the surface is click-through outside the body, so Qt never sees the
+  pointer there. While the eyes would follow it (awake, idle or speaking, and not faded with
+  `sleepAnimation` off), `shell.qml` asks Hyprland's socket for `j/cursorpos` 20 times a second: no
+  process is spawned, and it measured within noise of the idle animation alone. The eyes follow while
+  the pointer moves and go back to glancing 4 s after it stops. It hangs up as soon as the answer is
+  in, because Quickshell logs a warning each time Hyprland closes the socket; a request with no answer
+  in a second is dropped, and after a socket error it asks every 2 s instead.
 - **Activity phrases:** `src/auren/live.py` turns tool calls into short phrases.
 - While the mascot is on screen with its bubble on, its bubble is the only place for listening, thinking, stopped, replies and errors. Otherwise the daemon shows the same news itself (`src/auren/notice.py`): short statuses on Omarchy's OSD, each with its own icon, and replies and errors as notifications. What Auren does (clicks, drags, typing, opening an app...) also shows on the OSD while the bubble is up.
 - Bubble colours follow the current Omarchy theme (`~/.local/state/omarchy/current/theme/colors.toml`).
@@ -142,7 +150,7 @@ and a restart restores the dropped position. Restore the workspace and cursor wh
 
 A mascot is a folder under `mascot/mascots/<name>/` with `<Name>.qml`, whose root is a `MascotBase`
 (`mascots/common/`). The base holds the contract with `shell.qml` and the bar panel:
-- **in:** u, mood, level, drowsy, asleep, sleepAnimation, mouse, awaiting, hovered, pointerX/Y, off;
+- **in:** u, mood, level, drowsy, asleep, sleepAnimation, mouse, awaiting, hovered, watching, pointerX/Y, off;
 - **out:** implicitWidth/Height, padX/padTop (where its stage starts), hitbox (an Item on the stage, the
   input mask), bubbleAnchorY, accent;
 - **functions:** `poke()`, `cheer()`;
