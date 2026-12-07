@@ -1063,7 +1063,8 @@ def test_mirror_runs_scrcpy_and_stops_only_the_one_it_started(scrcpy, monkeypatc
     usb = adb({"devices": DEVICES + "0A1B2C device usb:1-2\n"})
     assert "opened the phone mirror" in android.mirror(True, run=usb, popen=scrcpy.popen)
     cmd, kw = scrcpy.started[0]
-    assert cmd == ["scrcpy", "-s", "0A1B2C", "--window-title", "Auren · Phone", "--stay-awake"]
+    assert cmd == ["scrcpy", "-s", "0A1B2C", "--window-title", "Auren · Phone", "--stay-awake",
+                   "--hwdec=disabled"]
     assert kw["start_new_session"] is True
     rec = json.loads(scrcpy.record.read_text())
     assert (rec["pid"], rec["exe"], rec["start"]) == (4242, "scrcpy", "777")

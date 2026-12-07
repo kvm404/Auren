@@ -373,7 +373,9 @@ def _mirror(on: bool, run: Callable[[list[str]], str], popen: Callable) -> str:
     if mirror_pid() is not None:
         return f"the phone mirror is already open (the window “{MIRROR_TITLE}”)"
     serial = pick_device(run)
-    _proc = popen(["scrcpy", "-s", serial, "--window-title", MIRROR_TITLE, "--stay-awake"],
+    # Software decoding: scrcpy's VA-API path draws nothing on some AMD laptops ("could not import DMA-BUF as
+    # EGLImage", Radeon 860M with Mesa 26.3), and a phone-sized stream is cheap to decode on the CPU.
+    _proc = popen(["scrcpy", "-s", serial, "--window-title", MIRROR_TITLE, "--stay-awake", "--hwdec=disabled"],
                   stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
     ident = _identity(_proc.pid)
     if ident is None:
