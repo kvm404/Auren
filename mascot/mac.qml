@@ -8,6 +8,7 @@
 //   auren.ctl(cmd)     run an auren-ctl command           auren.savePlace(x, y, size, hidden)
 //   auren.startDaemon()                                   auren.pin(window)  float on every Space
 //   auren.screenArea(x, y)  the usable part of the screen at a point (or the nearest)   auren.screens (changes)
+//   auren.cursor()     where the pointer is (screen coordinates, like the windows')
 //   auren.placeReset   (signal) the menu's Reset: back to the default corner
 //
 // The mascot's window is just its own size and moves when it's dragged (macOS lets clicks through the
@@ -69,8 +70,30 @@ Item {
     m.mouse = Qt.binding(() => root.st.mouse === true)
     m.awaiting = Qt.binding(() => root.awaiting)
     m.hovered = Qt.binding(() => root.hovered)
-    m.pointerX = Qt.binding(() => area.mouseX / Math.max(1, area.width))
-    m.pointerY = Qt.binding(() => area.mouseY / Math.max(1, area.height))
+    m.watching = Qt.binding(() => root.cursorMoving)
+    m.pointerX = Qt.binding(() => (root.hovered ? area.mouseX : root.cursorX - win.x - area.x) / Math.max(1, area.width))
+    m.pointerY = Qt.binding(() => (root.hovered ? area.mouseY : root.cursorY - win.y - area.y) / Math.max(1, area.height))
+  }
+
+  // ---- the pointer anywhere on screen: the eyes follow it ---------------------------------------
+  // The window only hears the pointer over the mascot, so ask the host where it is, 20 times a second,
+  // while the eyes would follow it: idle or speaking, neither faded nor asleep. They follow while it
+  // moves, then go back to glancing around (as in shell.qml).
+  property real cursorX: 0
+  property real cursorY: 0
+  property real cursorMovedAt: 0
+  readonly property bool cursorMoving: cursorMovedAt > 0 && now - cursorMovedAt < 4
+  Timer {
+    interval: 50
+    repeat: true
+    running: win.visible && !root.drowsy && !root.asleep && !root.dragging && (root.mood === "idle" || root.mood === "speaking")
+    onTriggered: {
+      var p = auren.cursor()
+      if (p.x === root.cursorX && p.y === root.cursorY) return
+      root.cursorX = p.x
+      root.cursorY = p.y
+      root.cursorMovedAt = Date.now() / 1000
+    }
   }
 
   // ---- where it is -----------------------------------------------------------------------------

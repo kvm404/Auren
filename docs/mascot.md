@@ -97,6 +97,8 @@ systemctl --user restart auren-mascot
   the pointer moves and go back to glancing 4 s after it stops. It hangs up as soon as the answer is
   in, because Quickshell logs a warning each time Hyprland closes the socket; a request with no answer
   in a second is dropped, and after a socket error it asks every 2 s instead.
+  On macOS, `mac.qml` asks its PySide6 host instead (`auren.cursor()`, Qt's `QCursor.pos()`, which
+  needs no permission), under the same rules.
 - **Activity phrases:** `src/auren/live.py` turns tool calls into short phrases.
 - While the mascot is on screen with its bubble on, its bubble is the only place for listening, thinking, stopped, replies and errors. Otherwise the daemon shows the same news itself (`src/auren/notice.py`): short statuses on Omarchy's OSD, each with its own icon, and replies and errors as notifications. What Auren does (clicks, drags, typing, opening an app...) also shows on the OSD while the bubble is up.
 - Bubble colours follow the current Omarchy theme (`~/.local/state/omarchy/current/theme/colors.toml`).

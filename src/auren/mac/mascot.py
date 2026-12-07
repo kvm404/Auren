@@ -83,7 +83,7 @@ def make_bridge():
     """The QObject mac.qml and mac-setup.qml read as `auren`: the daemon's state, the mascot's preferences
     and place, and the setup window's steps. Made here, not in main(), so tests can make one."""
     from PySide6.QtCore import Property, QObject, Signal, Slot
-    from PySide6.QtGui import QGuiApplication
+    from PySide6.QtGui import QCursor, QGuiApplication
     from PySide6.QtWidgets import QApplication
 
     from .. import settings as auren_settings
@@ -223,6 +223,13 @@ def make_bridge():
                 return {"x": r.x(), "y": r.y(), "width": r.width(), "height": r.height()}
             return screen_area([(rect(s.geometry()), rect(s.availableGeometry())) for s in QGuiApplication.screens()],
                                x, y)
+
+        @Slot(result="QVariant")
+        def cursor(self):
+            """Where the pointer is, in the windows' screen coordinates (mac.qml's eyes follow it). macOS asks
+            no permission for this."""
+            p = QCursor.pos()
+            return {"x": p.x(), "y": p.y()}
 
         @Slot()
         def startDaemon(self) -> None:
