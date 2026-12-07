@@ -69,6 +69,7 @@ import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Email
 import androidx.compose.material.icons.filled.KeyboardArrowDown
+import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Share
@@ -156,6 +157,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import app.auren.phone.ActivityStep
+import app.auren.phone.FocusEngine
 import app.auren.phone.AurenState
 import app.auren.phone.Delivery
 import app.auren.phone.InboxItem
@@ -213,6 +215,9 @@ fun HomeScreen(
         }
     }
     var showControls by remember { mutableStateOf(false) }
+    var showFocus by remember { mutableStateOf(false) }
+    var focusOpen by remember { mutableStateOf(false) }
+    val focus by FocusEngine.state.collectAsStateWithLifecycle()
     var lastInboxId by remember { mutableLongStateOf(inbox.firstOrNull()?.id ?: 0L) }
     var freshInboxItem by remember { mutableStateOf<InboxItem?>(null) }
 
@@ -254,6 +259,8 @@ fun HomeScreen(
             onControls = { showControls = true },
             onInbox = onInbox,
             onSettings = onSettings,
+            focusOn = focus.active && focus.id.isNotEmpty(),
+            onFocus = { if (focus.running(FocusEngine.now())) focusOpen = !focusOpen else showFocus = true },
         )
 
         Column(Modifier.weight(1f).fillMaxWidth().padding(horizontal = 12.dp)) {
@@ -265,6 +272,9 @@ fun HomeScreen(
             ) {
                 LinkCard(pc?.name ?: "your PC", link, onPairAgain)
             }
+
+            // 2a. Focus Lock: the running session, its undo, grace and extend
+            FocusCard(open = focusOpen, onOpen = { focusOpen = it })
 
             // 2b. Live Inbox arrival chip
             AnimatedVisibility(
@@ -371,6 +381,11 @@ fun HomeScreen(
         }
     }
 
+    if (showFocus) {
+        // A running session shows on Home; the sheet only starts one.
+        if (focus.running(FocusEngine.now())) showFocus = false else FocusStartSheet(onDismiss = { showFocus = false })
+    }
+
     if (showControls) {
         QuickControlsSheet(
             onDismiss = { showControls = false },
@@ -397,6 +412,8 @@ private fun TopBar(
     onControls: () -> Unit,
     onInbox: () -> Unit,
     onSettings: () -> Unit,
+    focusOn: Boolean,
+    onFocus: () -> Unit,
 ) {
     val connected = link.kind == LinkKind.CONNECTED
     val (dot, label) = when (link.kind) {
@@ -481,6 +498,15 @@ private fun TopBar(
                         modifier = Modifier.size(20.dp),
                     )
                 }
+            }
+
+            IconButton(onClick = onFocus, modifier = Modifier.size(width = 38.dp, height = 44.dp)) {
+                Icon(
+                    Icons.Filled.Lock,
+                    if (focusOn) "Focus Lock, running" else "Focus Lock",
+                    tint = if (focusOn) Au.Gold else Au.Dim,
+                    modifier = Modifier.size(20.dp),
+                )
             }
 
             IconButton(onClick = onControls, modifier = Modifier.size(width = 38.dp, height = 44.dp)) {

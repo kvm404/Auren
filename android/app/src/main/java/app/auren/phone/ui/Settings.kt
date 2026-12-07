@@ -199,6 +199,9 @@ fun SettingsScreen(onBack: () -> Unit, onUnpaired: () -> Unit) {
             Section("Phone control")
             HandsCard()
 
+            Section("Setup")
+            SetupCard()
+
             Section("Updates")
             UpdateCard()
 
@@ -392,6 +395,78 @@ private fun HandsCard() {
                     "tap ⋮, choose Allow restricted settings, and try again.",
                 color = Au.Muted, fontSize = 12.sp, lineHeight = 16.sp, modifier = Modifier.padding(top = 8.dp),
             )
+        }
+    }
+}
+
+/**
+ * What the phone features need, each with its state and the system screen that turns it on (focus-copy.md
+ * section 12). Android doesn't say whether restricted settings are allowed, so that row is a hint.
+ */
+@Composable
+private fun SetupCard() {
+    val ctx = androidx.compose.ui.platform.LocalContext.current
+    val control by app.auren.phone.HandsService.on.collectAsStateWithLifecycle()
+    var resumed by remember { mutableStateOf(0) }
+    androidx.lifecycle.compose.LifecycleEventEffect(androidx.lifecycle.Lifecycle.Event.ON_RESUME) { resumed++ }
+    val listening by app.auren.phone.NotesService.on.collectAsStateWithLifecycle()
+    val notes = remember(resumed, listening) { listening || app.auren.phone.NotesService.allowed(ctx) }
+    val photoPermission = if (android.os.Build.VERSION.SDK_INT >= 33) android.Manifest.permission.READ_MEDIA_IMAGES
+        else android.Manifest.permission.READ_EXTERNAL_STORAGE
+    fun hasPhotos() = ctx.checkSelfPermission(photoPermission) == android.content.pm.PackageManager.PERMISSION_GRANTED
+    var photos by remember(resumed) { mutableStateOf(hasPhotos()) }
+    var asked by remember { mutableStateOf(false) }
+    val askPhotos = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { photos = it; asked = true }
+    fun open(action: String, data: Uri? = null) {
+        try {
+            ctx.startActivity(Intent(action, data).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+        } catch (_: Exception) {
+            ctx.startActivity(Intent(Settings.ACTION_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+        }
+    }
+    val appInfo = Uri.parse("package:${ctx.packageName}")
+    GlassCard {
+        SetupRow("Phone control", control,
+            "Turn on Phone control in Accessibility so Auren can lock apps and tap on screen.") {
+            open(Settings.ACTION_ACCESSIBILITY_SETTINGS)
+        }
+        SetupRow("Notification access", notes,
+            "Allow notification access so Auren can read incoming alerts and send replies.") {
+            open(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS)
+        }
+        if (android.os.Build.VERSION.SDK_INT >= 33 && (!control || !notes)) {
+            SetupRow("Restricted settings", null,
+                "Open App info for Auren, tap the top-right menu, and choose Allow restricted settings.", "Open App info") {
+                open(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, appInfo)
+            }
+        }
+        SetupRow("Photos", photos, "Allow Photos so Auren can send your latest photo to your PC for notes.",
+            if (asked && !photos) "Open App info" else "Allow") {
+            if (asked && !photos) open(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, appInfo) else askPhotos.launch(photoPermission)
+        }
+        SetupRow("Screen mirror", null,
+            "Turn on Wireless debugging in Developer options and enter the pairing code to mirror your screen.",
+            "Open Developer options", last = true) {
+            open(Settings.ACTION_APPLICATION_DEVELOPMENT_SETTINGS)
+        }
+    }
+}
+
+/** One setup step: [on] null when Android can't tell (shown as a hint). */
+@Composable
+private fun SetupRow(title: String, on: Boolean?, about: String, button: String = "Turn on", last: Boolean = false, onOpen: () -> Unit) {
+    Column(Modifier.fillMaxWidth().padding(bottom = if (last) 0.dp else 14.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(title, color = Au.Text, fontSize = 15.sp, fontWeight = FontWeight.Medium, modifier = Modifier.weight(1f))
+            when (on) {
+                true -> Text("On", color = Au.Green, fontSize = 13.sp)
+                false -> Text("Off", color = Au.Muted, fontSize = 13.sp)
+                null -> Text("Info", color = Au.Muted, fontSize = 13.sp)
+            }
+        }
+        Text(about, color = Au.Dim, fontSize = 13.sp, lineHeight = 18.sp, modifier = Modifier.padding(top = 2.dp))
+        if (on != true) {
+            OutlinedButton(onClick = onOpen, modifier = Modifier.padding(top = 8.dp)) { Text(button, color = Au.Text) }
         }
     }
 }
