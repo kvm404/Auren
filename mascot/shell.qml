@@ -517,6 +517,17 @@ ShellRoot {
     }
   }
 
+  // ---- Focus Lock: the lock over a blocked window, and the undo toast (FocusOverlay.qml) ----------------
+  FocusOverlay {
+    focusState: root.st.focus || null
+    live: root.daemonAlive && root.st.blindfold !== true
+    now: root.now
+    ctl: root.ctl
+    bg: root.bg
+    fg: root.fg
+    accent: root.accent
+  }
+
   // ---- remote control (the bar plugin) ------------------------------------------------------------
   IpcHandler {
     target: "mascot"
