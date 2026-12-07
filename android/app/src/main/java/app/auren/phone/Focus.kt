@@ -140,18 +140,36 @@ data class FocusState(
 /**
  * The PC's clock as this phone can trust it. Within one boot it runs on `SystemClock.elapsedRealtime()` from
  * the last `focus.state` ([pcAt] at [elapsedAt] ms, boot number [boot]), so changing the phone's date and time
- * neither ends a lock early nor stretches it. After a reboot (or when the boot number is unknown) the elapsed
- * clock restarts, so it falls back to the wall clock plus [offset], i.e. the lock holds until the wall clock
- * reaches the cached endsAt in its own terms; the next `focus.state` anchors it again.
+ * neither ends a lock early nor stretches it. After a reboot, with an unknown boot number, or from a cache that
+ * kept no anchor, the elapsed clock can't be trusted and neither can the wall clock (it can be set forward): a
+ * cached session then holds as it was, running and locking, until the PC sends a fresh `focus.state`.
+ * [here]: anchored in this process, which never outlives a boot (not saved, so a reload never has it).
  */
-data class FocusClock(val pcAt: Double = 0.0, val elapsedAt: Long = 0, val boot: Int = -1, val offset: Double = 0.0) {
-    /** The PC's time now, from the wall clock [wall] (epoch s), [elapsed] (ms since boot) and [bootNow]. */
-    fun pcNow(wall: Double, elapsed: Long, bootNow: Int): Double =
-        if (pcAt > 0 && boot >= 0 && boot == bootNow && elapsed >= elapsedAt) pcAt + (elapsed - elapsedAt) / 1000.0
-        else wall + offset
+data class FocusClock(
+    val pcAt: Double = 0.0, val elapsedAt: Long = 0, val boot: Int = -1, val offset: Double = 0.0, val here: Boolean = false,
+) {
+    /** The elapsed-since-boot clock still counts from the anchor: same boot, and it hasn't run backwards. */
+    fun trusted(elapsed: Long, bootNow: Int) = pcAt > 0 && elapsed >= elapsedAt && (here || (boot >= 0 && boot == bootNow))
+
+    /**
+     * The PC's time now, from the wall clock [wall] (epoch s), [elapsed] (ms since boot) and [bootNow]. Untrusted
+     * with session [s] on: a held instant inside it (past its undo and any grace, before its end), never the wall
+     * clock, so no clock change or reboot can lift the lock. (A grace that runs to the session's end stays a grace:
+     * that session was never going to lock again.) Untrusted with none: the wall clock (nothing to hold).
+     */
+    fun pcNow(wall: Double, elapsed: Long, bootNow: Int, s: FocusState): Double = when {
+        trusted(elapsed, bootNow) -> pcAt + (elapsed - elapsedAt) / 1000.0
+        s.active && s.id.isNotEmpty() && s.status != "done" && s.endsAt > 0 -> held(s)
+        else -> wall + offset
+    }
+
+    private fun held(s: FocusState): Double {
+        val t = maxOf(pcAt, s.startedAt, s.undoUntil, s.graceUntil)
+        return if (t < s.endsAt) t else s.endsAt - 0.001
+    }
 
     /** The same instant as the "phone clock" [FocusState]'s methods take: PC time minus [offset]. */
-    fun phoneNow(wall: Double, elapsed: Long, bootNow: Int) = pcNow(wall, elapsed, bootNow) - offset
+    fun phoneNow(wall: Double, elapsed: Long, bootNow: Int, s: FocusState) = pcNow(wall, elapsed, bootNow, s) - offset
 
     fun toJson(): JSONObject = JSONObject().put("pcAt", pcAt).put("elapsedAt", elapsedAt).put("boot", boot).put("offset", offset)
 
@@ -160,6 +178,71 @@ data class FocusClock(val pcAt: Double = 0.0, val elapsedAt: Long = 0, val boot:
             o.optDouble("pcAt", 0.0).let { if (it.isNaN()) 0.0 else it }, o.optLong("elapsedAt"), o.optInt("boot", -1),
             o.optDouble("offset", 0.0).let { if (it.isNaN()) 0.0 else it },
         )
+    }
+}
+
+/**
+ * Focus Lock's clock-driven events (grace shown, its 30-second warning, its end, the session's end), apart from
+ * Android so the loop itself is tested. [FocusEngine] runs it with the real clock and its notifications.
+ */
+class FocusTimer(private val now: () -> Double, private val trusted: () -> Boolean, private val on: Events) {
+    interface Events {
+        fun graceStarted(s: FocusState)
+        fun graceWarning(s: FocusState)
+        fun graceOver(relock: Boolean)
+        /** An active session reached its end (an abandoned one lifts the same way but earns nothing). */
+        fun completed(s: FocusState)
+        /** Ask the lock to look at the front app again: the answer may have changed. */
+        fun enforce()
+    }
+
+    private var graceShown = 0.0          // the graceUntil the ongoing grace notification is for
+    private var graceWarned = 0.0         // the graceUntil the warning went out for
+
+    /** Wakes at each [FocusState.nextChange] of [state] until nothing more changes by the clock. */
+    suspend fun run(state: () -> FocusState, sleep: suspend (Long) -> Unit) {
+        while (true) {
+            val s = state()
+            val t = now()
+            tick(s, t)
+            // A held clock (see FocusClock) stands still: nothing changes until the PC's next state.
+            if (!trusted()) break
+            val next = s.nextChange(t, WARN_AT) ?: break
+            sleep(((next - t) * 1000).toLong().coerceAtLeast(0) + 50)
+        }
+    }
+
+    fun tick(s: FocusState, phoneNow: Double) {
+        val pc = s.pcNow(phoneNow)
+        if (s.inGrace(phoneNow)) {
+            if (graceShown != s.graceUntil) {
+                graceShown = s.graceUntil
+                on.graceStarted(s)
+            }
+            if (s.graceUntil - pc <= WARN_AT && graceWarned != s.graceUntil) {
+                graceWarned = s.graceUntil
+                on.graceWarning(s)
+            }
+        } else if (graceShown > 0 && pc >= graceShown) {
+            clearGrace(relock = s.running(phoneNow))
+            on.enforce()
+        }
+        // At the end the lock lifts, abandoned or not; only an active session completes (and is told so).
+        if (s.expired(phoneNow)) {
+            if (s.status == "active") on.completed(s)
+            on.enforce()
+        }
+    }
+
+    /** Grace is over (ran out, or the session ended early); [relock]: say the app is locked again. */
+    fun clearGrace(relock: Boolean) {
+        if (graceShown == 0.0) return
+        graceShown = 0.0
+        on.graceOver(relock)
+    }
+
+    companion object {
+        const val WARN_AT = 30.0
     }
 }
 

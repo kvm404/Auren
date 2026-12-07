@@ -110,6 +110,8 @@ fun LockOverlay(app: String, tries: Int, onNotNow: () -> Unit, onEmergency: () -
     val error by FocusEngine.error.collectAsState()
     val pending by FocusEngine.pending.collectAsState()
     val now = rememberPhoneNow()
+    // The session this overlay shows, as drawn: a tap acts on it, not on whatever state arrived since.
+    val shown = s.id
     val max = s.graceMax(now)
     var pick by remember { mutableIntStateOf(0) }
     val n = if (max == 0) 0 else (if (pick == 0) minOf(max, s.bank.perUse / 60).coerceAtLeast(1) else pick).coerceIn(1, max)
@@ -156,7 +158,7 @@ fun LockOverlay(app: String, tries: Int, onNotNow: () -> Unit, onEmergency: () -
                     Spacer(Modifier.height(12.dp))
                     GoldButton("Use $n ${Focus.minuteWord(n)}", Modifier.fillMaxWidth(), enabled = pending != "grace") {
                         FocusEngine.lockedLabel = app
-                        FocusEngine.grace(n)
+                        FocusEngine.grace(n, shown)
                     }
                 } else {
                     Text("No grace minutes left. $app unlocks when the session ends.", color = Au.Dim, fontSize = 14.sp)
@@ -429,6 +431,8 @@ fun FocusCard(open: Boolean, onOpen: (Boolean) -> Unit) {
     val pending by FocusEngine.pending.collectAsState()
     val now = rememberPhoneNow()
     if (!s.running(now)) return
+    // The session this card shows, as drawn: a tap acts on it, not on whatever state arrived since.
+    val shown = s.id
     var grace by remember { mutableStateOf(false) }
     var extend by remember { mutableStateOf(false) }
     val max = s.graceMax(now)
@@ -468,7 +472,7 @@ fun FocusCard(open: Boolean, onOpen: (Boolean) -> Unit) {
                     if (s.inGrace(now)) {
                         Text("Locks again when grace ends.", color = Au.Muted, fontSize = 13.sp)
                         Spacer(Modifier.height(8.dp))
-                        QuietButton("End grace now", enabled = pending == null) { FocusEngine.endGrace() }
+                        QuietButton("End grace now", enabled = pending == null) { FocusEngine.endGrace(shown) }
                     } else if (grace) {
                         if (max > 0) {
                             Caps("Unlock for (1–5 min)", Au.Muted, size = 10)
@@ -479,7 +483,7 @@ fun FocusCard(open: Boolean, onOpen: (Boolean) -> Unit) {
                             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                 GoldButton("Use $n ${Focus.minuteWord(n)}", enabled = pending == null) {
                                     FocusEngine.lockedLabel = "Your apps"
-                                    if (FocusEngine.grace(n) == null) grace = false
+                                    if (FocusEngine.grace(n, shown) == null) grace = false
                                 }
                                 QuietButton("Not now") { grace = false }
                             }
@@ -495,7 +499,7 @@ fun FocusCard(open: Boolean, onOpen: (Boolean) -> Unit) {
                                     listOf(5, 15, 30, 60).forEach { m ->
                                         DropdownMenuItem(text = { Text("+$m min", color = Au.Text) }, onClick = {
                                             extend = false
-                                            FocusEngine.extend(m)
+                                            FocusEngine.extend(m, shown)
                                         })
                                     }
                                 }
@@ -514,13 +518,14 @@ fun FocusCard(open: Boolean, onOpen: (Boolean) -> Unit) {
 
 @Composable
 private fun UndoBar(s: FocusState, now: Double) {
+    val shown = s.id        // the session this bar was drawn for
     val pending by FocusEngine.pending.collectAsState()
     val seconds = kotlin.math.ceil(s.undoLeft(now)).toInt()
     Surface(shape = RoundedCornerShape(12.dp), color = Au.Overlay, modifier = Modifier.fillMaxWidth()) {
         Row(Modifier.padding(start = 14.dp, end = 6.dp, top = 4.dp, bottom = 4.dp), verticalAlignment = Alignment.CenterVertically) {
             Text("Focus Lock started. ${seconds}s to undo.", color = Au.Text, fontSize = 14.sp, modifier = Modifier.weight(1f))
             QuietButton("Undo", enabled = pending != "undo", tint = Au.Gold, borderColor = Au.Gold, minHeight = 40.dp) {
-                FocusEngine.undo()
+                FocusEngine.undo(shown)
             }
         }
     }

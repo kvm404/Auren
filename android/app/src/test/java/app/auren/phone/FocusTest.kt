@@ -183,7 +183,7 @@ class FocusTest {
     private val clock = FocusClock(pcAt = 1500.0, elapsedAt = 50_000, boot = 7, offset = offset)
 
     /** The phone time FocusEngine.now() gives, [secs] real seconds after the state arrived, with the wall clock at [wall]. */
-    private fun later(secs: Long, wall: Double, boot: Int = 7) = clock.phoneNow(wall, 50_000 + secs * 1000, boot)
+    private fun later(secs: Long, wall: Double, boot: Int = 7, st: FocusState = s) = clock.phoneNow(wall, 50_000 + secs * 1000, boot, st)
 
     @Test
     fun `within a boot, moving the phone's clock changes nothing`() {
@@ -203,19 +203,39 @@ class FocusTest {
     }
 
     @Test
-    fun `after a reboot the wall clock and the cached end take over`() {
-        // A new boot number: elapsed time restarted, so it can't be trusted; the wall clock plus the offset is.
-        val p = later(10, wall = 3000.0, boot = 8)
-        assertEquals(at(3100.0), p, 1e-9)
-        assertTrue(s.blocked("com.instagram.android", p))
-        // The lock holds until the wall clock reaches the cached endsAt in its terms (endsAt - offset).
-        assertTrue(s.running(later(10, wall = 4600.0 - offset - 1, boot = 8)))
-        assertFalse(s.running(later(10, wall = 4600.0 - offset, boot = 8)))
-        // An unknown boot number, or elapsed time running backwards, also falls back to the wall clock.
-        assertEquals(at(3100.0), clock.copy(boot = -1).phoneNow(3000.0, 60_000, -1), 1e-9)
-        assertEquals(at(3100.0), clock.phoneNow(3000.0, 1_000, 7), 1e-9)
-        // No anchor yet (an old focus.json): the wall clock, as before.
-        assertEquals(at(3100.0), FocusClock(offset = offset).phoneNow(3000.0, 60_000, 7), 1e-9)
+    fun `after a reboot the cached lock holds until the PC speaks, whatever the wall clock says`() {
+        // A new boot number: elapsed time restarted, and the wall clock can be set forward, so neither ends it.
+        for (wall in listOf(3000.0, 4600.0 - offset, 2000.0 + 86_400 * 365, 0.0)) {
+            val p = later(10, wall, boot = 8)
+            assertTrue(s.running(p))
+            assertTrue(s.blocked("com.instagram.android", p))
+            assertFalse(s.expired(p))
+            assertFalse(s.undoAvailable(p))         // held past the undo window: a reboot can't reopen it
+        }
+        // Held past any grace too: a grace that was running doesn't keep the apps open after a reboot.
+        val g = s.copy(graceUntil = 1700.0)
+        assertFalse(g.inGrace(later(10, 9e9, boot = 8, st = g)))
+        assertTrue(g.blocked("com.instagram.android", later(10, 9e9, boot = 8, st = g)))
+        // A grace that ran to the end was never going to lock again: held just short of the end, still in grace.
+        val late = s.copy(graceUntil = 4700.0)
+        assertTrue(late.running(later(10, 9e9, boot = 8, st = late)))
+        assertFalse(late.expired(later(10, 9e9, boot = 8, st = late)))
+        // An unknown boot number, or elapsed time running backwards, holds the same way.
+        assertTrue(s.blocked("com.instagram.android", clock.copy(boot = -1).phoneNow(9e9, 60_000, -1, s)))
+        assertTrue(s.blocked("com.instagram.android", clock.phoneNow(9e9, 1_000, 7, s)))
+        // A cache from before the clock was kept (no anchor) holds too.
+        assertTrue(s.blocked("com.instagram.android", FocusClock(offset = offset).phoneNow(9e9, 60_000, 7, s)))
+        // No session to hold: the wall clock plus the offset, as before.
+        assertEquals(at(3100.0), FocusClock(offset = offset).phoneNow(3000.0, 60_000, 7, FocusState()), 1e-9)
+        assertEquals(at(3100.0), later(10, 3000.0, boot = 8, st = s.copy(status = "done")), 1e-9)
+    }
+
+    @Test
+    fun `an anchor taken in this process is trusted even when the boot number is unknown`() {
+        val here = clock.copy(boot = -1, here = true)
+        assertTrue(here.trusted(60_000, -1))
+        assertEquals(at(1510.0), here.phoneNow(9e9, 60_000, -1, s), 1e-9)
+        assertFalse(FocusClock.from(here.toJson()).trusted(60_000, -1))    // a reload doesn't keep it
     }
 
     @Test
@@ -249,5 +269,48 @@ class FocusTest {
         }
         assertFalse(s.copy(status = "done").expired(at(4600.0)))
         assertFalse(s.copy(active = false).expired(at(4600.0)))
+    }
+
+    /** The real FocusTimer loop on a fake clock: [sleep] moves it on. Records what it did, and when (PC time). */
+    private class Run(start: Double, val st: FocusState, val trusted: Boolean = true) : FocusTimer.Events {
+        var t = start
+        val log = ArrayList<Pair<String, Double>>()
+        val timer = FocusTimer({ t }, { trusted }, this)
+        private fun note(what: String) { log += what to st.pcNow(t) }
+        override fun graceStarted(s: FocusState) = note("grace")
+        override fun graceWarning(s: FocusState) = note("warn")
+        override fun graceOver(relock: Boolean) = note(if (relock) "relock" else "grace over")
+        override fun completed(s: FocusState) = note("completed")
+        override fun enforce() = note("enforce")
+        fun go(): List<Pair<String, Double>> {
+            kotlinx.coroutines.runBlocking { timer.run({ st }, { ms -> t += ms / 1000.0 }) }
+            return log
+        }
+    }
+
+    @Test
+    fun `the timer lifts an abandoned session's lock at its end, and completes only an active one`() {
+        for (status in listOf("abandoned", "active")) {
+            val log = Run(at(4000.0), s.copy(status = status)).go()
+            val enforced = log.filter { it.first == "enforce" }
+            // The expiry asks the lock to look again, at (just after) the end: without it the overlay would stay.
+            assertEquals(1, enforced.size)
+            assertTrue(enforced[0].second >= 4600.0 && enforced[0].second < 4601.0)
+            assertEquals(if (status == "active") 1 else 0, log.count { it.first == "completed" })
+        }
+    }
+
+    @Test
+    fun `the timer shows grace, warns 30 s before its end, and relocks at it`() {
+        val log = Run(at(1500.0), s.copy(graceUntil = 1800.0)).go()
+        assertEquals(listOf("grace", "warn", "relock", "enforce", "completed", "enforce"), log.map { it.first })
+        assertEquals(1770.0, log[1].second, 0.1)
+        assertEquals(1800.0, log[2].second, 0.1)
+    }
+
+    @Test
+    fun `a held clock doesn't spin the timer`() {
+        // Untrusted (after a reboot): one look, then it waits for the PC's next state.
+        assertEquals(emptyList<Pair<String, Double>>(), Run(at(1500.0), s, trusted = false).go())
     }
 }
