@@ -322,6 +322,87 @@ def test_the_phone_gone_for_more_than_two_minutes_abandons_it(make, clock):
     assert s["status"] == "abandoned"
 
 
+def test_phone_control_turned_off_stays_pending_until_its_abandonment_is_saved(make, clock, monkeypatch):
+    phone = Conn(control=True)
+    e = make(Daemon(Hub(phone)))
+    s = e.start(60, "x", apps=["com.instagram.android"])
+    e.control_changed("p1", True)
+    real_save = e.save
+
+    def full():
+        raise OSError(28, "No space left on device")
+    monkeypatch.setattr(e, "save", full)
+    with pytest.raises(focus.FocusError, match="couldn't save"):
+        e.control_changed("p1", False)
+    assert e.session["status"] == "active"                        # not saved: not kept
+    with pytest.raises(focus.FocusError, match="couldn't save"):
+        e.control_changed("p1", True)                             # control back on: the shutdown still counts
+    assert e.session["status"] == "active"
+    clock.advance(5)
+    with pytest.raises(focus.FocusError):
+        e.tick()
+    monkeypatch.setattr(e, "save", real_save)
+    e.tick()                                                      # tried again: saved now
+    assert e.session["status"] == "abandoned"
+    assert json.loads(e.path.read_text())["session"]["status"] == "abandoned"
+    clock.t = s["endsAt"]
+    e.tick()
+    assert e.data["history"][-1]["gained"] == 0
+
+
+def test_a_pending_shutdown_is_settled_before_the_end_is_credited(make, clock, monkeypatch):
+    e = make(Daemon(Hub(Conn(control=True))))
+    s = e.start(25, "x", apps=["com.instagram.android"])
+    e.control_changed("p1", True)
+    real_save = e.save
+    monkeypatch.setattr(e, "save", lambda: (_ for _ in ()).throw(OSError(5, "I/O error")))
+    with pytest.raises(focus.FocusError):
+        e.control_changed("p1", False)
+    monkeypatch.setattr(e, "save", real_save)
+    clock.t = s["endsAt"] + 2                                       # no tick until past the end
+    e.tick()
+    rec = e.data["history"][-1]
+    assert rec["status"] == "abandoned" and rec["gained"] == 0 and e.data["earned"] == 0
+
+
+@pytest.mark.parametrize("gone_for,status", [(120.5, "abandoned"), (119.5, "done")])
+def test_the_two_minutes_run_from_the_moment_the_phone_left(make, clock, gone_for, status):
+    phone = Conn(control=True)
+    hub = Hub(phone)
+    e = make(Daemon(hub))
+    hub.daemon = type("D", (), {"focus": e})()
+    s = e.start(25, "x", apps=["com.instagram.android"])
+    clock.t = s["endsAt"] - 130
+    e.tick()
+    clock.t = s["endsAt"] - gone_for
+    hub.conns.discard(phone)                                       # its socket closed (phone_server's finally)
+    for hook in phone_server.ON_DISCONNECT:
+        hook(hub, phone)
+    clock.t = s["endsAt"] + 0.7                                    # the first tick after it is late
+    e.tick()
+    assert e.data["history"][-1]["status"] == status
+    assert focus._on_disconnect in phone_server.ON_DISCONNECT
+
+
+def test_a_phone_back_before_two_minutes_is_not_tamper(make, clock):
+    phone = Conn(control=True)
+    hub = Hub(phone)
+    e = make(Daemon(hub))
+    s = e.start(25, "x", apps=["com.instagram.android"])
+    clock.t = s["endsAt"] - 300
+    hub.conns.discard(phone)
+    e.phone_left(phone)
+    clock.advance(60)
+    hub.conns.add(phone)                                           # back
+    e.tick()
+    clock.t = s["endsAt"] - 100
+    hub.conns.discard(phone)
+    e.phone_left(phone)                                            # gone again: the clock starts over
+    clock.t = s["endsAt"]
+    e.tick()
+    assert e.data["history"][-1]["status"] == "done"
+
+
 def test_only_a_phone_that_had_control_on_turning_it_off_is_tamper(make, clock):
     phone = Conn(control=True)
     e = make(Daemon(Hub(phone)))
@@ -398,8 +479,18 @@ def test_a_restart_re_arms_the_session_and_credits_one_that_ended_meanwhile(make
     assert again.lines == []                                      # credited quietly: no "session complete" an hour late
 
 
+def _with_session(**bad) -> bytes:
+    s = {"id": "f00d1234", "kind": "focus", "reason": "x", "topic": "", "startedAt": DAY1, "endsAt": DAY1 + 1500,
+         "apps": [], "desktop": [], "graceUntil": 0, "graceUsed": 0, "tries": 0, "status": "active",
+         "undoUntil": DAY1 + 10, "graceStart": 0, "graceSpent": 0, "checkins": 0, "enforced": False, "minutes": 25}
+    return json.dumps({"bank": 900, "session": {**s, **bad}}).encode()
+
+
 @pytest.mark.parametrize("bad", [b"{nope", b"[]", b'{"bank": "lots"}', b'{"bank": 1200, "apps": "bad"}',
-                                 b'{"session": {"no": "endsAt"}}', b"\xff\xfe"])
+                                 b'{"session": {"no": "endsAt"}}', b"\xff\xfe",
+                                 b'{"bank": 1e400}', b'{"bank": NaN}', b'{"earned": -Infinity}', b'{"bank": -60}',
+                                 b'{"bank": 1' + b"0" * 400 + b"}", _with_session(endsAt=float("nan")),
+                                 _with_session(graceUntil=1e400), _with_session(tries=-1)])
 def test_a_bad_file_is_kept_and_nothing_is_saved_or_sent_until_it_reads(make, clock, tmp_path, bad):
     f = tmp_path / "focus.json"
     f.write_bytes(bad)
@@ -410,8 +501,8 @@ def test_a_bad_file_is_kept_and_nothing_is_saved_or_sent_until_it_reads(make, cl
     assert e.broken and (tmp_path / f"focus.json.bad-{int(clock.t)}").read_bytes() == bad
     with pytest.raises(focus.FocusError, match="saved state couldn't be read"):
         e.start(25, "x")
-    assert _send(hub, phone, {"type": "focus.grace", "id": "g", "minutes": 1})["status"].startswith(
-        "error: Focus Lock's saved state couldn't be read")
+    assert _send(hub, phone, {"type": "focus.grace", "id": "g", "session": "f00d1234", "minutes": 1})["status"] \
+        .startswith("error: Focus Lock's saved state couldn't be read")
     assert asyncio.run(e.command("focus-start", "25 x")).startswith("error: Focus Lock's saved state")
     e.tick()
     clock.advance(31)
@@ -429,17 +520,29 @@ def test_a_bad_file_is_kept_and_nothing_is_saved_or_sent_until_it_reads(make, cl
     assert json.loads(f.read_text())["session"]["reason"] == "x"
 
 
-def test_a_file_that_cannot_be_read_is_never_written_over(make, clock, tmp_path):
+def test_a_file_that_cannot_be_read_is_never_written_over(make, clock, tmp_path, monkeypatch):
     f = tmp_path / "focus.json"
     f.write_text(json.dumps({"bank": 4000}))
-    f.chmod(0)
-    try:
-        e = make()
-        assert e.broken and "couldn't be copied" in e.broken
-        with pytest.raises(focus.FocusError):
-            e.save()
-    finally:
-        f.chmod(0o600)
+    real_read, real_copy = focus.Path.read_bytes, focus.shutil.copyfile
+
+    def read_bytes(path):
+        if path == f:
+            raise PermissionError(13, "Permission denied")        # injected: whatever the test runs as
+        return real_read(path)
+
+    def copyfile(src, dst):
+        if src == f:
+            raise PermissionError(13, "Permission denied")
+        return real_copy(src, dst)
+    monkeypatch.setattr(focus.Path, "read_bytes", read_bytes)
+    monkeypatch.setattr(focus.shutil, "copyfile", copyfile)
+    e = make()
+    assert e.broken and "Permission denied" in e.broken and "couldn't be copied" in e.broken
+    with pytest.raises(focus.FocusError):
+        e.save()
+    with pytest.raises(focus.FocusError):
+        e.start(25, "x")
+    monkeypatch.undo()
     assert json.loads(f.read_text()) == {"bank": 4000}
     f.unlink()
     assert make().broken is None                                   # only a missing file is a first run
@@ -459,7 +562,7 @@ def test_a_change_that_cannot_be_saved_is_not_kept_or_sent(make, clock, monkeypa
     monkeypatch.setattr(e, "save", full)
     with pytest.raises(focus.FocusError, match="couldn't save its state .No space left on device.; nothing changed"):
         e.grace(2)
-    assert _send(hub, phone, {"type": "focus.extend", "id": "x1", "minutes": 5})["status"].startswith(
+    assert _send(hub, phone, {"type": "focus.extend", "id": "x1", "session": s["id"], "minutes": 5})["status"].startswith(
         "error: Focus Lock couldn't save")
     assert e.data == before and e.session["id"] == s["id"] and not e.in_grace()
     assert len(hub.broadcasts) == sent and d.refreshed == refreshed
@@ -485,13 +588,16 @@ def test_the_phone_messages_are_acked_per_the_contract(make, clock):
     assert busy["status"] == "error: a Focus Lock session is already running"
     assert _send(hub, phone, {"type": "focus.attempt", "id": "a1", "pkg": "com.instagram.android"}) is None
     assert e.session["tries"] == 1
-    assert _send(hub, phone, {"type": "focus.extend", "id": "r3", "minutes": 15})["status"] == "ok"
-    assert _send(hub, phone, {"type": "focus.grace", "id": "r4", "minutes": 3})["status"] == "ok"
-    assert _send(hub, phone, {"type": "focus.grace", "id": "r5", "minutes": 1})["status"].startswith("error: ")
+    sid = e.session["id"]
+    assert _send(hub, phone, {"type": "focus.extend", "id": "r3", "session": sid, "minutes": 15})["status"] == "ok"
+    assert _send(hub, phone, {"type": "focus.grace", "id": "r4", "session": sid, "minutes": 3})["status"] == "ok"
+    assert _send(hub, phone, {"type": "focus.grace", "id": "r5", "session": sid, "minutes": 1})["status"] \
+        .startswith("error: ")
     clock.advance(30)
-    assert _send(hub, phone, {"type": "focus.grace.end", "id": "r6"})["status"] == "ok"
+    assert _send(hub, phone, {"type": "focus.grace.end", "id": "r6", "session": sid})["status"] == "ok"
     assert e.data["bank"] == 900 - 180 + 120
-    assert _send(hub, phone, {"type": "focus.undo", "id": "r7"})["status"].startswith("error: the 10 seconds")
+    assert _send(hub, phone, {"type": "focus.undo", "id": "r7", "session": sid})["status"].startswith(
+        "error: the 10 seconds")
     last = hub.broadcasts[-1]
     assert last["type"] == "focus.state" and last["active"] is True and last["tries"] == 1
     assert last["endsAt"] - last["startedAt"] == 75 * 60
@@ -545,8 +651,37 @@ def test_midnight_is_saved_and_sent_once_whatever_looks_first(make, clock, tmp_p
     assert json.loads((tmp_path / "focus.json").read_text())["bank"] == 900
 
 
+def test_a_phone_request_without_its_session_is_refused(make, clock):
+    phone = Conn(control=True)
+    hub = Hub(phone)
+    e = make(Daemon(hub))
+    hub.daemon = type("D", (), {"focus": e})()
+    e.start(25, "x")
+    e.grace(1)
+    for kind, extra in (("focus.grace.end", {}), ("focus.undo", {}), ("focus.extend", {"minutes": 5}),
+                        ("focus.grace", {"minutes": 1})):
+        before = json.loads(json.dumps(e.data))
+        for missing in ({}, {"session": ""}, {"session": None}):
+            ack = _send(hub, phone, {"type": kind, "id": kind + str(missing), **missing, **extra})
+            assert ack["status"] == "error: the request doesn't say which session it's for", kind
+        assert e.data == before, kind                              # nothing done
+    assert asyncio.run(e.command("focus-undo", "")) == "undone"   # the desktop's own verbs may leave it out
+
+
+def test_a_phone_with_phone_control_off_cannot_start_a_session(make):
+    off, on = Conn(control=False, device="p1"), Conn(control=True, device="p2")
+    hub = Hub(off, on)
+    e = make(Daemon(hub))
+    hub.daemon = type("D", (), {"focus": e})()
+    start = {"type": "focus.start", "minutes": 25, "reason": "x", "apps": ["com.instagram.android"]}
+    assert _send(hub, off, {**start, "id": "s1"})["status"] == \
+        "error: Phone control is off on this phone: turn it on to start Focus Lock"
+    assert e.session is None
+    assert _send(hub, on, {**start, "id": "s2"})["status"] == "ok" and e.session["enforced"] is True
+
+
 def test_a_short_or_reasonless_start_is_refused(make):
-    phone = Conn()
+    phone = Conn(control=True)
     hub = Hub(phone)
     hub.daemon = type("D", (), {"focus": make(Daemon(hub))})()
     assert _send(hub, phone, {"type": "focus.start", "id": "s1", "minutes": 20, "reason": "x"})["status"] == \
@@ -676,6 +811,43 @@ def test_the_gate_blocks_counts_tries_and_lets_grace_through(make, clock):
     e.evaluate(W("code", "main.py", address="0xc"), mons)
     e.evaluate(W("chromium", "Another - YouTube", address="0xb"), mons)
     assert s["tries"] == 2
+
+
+def test_what_the_gate_covers_does_not_wait_for_the_try_count_to_save(make, clock, monkeypatch):
+    d = Daemon(Hub())
+    e = make(d)
+    mons = [{"id": 0, "name": "eDP-1", "x": 0, "y": 0}]
+    e.start(25, "x")
+    monkeypatch.setattr(e, "save", lambda: (_ for _ in ()).throw(OSError(28, "No space left on device")))
+    refreshed = d.refreshed
+    e.evaluate(W("chromium", "Video - YouTube"), mons)
+    assert e.view(pc=True)["blocked"]["window"] == "YouTube" and d.refreshed == refreshed + 1
+    assert e.session["tries"] == 0                                  # the try isn't counted: it couldn't be saved
+    e.evaluate(W("code", "main.py", address="0xc"), mons)
+    assert e.view(pc=True)["blocked"] is None and d.refreshed == refreshed + 2      # and it lets go
+
+
+def test_the_overlay_is_back_when_grace_ends_without_waiting_for_a_tick(make, clock):
+    d = Daemon(Hub())
+    e = make(d)
+    mons = [{"id": 0, "name": "eDP-1", "x": 0, "y": 0}]
+
+    async def go():
+        e.loop = asyncio.get_running_loop()                          # no _run: nothing ticks
+        e.start(25, "x")
+        e.evaluate(W("chromium", "Video - YouTube"), mons)
+        g = e.grace(1)
+        assert e.view(pc=True)["blocked"] is None and e._wake is not None
+        assert e._wake.when() - e.loop.time() == pytest.approx(60, abs=0.5)
+        clock.t = g["graceUntil"] - 0.05
+        e._arm()                                                     # as if armed 50 ms before the end
+        clock.t = g["graceUntil"]
+        refreshed = d.refreshed
+        await asyncio.sleep(0.3)
+        return refreshed
+    refreshed = asyncio.run(asyncio.wait_for(go(), 5))
+    assert not e.in_grace() and d.refreshed > refreshed
+    assert e.view(pc=True)["blocked"]["window"] == "YouTube"
 
 
 def test_the_gate_looks_at_once_when_it_starts(make, monkeypatch):
@@ -885,6 +1057,33 @@ def test_a_tool_call_the_loop_never_got_to_changes_nothing(make):
         loop.close()
 
 
+def test_a_tool_call_that_started_is_waited_for_not_reported_failed(make, tmp_path):
+    import threading
+    import time as _time
+    e = make()
+    loop = asyncio.new_event_loop()
+    runner = threading.Thread(target=loop.run_forever, daemon=True)
+    runner.start()
+    e.loop, focus.ENGINE = loop, e
+    real_save = e.save
+
+    def slow_save():
+        _time.sleep(0.6)                                           # a slow disk: past the caller's timeout
+        real_save()
+    e.save = slow_save
+    try:
+        s = focus.run(lambda eng: eng.start(25, "x"), timeout=0.4)   # started at once, done at 0.6 s
+        assert s["reason"] == "x" and e.session is s                 # what happened is the answer
+        e.save = lambda: _time.sleep(1.0)
+        with pytest.raises(focus.FocusError, match="still working on it"):
+            focus.run(lambda eng: eng.grace(1), timeout=0.1)         # still saving after twice the timeout
+    finally:
+        loop.call_soon_threadsafe(loop.stop)
+        runner.join(5)
+        focus.ENGINE = None
+        loop.close()
+
+
 def test_a_snapshot_once_each_time_the_user_steps_away(make):
     e = make()
     snaps = []
@@ -894,6 +1093,16 @@ def test_a_snapshot_once_each_time_the_user_steps_away(make):
                          (None, None), (False, False), (None, None), (True, False)]:
         e.away(locked, idle)
     assert snaps == ["idle", "screen locked", "screen locked"]
+
+
+def test_a_snapshot_when_the_daemon_starts_with_the_user_already_away(make):
+    e = make()
+    snaps = []
+    e._leftoff = lambda why, s=None: (snaps.append(why), _nothing())[1]
+    e.away(None, None)                                             # unknown: nothing
+    e.away(False, True)                                            # the first look: already idle
+    e.away(False, True)
+    assert snaps == ["idle"]
 
 
 def test_the_idle_state_comes_from_omarchy_shell(monkeypatch):

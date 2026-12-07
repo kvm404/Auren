@@ -97,6 +97,8 @@ HANDLERS: dict = {}
 ON_CONNECT: list = []
 # Called with (hub, conn, on) when a phone reports its Phone control (control.ready): focus.py's tamper check.
 ON_CONTROL: list = []
+# Called with (hub, conn) once a phone's socket has closed and left hub.conns: focus.py's 2-minute tamper clock.
+ON_DISCONNECT: list = []
 
 
 def handles(*kinds: str):
@@ -1039,6 +1041,11 @@ def app(hub: Hub) -> Starlette:
             hub.conns.discard(conn)
             _set_connected(hub)
             log.info("phone disconnected: %s", dev["id"])
+            for hook in ON_DISCONNECT:
+                try:
+                    hook(hub, conn)
+                except Exception:  # noqa: BLE001 - one module's hook doesn't stop the others
+                    log.exception("phone disconnect hook failed")
             with contextlib.suppress(asyncio.QueueFull):
                 conn.out.put_nowait(None)
             # Let the writer flush what's queued (a "revoked") and close; a gone phone fails it at once.

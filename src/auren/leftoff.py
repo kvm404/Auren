@@ -3,10 +3,14 @@ time the user steps away (the desktop goes idle, or the screen locks), and when 
 and reopened on request (tools_focus.py).
 
 A snapshot: {at, why, windows: [{class, title, workspace}], focusedWindow, herdrAgents (when herdr runs),
-lastExchanges (the last three of history.jsonl: what the user said, what Auren said; never one that holds or
-speaks of a secret, by the phone history's filter), focus (the session's kind, reason and topic)}. Browser
-tabs are left out: Open Browser Use lists only Auren's own tabs, not the user's. The last KEEP are kept in
-STATE_DIR/leftoff.jsonl, in the order they were taken.
+lastExchanges (the last three of history.jsonl for each place they were had: {device, user, auren}, device ""
+for the desk, a phone's id for that phone; never one that holds or speaks of a secret, by the phone history's
+filter), focus (the session's kind, reason and topic)}. Browser tabs are left out: Open Browser Use lists only
+Auren's own tabs, not the user's. The last KEEP are kept in STATE_DIR/leftoff.jsonl, in the order they were
+taken.
+
+Read back (summary), a snapshot shows only the asker's own exchanges (the desk's to the desk, a phone's to that
+phone, as the phone's history does), filtered for secrets again; one saved without its device is left out.
 """
 
 from __future__ import annotations
@@ -63,15 +67,28 @@ def _agents() -> list[dict]:
              "workspace": a.workspace, "tab": a.tab} for a in herdr.agents()][:20]
 
 
-def _exchanges(path: Path | None = None, n: int = 3) -> list[dict]:
-    """The last n exchanges in history.jsonl: {user, auren}, each cut to 200 characters. One that holds or speaks
-    of a secret (phone_server's filter for the phone's history), used memory_secret or ran under Blindfold is
-    left out whole; if the filter can't be had, none are kept."""
+def _secret_filter() -> tuple[bool, Any]:
+    """(whether the phone history's secret filter can be had, its guard)."""
     from . import phone_server
     try:
-        guard = phone_server._guard(even_when_off=True)
+        return True, phone_server._guard(even_when_off=True)
     except Exception as e:  # noqa: BLE001 - no filter, no exchanges
         log.debug("leftoff: no secret filter (%s)", e)
+        return False, None
+
+
+def _secret(user: str, auren: str, guard: Any) -> bool:
+    from . import phone_server
+    return phone_server._secretive(user, auren, guard=guard)
+
+
+def _exchanges(path: Path | None = None, n: int = 3) -> list[dict]:
+    """The last n exchanges in history.jsonl for each device (the desk is ""): {device, user, auren}, each cut to
+    200 characters, oldest first. One that holds or speaks of a secret (phone_server's filter for the phone's
+    history), used memory_secret or ran under Blindfold is left out whole; if the filter can't be had, none
+    are kept."""
+    ok, guard = _secret_filter()
+    if not ok:
         return []
     path = path or HISTORY
     try:
@@ -82,6 +99,7 @@ def _exchanges(path: Path | None = None, n: int = 3) -> list[dict]:
     except OSError:
         return []
     out: list[dict] = []
+    per: dict[str, int] = {}
     for line in reversed(tail):
         try:
             r = json.loads(line)
@@ -89,14 +107,32 @@ def _exchanges(path: Path | None = None, n: int = 3) -> list[dict]:
             continue
         if not isinstance(r, dict) or not (r.get("transcript") or r.get("reply")) or r.get("blindfold"):
             continue
+        device = str(r.get("device") or "")
+        if per.get(device, 0) >= n:
+            continue
         said, reply = str(r.get("transcript") or ""), str(r.get("reply") or "")
         tools = r.get("tools") if isinstance(r.get("tools"), list) else []
-        if "memory_secret" in tools or phone_server._secretive(said, reply, guard=guard):
+        if "memory_secret" in tools or _secret(said, reply, guard):
             continue
-        out.append({"user": said[:200], "auren": reply[:200]})
-        if len(out) == n:
+        out.append({"device": device, "user": said[:200], "auren": reply[:200]})
+        per[device] = per.get(device, 0) + 1
+        if len(out) >= 4 * n:
             break
     return out[::-1]
+
+
+def shown(snap: dict, viewer: str = "") -> dict:
+    """A snapshot as `viewer` (the desk: "", a phone: its id) may see it: only their own exchanges, each looked
+    at for secrets again (a snapshot may predate a secret, or the filter); one without its device (saved before
+    devices were kept) is left out."""
+    ok, guard = _secret_filter()
+    mine = []
+    got = snap.get("lastExchanges")
+    for x in got if ok and isinstance(got, list) else []:
+        if (isinstance(x, dict) and x.get("device") == viewer and isinstance(x.get("user"), str)
+                and isinstance(x.get("auren"), str) and not _secret(x["user"], x["auren"], guard)):
+            mine.append({"user": x["user"], "auren": x["auren"]})
+    return {**snap, "lastExchanges": mine}
 
 
 def snapshot(why: str, session: dict | None = None, now: float | None = None) -> dict:
@@ -187,12 +223,14 @@ def _segments(title: str) -> list[str]:
     return [title.strip()] if title.strip() else []
 
 
-def summary(now: float | None = None) -> dict:
-    """The spoken summary (focus-copy.md section 8) of the latest snapshot, and what it was made from."""
+def summary(now: float | None = None, viewer: str = "") -> dict:
+    """The spoken summary (focus-copy.md section 8) of the latest snapshot, and what it was made from, as
+    `viewer` may see it (shown)."""
     now = time.time() if now is None else now
     s = latest()
     if s is None:
         return {"say": "I don't have a snapshot of where you left off yet.", "snapshot": None}
+    s = shown(s, viewer)
     w = s.get("focusedWindow") or (s.get("windows") or [None])[0]
     focus = s.get("focus") or {}
     app_or_project, file_or_task = "", ""

@@ -119,3 +119,18 @@ def test_the_tools_and_the_prompt_say_how_a_session_ends():
         assert "early" in getattr(tools_focus, name).__doc__
     assert "focus_grace" in prompt.FOCUS and "study_save_recap" in prompt.FOCUS
     assert "where_did_i_leave_off" in prompt.FOCUS and prompt.FOCUS in prompt.rules()
+
+
+def test_where_did_i_leave_off_shows_the_asker_only_their_own_exchanges(engine, monkeypatch):
+    from types import SimpleNamespace
+
+    from auren import leftoff
+    seen = []
+    monkeypatch.setattr(leftoff, "summary", lambda viewer="": seen.append(viewer) or {"say": "", "snapshot": None})
+    engine.daemon = SimpleNamespace(_live=lambda: (SimpleNamespace(origin="phone", device="p1"),))
+    tools_focus.where_did_i_leave_off()
+    engine.daemon = SimpleNamespace(_live=lambda: (SimpleNamespace(origin="desk", device=""),))
+    tools_focus.where_did_i_leave_off()
+    engine.daemon = None
+    tools_focus.where_did_i_leave_off()
+    assert seen == ["p1", "", ""]

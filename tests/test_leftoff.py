@@ -93,9 +93,40 @@ def test_an_exchange_with_a_secret_is_left_out_whole(files):
         {"transcript": "quietly", "reply": "Okay.", "blindfold": True},
         {"transcript": "open the notes", "reply": "Opened."}]) + "\n")
     snap = leftoff.snapshot("screen locked", now=NOW)
-    assert snap["lastExchanges"] == [{"user": "what's on my calendar", "auren": "Nothing today."},
-                                     {"user": "open the notes", "auren": "Opened."}]
+    assert snap["lastExchanges"] == [{"device": "", "user": "what's on my calendar", "auren": "Nothing today."},
+                                     {"device": "", "user": "open the notes", "auren": "Opened."}]
     assert "hunter2" not in json.dumps(snap) and "ghp_" not in json.dumps(snap)
+
+
+def test_each_exchange_keeps_whose_it_was_and_each_asker_sees_only_their_own(files):
+    (files / "history.jsonl").write_text("\n".join(json.dumps(r) for r in [
+        {"transcript": "desk one", "reply": "1"},
+        {"transcript": "phone one", "reply": "p", "device": "p1"},
+        {"transcript": "desk two", "reply": "2"},
+        {"transcript": "other phone", "reply": "o", "device": "p2"},
+        {"transcript": "phone two", "reply": "q", "device": "p1"}]) + "\n")
+    snap = leftoff.snapshot("screen locked", now=NOW)
+    assert [(x["device"], x["user"]) for x in snap["lastExchanges"]] == [
+        ("", "desk one"), ("p1", "phone one"), ("", "desk two"), ("p2", "other phone"), ("p1", "phone two")]
+    leftoff.save({**snap, "focusedWindow": {"class": "code", "title": "a - b - Code", "workspace": "1"}})
+    assert leftoff.summary(now=NOW)["snapshot"]["lastExchanges"] == [{"user": "desk one", "auren": "1"},
+                                                                    {"user": "desk two", "auren": "2"}]
+    assert leftoff.summary(now=NOW, viewer="p1")["snapshot"]["lastExchanges"] == [
+        {"user": "phone one", "auren": "p"}, {"user": "phone two", "auren": "q"}]
+    assert leftoff.summary(now=NOW, viewer="p3")["snapshot"]["lastExchanges"] == []
+
+
+def test_a_saved_snapshot_is_filtered_again_and_old_excerpts_without_an_owner_are_left_out(files):
+    leftoff.save({"at": NOW - 60, "why": "screen locked", "windows": [], "herdrAgents": [], "focus": None,
+                  "focusedWindow": {"class": "code", "title": "a - b - Code", "workspace": "1"},
+                  "lastExchanges": [
+                      {"user": "from before devices were kept", "auren": "ok"},             # no owner: left out
+                      {"device": "", "user": "my wifi password is hunter2", "auren": "Saved."},  # taken unfiltered
+                      {"device": "", "user": "open the notes", "auren": "Opened."},
+                      "garbage"]})
+    out = leftoff.summary(now=NOW)
+    assert out["snapshot"]["lastExchanges"] == [{"user": "open the notes", "auren": "Opened."}]
+    assert "hunter2" not in json.dumps(out) and "before devices" not in json.dumps(out)
 
 
 def test_the_summary_follows_the_copy_template(files):

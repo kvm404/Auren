@@ -181,7 +181,17 @@ def where_did_i_leave_off() -> str:
     few exchanges and the session's topic. `say` is a drafted line in the form "You left off in {app or
     project} on {file or task}, {time ago}. Next up was {next step}."; improve it from the snapshot (35 words
     at most), and leave out the next step when nothing says what it was."""
-    return _run(leftoff.summary)
+    return _run(leftoff.summary, viewer=_viewer())
+
+
+def _viewer() -> str:
+    """Who asks: "" for the desk, a phone's device id for a phone's turn (it sees only its own exchanges)."""
+    d = getattr(focus.ENGINE, "daemon", None)
+    try:
+        live = d._live() if d is not None else ()
+    except Exception:  # noqa: BLE001 - not the daemon (a test, a script): the desk
+        return ""
+    return str(live[0].device or "") if live and live[0].origin == "phone" else ""
 
 
 @tool()

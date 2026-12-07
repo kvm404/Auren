@@ -23,6 +23,7 @@ import os
 import re
 import shutil
 import subprocess
+import threading
 import time
 import uuid
 from collections import OrderedDict
@@ -32,7 +33,7 @@ from pathlib import Path
 from typing import Any
 
 from . import config
-from .phone_server import ON_CONNECT, ON_CONTROL, handles
+from .phone_server import ON_CONNECT, ON_CONTROL, ON_DISCONNECT, handles
 
 log = logging.getLogger(__name__)
 
@@ -169,14 +170,22 @@ def _fresh() -> dict:
 
 
 _NUM = (int, float)
+_MAX = 10**11                  # no saved number is negative or past this (seconds: the year 5138)
 _SESSION = {"id": str, "kind": str, "reason": str, "topic": str, "startedAt": _NUM, "endsAt": _NUM, "apps": list,
             "desktop": list, "graceUntil": _NUM, "graceUsed": _NUM, "tries": int, "status": str, "undoUntil": _NUM,
             "graceStart": _NUM, "graceSpent": _NUM, "checkins": int, "enforced": bool, "minutes": int}
 
 
+def _number(v: Any) -> bool:
+    """A number focus.json may hold: finite, from 0 to _MAX (JSON's 1e400 reads as inf, NaN as nan)."""
+    return (isinstance(v, _NUM) and not isinstance(v, bool) and (isinstance(v, int) or math.isfinite(v))
+            and 0 <= v <= _MAX)
+
+
 def _parse(raw: bytes) -> dict:
     """focus.json's bytes, checked: the state, or ValueError saying what's wrong. Nothing is guessed: a field
-    of the wrong kind is an error, not a fresh default (that would reset the bank or drop a session)."""
+    of the wrong kind (or a number that isn't finite and in range) is an error, not a fresh default (that would
+    reset the bank or drop a session)."""
     got = json.loads(raw)
     if not isinstance(got, dict):
         raise ValueError("not a JSON object")
@@ -185,12 +194,13 @@ def _parse(raw: bytes) -> dict:
         if k not in d:
             continue
         if k in ("bank", "earned"):
-            if not isinstance(v, _NUM) or isinstance(v, bool):
-                raise ValueError(f"{k} isn't a number")
+            if not _number(v):
+                raise ValueError(f"{k} isn't a number of seconds from 0 to {_MAX}")
             v = int(v)
         elif k == "session":
-            if v is not None and not (isinstance(v, dict) and all(isinstance(v.get(f), kind)
-                                                                  for f, kind in _SESSION.items())):
+            if v is not None and not (isinstance(v, dict) and all(
+                    isinstance(v.get(f), kind) and (kind is str or kind is list or kind is bool or _number(v[f]))
+                    for f, kind in _SESSION.items())):
                 raise ValueError("the session is malformed")
         elif not isinstance(v, type(d[k])):
             raise ValueError(f"{k} is the wrong kind of value")
@@ -228,6 +238,9 @@ class Engine:
         self._acked: OrderedDict[tuple[str, str], str] = OrderedDict()   # the phone's request ids, answered
         self._phones: dict[str, bool] = {}      # device id -> its Phone control, as its control.ready said
         self._lost_since: float | None = None   # since when no phone has enforced (this run only)
+        self._shutdown: tuple[str, str] | None = None   # (session id, why): Phone control turned off, not yet saved
+        self._wake: asyncio.TimerHandle | None = None   # the next grace or session end, settled on time
+        self._away: asyncio.Task | None = None
         self._tasks: set[asyncio.Task] = set()
         self._main: asyncio.Task | None = None
         self._gate_on = gate
@@ -357,17 +370,44 @@ class Engine:
         return getattr(self.daemon, "phone", None)
 
     def _publish(self) -> None:
-        """After every saved change: sent to every phone, in state.json, and the desktop gate looks again."""
+        """After every saved change: sent to every phone, in state.json, and the desktop gate looks again; the
+        next grace or session end is settled on time."""
         hub = self._hub()
         if hub is not None:
             hub.broadcast(self.message())
+        self._refresh()
+        self._manage_gate()
+        self._arm()
+
+    def _refresh(self) -> None:
+        """state.json (the shell's overlay) only: what the desktop gate covers is the shell's, not saved."""
         refresh = getattr(self.daemon, "_refresh_state", None)
         if refresh is not None:
             try:
                 refresh()
             except Exception:  # noqa: BLE001 - the state file is for the shell; the session goes on
                 log.exception("focus: state.json not written")
-        self._manage_gate()
+
+    def _arm(self, least: float = 0.0) -> None:
+        """A timer at the running grace's end (or the session's), so it is settled and sent then: the overlay
+        is back over a blocked window the moment grace ends, not at the next tick."""
+        if self._wake is not None:
+            self._wake.cancel()
+            self._wake = None
+        s = self.session
+        if s is None or self.loop is None or self.loop.is_closed():
+            return
+        at = s["graceUntil"] if s.get("graceUntil") else s["endsAt"]
+        self._wake = self.loop.call_later(max(least, at - self.clock()), self._woken)
+
+    def _woken(self) -> None:
+        self._wake = None
+        try:
+            self.settle()
+        except FocusError as e:
+            log.error("focus: %s", e)
+        if self._wake is None:          # nothing was settled (a failed save, or the clock behind): again later
+            self._arm(least=TICK)
 
     # --- the bank ------------------------------------------------------------------------------------
 
@@ -511,6 +551,7 @@ class Engine:
             return
         with self._change():
             s["status"] = "abandoned"
+        self._shutdown = None
         log.info("focus: session %s abandoned (%s)", s["id"], why)
         self._spawn(self.speak("Focus Lock ended because accessibility access was turned off. No grace minutes "
                                "were added.", ttl=900))
@@ -605,9 +646,13 @@ class Engine:
                 self._checkin(s, now)
 
     def _tamper(self, s: dict, now: float) -> None:
-        """The enforcing phone gone for more than GONE_S: abandoned. (Phone control turned off is the phone's
-        own control.ready: control_changed.)"""
+        """Phone control turned off (control_changed) whose abandonment couldn't be saved yet: tried again. The
+        enforcing phone gone for more than GONE_S, from the moment its last connection closed (phone_left):
+        abandoned."""
         if s["status"] != "active" or not s["apps"]:
+            return
+        if self._shutdown is not None and self._shutdown[0] == s["id"]:
+            self.abandon(self._shutdown[1])
             return
         if self._connected_control():
             if not s["enforced"]:
@@ -618,29 +663,41 @@ class Engine:
         if not s["enforced"]:
             return
         if self._lost_since is None:
-            self._lost_since = now
+            self._lost_since = now               # none since the daemon started: its clock starts now
         elif now - self._lost_since > GONE_S:
             self.abandon("the phone was gone for more than 2 minutes")
 
+    def phone_left(self, conn: Any) -> None:
+        """A phone's connection closed (it's already out of the hub). The last one with Phone control: the
+        2-minute clock starts now, not at the next tick, so the end's settle sees exactly how long it was gone."""
+        if getattr(conn, "control", False) and not self._connected_control() and self._lost_since is None:
+            self._lost_since = self.clock()
+
     def control_changed(self, device: str, on: bool) -> None:
         """A phone's control.ready. Turned off on a phone that had it on while an enforced session is active:
-        abandoned at once, whatever the other phones report. Turned on: the session is enforced from now."""
+        abandoned at once, whatever the other phones report. Until that is saved it stays pending (tried again
+        each tick and before the end is credited); turning control back on doesn't clear it. Turned on: the
+        session is enforced from now."""
         was = self._phones.get(device)
         self._phones[device] = on
         if self.broken:
             return
         now = self.clock()
+        s = self.session
+        if (not on and was and s is not None and s["status"] == "active" and s["apps"] and s["enforced"]
+                and now < s["endsAt"]):
+            self._shutdown = (s["id"], f"Phone control turned off on {device or 'a phone'}")
         self.settle(now)
         s = self.session
         if s is None or s["status"] != "active" or not s["apps"]:
             return
-        if on:
+        if self._shutdown is not None and self._shutdown[0] == s["id"]:
+            self.abandon(self._shutdown[1])
+        elif on:
             self._lost_since = None
             if not s["enforced"]:
                 with self._change(now):
                     s["enforced"] = True
-        elif was and s["enforced"]:
-            self.abandon(f"Phone control turned off on {device or 'a phone'}")
 
     def _checkin(self, s: dict, now: float) -> None:
         if s["kind"] != "study":
@@ -711,15 +768,20 @@ class Engine:
     # --- the phone's requests ------------------------------------------------------------------------
 
     def answer(self, conn: Any, msg: dict) -> dict:
-        """A focus request from a phone: its ack. A resent id gets the first answer again. `session` (the
-        focus.state id the request was made for) that isn't the running one: "that session has ended"."""
+        """A focus request from a phone: its ack. A resent id gets the first answer again. Undo, extend, grace
+        and grace.end carry `session` (the focus.state id they were made for): missing, it's refused; not the
+        running one, "that session has ended". A start comes only from a phone with Phone control on."""
         kind, rid = msg.get("type"), str(msg.get("id") or "")[:64]
         key = (str(getattr(conn, "device", {}).get("id", "")), rid)
         if rid and key in self._acked:
             return {"type": "ack", "id": rid, "status": self._acked[key], "duplicate": True}
         sid = msg.get("session")
         try:
+            if kind != "focus.start" and not sid:
+                raise FocusError("the request doesn't say which session it's for")
             if kind == "focus.start":
+                if not getattr(conn, "control", False):
+                    raise FocusError("Phone control is off on this phone: turn it on to start Focus Lock")
                 self.start(msg.get("minutes"), msg.get("reason"), msg.get("apps", None),
                            kind=msg.get("kind") or "focus", topic=msg.get("topic") or "")
             elif kind == "focus.undo":
@@ -753,7 +815,10 @@ class Engine:
                 s = self.grace(n, sid)
                 return f"grace until {datetime.fromtimestamp(s['graceUntil']).strftime('%H:%M:%S')}"
             if cmd == "focus-not-now":
-                return await asyncio.to_thread(self.not_now)
+                said = await asyncio.to_thread(self.not_now)
+                if self._poke is not None:
+                    self._poke.set()                # the gate looks now: whether focus moved off the window
+                return said
             if cmd == "focus-start":
                 m, _, reason = arg.strip().partition(" ")
                 s = self.start(int(m) if m.isdigit() else -1, reason)
@@ -788,15 +853,18 @@ class Engine:
             last = window["address"]
             # a new try: a window not blocked a moment ago (not the same one after grace), outside grace
             tries = int(self._last_block != last and not self.in_grace(now))
-        if blocked == self.blocked and last == self._last_block and not tries:
-            return
-        if blocked == self.blocked and not tries:
-            self._last_block = last                             # nothing the shell or phone sees changed
-            return
-        with self._change(now):
-            self.blocked, self._last_block = blocked, last
-            if tries:
-                s["tries"] += 1
+        moved = blocked != self.blocked
+        # What the overlay covers is the shell's, now, whatever happens to the try count's save.
+        self.blocked, self._last_block = blocked, last
+        if tries:
+            try:
+                with self._change(now):
+                    s["tries"] += 1
+                return                                          # saved and sent, the new geometry with it
+            except FocusError as e:
+                log.error("focus gate: the try isn't counted: %s", e)
+        if moved:
+            self._refresh()
 
     def not_now(self) -> str:
         """The overlay's Not now: back to the last window that wasn't blocked (or the previous workspace).
@@ -879,37 +947,47 @@ class Engine:
                 self.rollover()
             except FocusError as e:
                 log.error("focus: %s", e)
+        self._away = self.loop.create_task(self._look_away())
         self._manage_gate()            # the gate looks at once: a blocked window may be active already
+        self._arm()
 
     def away(self, locked: bool | None, idle: bool | None) -> None:
         """The screen lock and the desktop's idle state (None: unknown). A where-I-left-off snapshot once each
-        time the user steps away: when the desktop goes idle, or locks without having gone idle first."""
+        time the user steps away: when the desktop goes idle, or locks without having gone idle first, and at
+        the first look when the daemon starts with the user already away."""
         if locked is None and idle is None:
             return
         now_away = bool(locked) or bool(idle)
-        if now_away and self._was_away is False:
+        if now_away and self._was_away is not True:
             self._spawn(self._leftoff("idle" if idle else "screen locked", self.session))
         self._was_away = now_away
 
     async def _run(self) -> None:
-        next_look = 0.0
         while True:
             try:
                 self.tick()
-                if time.monotonic() >= next_look:
-                    next_look = time.monotonic() + LOCK_EVERY
-                    locked = await asyncio.to_thread(self.quiet.locked)
-                    self.away(locked, await asyncio.to_thread(_idle))
             except Exception:  # noqa: BLE001 - the clock keeps going
                 log.exception("focus: tick failed")
             await asyncio.sleep(TICK)
 
+    async def _look_away(self) -> None:
+        """Every LOCK_EVERY: the screen lock and idle (subprocesses that can take seconds: not on the tick)."""
+        while True:
+            try:
+                locked = await asyncio.to_thread(self.quiet.locked)
+                self.away(locked, await asyncio.to_thread(_idle))
+            except Exception:  # noqa: BLE001
+                log.exception("focus: the screen lock or idle state couldn't be read")
+            await asyncio.sleep(LOCK_EVERY)
+
     async def close(self) -> None:
         """The daemon is stopping: the clock stops, the state is saved, a where-I-left-off snapshot taken."""
         global ENGINE
-        for t in (self._main, self._gate, *self._tasks):
+        for t in (self._main, self._gate, self._away, *self._tasks):
             if t is not None:
                 t.cancel()
+        if self._wake is not None:
+            self._wake.cancel()
         if not self.broken:
             try:
                 self.save()
@@ -947,22 +1025,35 @@ def _append(path: Path, record: dict) -> None:
 
 def run(fn: Callable[[Engine], Any], timeout: float = 10.0) -> Any:
     """From a tool's thread: fn(engine) on the daemon's loop, and its result (FocusError when none runs). A call
-    the loop doesn't get to in `timeout` is cancelled and, if it starts anyway, changes nothing."""
+    still queued after `timeout` is given up: it never runs, so it changes nothing. One the loop has started is
+    waited for (another `timeout`): it may be saving, so its outcome is the answer, never a failure that then
+    happens anyway; one still running after that is reported as still in progress."""
     eng = ENGINE
     if eng is None or eng.loop is None or eng.loop.is_closed():
         raise FocusError("Focus Lock isn't running: the Auren daemon isn't up")
-    deadline = time.monotonic() + timeout
+    gate = threading.Lock()
+    state = {"started": False, "dropped": False}
 
     async def go() -> Any:
-        if time.monotonic() > deadline:
-            raise FocusError("Focus Lock didn't answer in time")
+        with gate:
+            if state["dropped"]:
+                raise FocusError("Focus Lock didn't answer in time")
+            state["started"] = True
         return fn(eng)
     fut = asyncio.run_coroutine_threadsafe(go(), eng.loop)
     try:
         return fut.result(timeout)
     except TimeoutError:
-        fut.cancel()
-        raise FocusError("Focus Lock didn't answer in time") from None
+        with gate:
+            started = state["started"]
+            state["dropped"] = not started
+        if not started:
+            fut.cancel()
+            raise FocusError("Focus Lock didn't answer in time; nothing changed") from None
+    try:
+        return fut.result(timeout)
+    except TimeoutError:
+        raise FocusError("Focus Lock is still working on it: ask for the status in a moment") from None
 
 
 def call_phone(op: str, args: dict | None = None, timeout: float = 10.0) -> dict:
@@ -1056,6 +1147,12 @@ def _on_connect(hub: Any, conn: Any) -> None:
         conn.send(eng.message())
 
 
+def _on_disconnect(hub: Any, conn: Any) -> None:
+    eng = _engine(hub)
+    if eng is not None:
+        eng.phone_left(conn)
+
+
 def _on_control(hub: Any, conn: Any, on: bool) -> None:
     eng = _engine(hub)
     if eng is not None:
@@ -1067,3 +1164,4 @@ def _on_control(hub: Any, conn: Any, on: bool) -> None:
 
 ON_CONNECT.append(_on_connect)
 ON_CONTROL.append(_on_control)
+ON_DISCONNECT.append(_on_disconnect)
