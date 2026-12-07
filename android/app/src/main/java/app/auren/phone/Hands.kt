@@ -140,6 +140,18 @@ class HandsService : AccessibilityService() {
 
     private class Refused(why: String) : Exception(why)
 
+    /** Auren's hands stay out of an app Focus Lock covers: no reading, tapping or typing in it. */
+    private fun guard(pkg: CharSequence?) {
+        lockedRefusal(pkg?.toString(), FocusEngine::blocked, ::appName)?.let { throw Refused(it) }
+    }
+
+    /** The package of the app window on top, if any. */
+    private fun frontApp(): String? = try {
+        windows.filter { it.type == AccessibilityWindowInfo.TYPE_APPLICATION }.maxByOrNull { it.layer }?.root?.packageName?.toString()
+    } catch (_: Exception) {
+        null
+    }
+
     private fun fail(why: String) = JSONObject().put("ok", false).put("error", why)
 
     /** The numbered node the action names, still showing the label it was read with. */
@@ -147,6 +159,7 @@ class HandsService : AccessibilityService() {
         val n = o.optInt("n", -1)
         val node = nodes[n] ?: throw Refused("no item $n on the phone's screen: read it again")
         if (!node.refresh()) throw Refused("item $n is gone from the phone's screen: read it again")
+        guard(node.packageName)          // the app under it may have been locked since the read
         val expect = o.optString("expect")
         if (o.has("expect") && name(node) != expect) {
             throw Refused("item $n is now “${name(node)}”, not “$expect”: read the phone's screen again")
@@ -178,6 +191,10 @@ class HandsService : AccessibilityService() {
     }
 
     private suspend fun scroll(direction: String, node: AccessibilityNodeInfo?) {
+        if (node == null) {
+            guard(rootInActiveWindow?.packageName)
+            guard(frontApp())
+        }
         val target = node ?: biggestScrollable()
         if (target != null) {
             val exact = when (direction) {
@@ -255,6 +272,7 @@ class HandsService : AccessibilityService() {
         val app = matchApp(name, all.map { it.label })?.let { i -> all[i] }
             ?: throw Refused("no app called '$name' on the phone" +
                 closeMatches(name, all.map { it.label }).let { if (it.isEmpty()) "" else ": close matches: ${it.joinToString()}" })
+        guard(app.pkg)
         val intent = packageManager.getLaunchIntentForPackage(app.pkg) ?: throw Refused("${app.label} can't be opened")
         startActivity(intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED))
         return app.pkg
@@ -297,15 +315,18 @@ class HandsService : AccessibilityService() {
             }
         }.sortedByDescending { it.layer }
         val keyboard = windows.any { it.type == AccessibilityWindowInfo.TYPE_INPUT_METHOD }
-        val roots = shown.mapNotNull { w -> w.root?.let { w to it } }.filter { it.second.packageName != packageName }
+        val all = shown.mapNotNull { w -> w.root?.let { w to it } }.filter { it.second.packageName != packageName }
             .ifEmpty { listOfNotNull(rootInActiveWindow?.let { null to it }) }
+        // An app Focus Lock covers stays unread: its windows are left out, and said to be.
+        val (locked, roots) = all.partition { lockedRefusal(it.second.packageName?.toString(), FocusEngine::blocked, ::appName) != null }
+        locked.mapNotNull { it.second.packageName?.toString() }.distinct().forEach { out.line("(${appName(it)} is locked by Focus Lock)") }
         for ((w, root) in roots) {
             val pkg = root.packageName?.toString().orEmpty()
             val title = w?.title?.toString()?.takeIf { it.isNotBlank() }
             out.line("== ${appName(pkg)}${title?.takeIf { it != appName(pkg) }?.let { " — $it" } ?: ""} ($pkg)")
             walk(root, out, 0, "")
         }
-        if (roots.isEmpty()) out.line("(the phone shows nothing readable: it may be locked or asleep)")
+        if (roots.isEmpty() && locked.isEmpty()) out.line("(the phone shows nothing readable: it may be locked or asleep)")
         if (keyboard) out.line("(the keyboard is open)")
         return JSONObject().put("ok", true).put("screen", out.text()).put("items", out.items)
     }
@@ -446,6 +467,13 @@ class HandsService : AccessibilityService() {
         val on: StateFlow<Boolean> = _on
     }
 }
+
+/**
+ * Why Auren's hands can't touch [pkg] (a node's or a window's package): "<app> is locked by Focus Lock" while
+ * the session locks it (not in grace, not a never-locked app: [blocked] decides); null when it's free.
+ */
+fun lockedRefusal(pkg: String?, blocked: (String) -> Boolean, label: (String) -> String): String? =
+    pkg?.takeIf { it.isNotEmpty() && blocked(it) }?.let { "${label(it)} is locked by Focus Lock" }
 
 /** One line of screen text: no line breaks, and no icon-font glyphs (private-use characters) that read as junk. */
 fun clean(s: String): String = buildString {

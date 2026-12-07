@@ -176,4 +176,78 @@ class FocusTest {
     fun `a session's length in minutes`() {
         assertEquals(60, s.minutes)
     }
+
+    // --- the clock the phone trusts (FocusClock) ---
+
+    // The state arrived at PC time 1500, wall clock 1400 (offset 100), 50 s after boot 7.
+    private val clock = FocusClock(pcAt = 1500.0, elapsedAt = 50_000, boot = 7, offset = offset)
+
+    /** The phone time FocusEngine.now() gives, [secs] real seconds after the state arrived, with the wall clock at [wall]. */
+    private fun later(secs: Long, wall: Double, boot: Int = 7) = clock.phoneNow(wall, 50_000 + secs * 1000, boot)
+
+    @Test
+    fun `within a boot, moving the phone's clock changes nothing`() {
+        val honest = later(600, wall = 2000.0)
+        assertEquals(at(2100.0), honest, 1e-9)
+        for (wall in listOf(2000.0 + 86_400 * 365, 2000.0 + 3100, 0.0, 2000.0 - 86_400)) {     // a year on, past the end, 1970, a day back
+            val p = later(600, wall)
+            assertEquals(honest, p, 1e-9)
+            assertTrue(s.running(p))
+            assertTrue(s.blocked("com.instagram.android", p))
+            assertEquals(2500.0, s.timeLeft(p), 1e-9)
+            assertEquals(s.copy(graceUntil = 2200.0).graceLeft(honest), s.copy(graceUntil = 2200.0).graceLeft(p), 1e-9)
+        }
+        // And the real end still ends it, whatever the wall clock says.
+        assertFalse(s.running(later(3100, wall = 0.0)))
+        assertTrue(s.expired(later(3100, wall = 0.0)))
+    }
+
+    @Test
+    fun `after a reboot the wall clock and the cached end take over`() {
+        // A new boot number: elapsed time restarted, so it can't be trusted; the wall clock plus the offset is.
+        val p = later(10, wall = 3000.0, boot = 8)
+        assertEquals(at(3100.0), p, 1e-9)
+        assertTrue(s.blocked("com.instagram.android", p))
+        // The lock holds until the wall clock reaches the cached endsAt in its terms (endsAt - offset).
+        assertTrue(s.running(later(10, wall = 4600.0 - offset - 1, boot = 8)))
+        assertFalse(s.running(later(10, wall = 4600.0 - offset, boot = 8)))
+        // An unknown boot number, or elapsed time running backwards, also falls back to the wall clock.
+        assertEquals(at(3100.0), clock.copy(boot = -1).phoneNow(3000.0, 60_000, -1), 1e-9)
+        assertEquals(at(3100.0), clock.phoneNow(3000.0, 1_000, 7), 1e-9)
+        // No anchor yet (an old focus.json): the wall clock, as before.
+        assertEquals(at(3100.0), FocusClock(offset = offset).phoneNow(3000.0, 60_000, 7), 1e-9)
+    }
+
+    @Test
+    fun `the clock reads back the same from disk`() {
+        assertEquals(clock, FocusClock.from(clock.toJson()))
+        assertEquals(FocusClock(), FocusClock.from(null))
+    }
+
+    // --- the timer (FocusEngine.schedule wakes at nextChange(now, 30) and acts on expired) ---
+
+    @Test
+    fun `the timer wakes 30 s before grace ends, at its end, and at the session's end`() {
+        val g = s.copy(graceUntil = 1800.0)
+        assertEquals(at(1770.0), g.nextChange(at(1500.0), 30.0)!!, 1e-9)
+        assertEquals(at(1800.0), g.nextChange(at(1770.0), 30.0)!!, 1e-9)
+        assertEquals(at(4600.0), g.nextChange(at(1800.0), 30.0)!!, 1e-9)
+        assertEquals(at(4600.0), s.nextChange(at(1500.0), 30.0)!!, 1e-9)        // no grace: no warning
+    }
+
+    @Test
+    fun `an abandoned session's lock lifts at its end like an active one's`() {
+        for (status in listOf("active", "abandoned")) {
+            val a = s.copy(status = status)
+            // The timer is armed for the end, the lock holds until then and lifts at it.
+            assertEquals(at(4600.0), a.nextChange(at(4000.0), 30.0)!!, 1e-9)
+            assertFalse(a.expired(at(4599.0)))
+            assertTrue(a.blocked("com.instagram.android", at(4599.0)))
+            assertTrue(a.expired(at(4600.0)))
+            assertFalse(a.blocked("com.instagram.android", at(4600.0)))
+            assertNull(a.nextChange(at(4600.0), 30.0))
+        }
+        assertFalse(s.copy(status = "done").expired(at(4600.0)))
+        assertFalse(s.copy(active = false).expired(at(4600.0)))
+    }
 }

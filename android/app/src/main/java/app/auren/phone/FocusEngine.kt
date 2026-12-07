@@ -9,6 +9,8 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Build
+import android.os.SystemClock
+import android.provider.Settings
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -56,7 +58,23 @@ object FocusEngine {
     private var graceShown = 0.0          // the graceUntil the ongoing grace notification is for
     private var graceWarned = 0.0         // the graceUntil the 30-seconds warning went out for
 
-    fun now() = System.currentTimeMillis() / 1000.0
+    /** The PC's clock as last anchored (see [FocusClock]): the phone's own date and time can't move it. */
+    @Volatile private var clock = FocusClock()
+
+    /**
+     * "This phone's clock" as [FocusState]'s methods take it: the PC's time minus the state's offset, where the
+     * PC's time runs on the elapsed-since-boot clock within a boot. Pass it to every [FocusState] call.
+     */
+    fun now(): Double = clock.phoneNow(System.currentTimeMillis() / 1000.0, SystemClock.elapsedRealtime(), bootCount())
+
+    /** This boot's number: a process never outlives a boot, so it's read once (-1 when Android doesn't say). */
+    private var boot: Int? = null
+
+    private fun bootCount(): Int {
+        boot?.let { return it }
+        if (!::app.isInitialized) return -1
+        return runCatching { Settings.Global.getInt(app.contentResolver, Settings.Global.BOOT_COUNT) }.getOrDefault(-1).also { boot = it }
+    }
 
     fun init(context: Context) {
         if (::app.isInitialized) return
@@ -71,9 +89,11 @@ object FocusEngine {
 
     /** A `focus.state` from the PC. */
     fun update(incoming: FocusState) {
-        val phoneNow = now()
-        val s = incoming.copy(offset = if (incoming.now > 0) incoming.now - phoneNow else _state.value.offset)
         val before = _state.value
+        val phoneNow = now()            // on the old anchor: whether the session the phone knew had run its time
+        val wall = System.currentTimeMillis() / 1000.0
+        if (incoming.now > 0) clock = FocusClock(incoming.now, SystemClock.elapsedRealtime(), bootCount(), incoming.now - wall)
+        val s = incoming.copy(offset = clock.offset)
         // The session the phone knew is over: told once (completion, or nothing for an undo).
         if (before.active && before.id.isNotEmpty() && (s.id != before.id || !s.active || s.status == "done")) {
             if (before.status == "active" && before.pcNow(phoneNow) >= before.endsAt - END_SLACK) ended(before)
@@ -83,8 +103,9 @@ object FocusEngine {
             post(ID_END, CHANNEL_ALERTS, "Focus Lock", "Focus Lock ended because accessibility access was turned off. No grace minutes were added.")
         }
         _state.value = s
-        if (!s.inGrace(phoneNow)) clearGrace(relock = s.running(phoneNow))     // ran out, or ended early
-        if (s.running(phoneNow) && requests.containsValue("start")) {
+        val newNow = now()
+        if (!s.inGrace(newNow)) clearGrace(relock = s.running(newNow))     // ran out, or ended early
+        if (s.running(newNow) && requests.containsValue("start")) {
             requests.entries.removeAll { it.value == "start" }
             if (_pending.value == "start") _pending.value = null
         }
@@ -114,10 +135,14 @@ object FocusEngine {
     fun start(minutes: Int, reason: String, apps: List<String>): String? =
         request("start") { Outgoing.focusStart(it, minutes, reason.trim().take(Focus.REASON_MAX), apps) }
 
-    fun undo(): String? = request("undo") { Outgoing.focusUndo(it) }
-    fun extend(minutes: Int): String? = request("extend") { Outgoing.focusExtend(it, minutes.coerceIn(5, 60)) }
-    fun grace(minutes: Int): String? = request("grace") { Outgoing.focusGrace(it, minutes.coerceIn(1, Focus.GRACE_MAX)) }
-    fun endGrace(): String? = request("grace.end") { Outgoing.focusGraceEnd(it) }
+    // Each carries the session it was meant for, so a stale tap can't touch a newer session (protocol-v2 §4).
+    fun undo(): String? = session().let { sid -> request("undo") { Outgoing.focusUndo(it, sid) } }
+    fun extend(minutes: Int): String? = session().let { sid -> request("extend") { Outgoing.focusExtend(it, minutes.coerceIn(5, 60), sid) } }
+    fun grace(minutes: Int): String? =
+        session().let { sid -> request("grace") { Outgoing.focusGrace(it, minutes.coerceIn(1, Focus.GRACE_MAX), sid) } }
+    fun endGrace(): String? = session().let { sid -> request("grace.end") { Outgoing.focusGraceEnd(it, sid) } }
+
+    private fun session() = _state.value.id
 
     private fun request(kind: String, message: (String) -> String): String? {
         val id = Remote.newId()
@@ -174,10 +199,8 @@ object FocusEngine {
                 val s = _state.value
                 val phoneNow = now()
                 tick(s, phoneNow)
-                val pc = s.pcNow(phoneNow)
-                if (!s.running(phoneNow)) break
-                val next = listOf(s.graceUntil - WARN_AT, s.graceUntil, s.endsAt).filter { it > pc }.minOrNull() ?: break
-                delay(((next - pc) * 1000).toLong().coerceAtLeast(0) + 50)
+                val next = s.nextChange(phoneNow, WARN_AT) ?: break
+                delay(((next - phoneNow) * 1000).toLong().coerceAtLeast(0) + 50)
             }
         }
     }
@@ -197,8 +220,9 @@ object FocusEngine {
             clearGrace(relock = s.running(phoneNow))
             HandsService.instance?.enforce()
         }
-        if (s.active && s.id.isNotEmpty() && s.status == "active" && pc >= s.endsAt) {
-            ended(s)
+        // At the end the lock lifts, abandoned or not; only an active session completes (and is told so).
+        if (s.expired(phoneNow)) {
+            if (s.status == "active") ended(s)
             HandsService.instance?.enforce()
         }
     }
@@ -262,7 +286,7 @@ object FocusEngine {
             .setContentIntent(openApp())
             .setOngoing(true)
             .setOnlyAlertOnce(true)
-            .setWhen(((s.graceUntil - s.offset) * 1000).toLong())
+            .setWhen(System.currentTimeMillis() + (left * 1000).toLong())
             .setUsesChronometer(true)
             .setChronometerCountDown(true)
             .setShowWhen(true)
@@ -292,6 +316,10 @@ object FocusEngine {
         try {
             val o = JSONObject(file.readText())
             _state.value = FocusState.from(o.optJSONObject("state") ?: JSONObject())
+            clock = FocusClock.from(o.optJSONObject("clock")).let { c ->
+                // A file from before the clock was kept: the wall clock and the saved offset, as then.
+                if (c.pcAt > 0) c else c.copy(offset = _state.value.offset)
+            }
             triesSession = o.optString("triesSession")
             o.optJSONObject("tries")?.let { t -> t.keys().forEach { k -> tries[k] = t.optInt(k) } }
             told.addAll(o.optJSONArray("told").strings())
@@ -301,7 +329,7 @@ object FocusEngine {
     }
 
     private fun save() {
-        val o = JSONObject().put("state", _state.value.toJson()).put("triesSession", triesSession)
+        val o = JSONObject().put("state", _state.value.toJson()).put("clock", clock.toJson()).put("triesSession", triesSession)
             .put("tries", JSONObject(tries as Map<*, *>)).put("told", JSONArray(told.toList()))
         try {
             file.atomicWrite(o.toString())

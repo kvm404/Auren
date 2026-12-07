@@ -68,12 +68,23 @@ data class FocusState(
     fun blocked(pkg: String, phoneNow: Double, exempt: Set<String> = emptySet()): Boolean =
         pkg.isNotEmpty() && running(phoneNow) && !inGrace(phoneNow) && pkg in apps && !Focus.neverLocked(pkg, this, exempt)
 
-    /** When something changes by the clock alone (the grace or the session ends), on this phone's clock. */
-    fun nextChange(phoneNow: Double): Double? {
+    /**
+     * When something changes by the clock alone (undo closes, grace warns [warnAt] seconds before it ends or
+     * ends, the session ends), on this phone's clock; null once nothing runs. [FocusEngine]'s timer wakes at
+     * this, for an abandoned session as much as an active one.
+     */
+    fun nextChange(phoneNow: Double, warnAt: Double = 0.0): Double? {
         if (!running(phoneNow)) return null
         val pc = pcNow(phoneNow)
-        return listOf(graceUntil, undoUntil, endsAt).filter { it > pc }.minOrNull()?.minus(offset)
+        val times = listOf(graceUntil, undoUntil, endsAt) + if (warnAt > 0 && graceUntil > 0) listOf(graceUntil - warnAt) else emptyList()
+        return times.filter { it > pc }.minOrNull()?.minus(offset)
     }
+
+    /**
+     * The session reached its end on the clock and the phone hasn't heard it's over: the lock must lift now,
+     * active or abandoned. (Only an active one completes and earns.)
+     */
+    fun expired(phoneNow: Double) = active && id.isNotEmpty() && status != "done" && pcNow(phoneNow) >= endsAt
 
     /** The whole session's length in minutes. */
     val minutes get() = Math.round((endsAt - startedAt) / 60).toInt()
@@ -123,6 +134,32 @@ data class FocusState(
         }
 
         private fun Double.orZero() = if (isNaN()) 0.0 else this
+    }
+}
+
+/**
+ * The PC's clock as this phone can trust it. Within one boot it runs on `SystemClock.elapsedRealtime()` from
+ * the last `focus.state` ([pcAt] at [elapsedAt] ms, boot number [boot]), so changing the phone's date and time
+ * neither ends a lock early nor stretches it. After a reboot (or when the boot number is unknown) the elapsed
+ * clock restarts, so it falls back to the wall clock plus [offset], i.e. the lock holds until the wall clock
+ * reaches the cached endsAt in its own terms; the next `focus.state` anchors it again.
+ */
+data class FocusClock(val pcAt: Double = 0.0, val elapsedAt: Long = 0, val boot: Int = -1, val offset: Double = 0.0) {
+    /** The PC's time now, from the wall clock [wall] (epoch s), [elapsed] (ms since boot) and [bootNow]. */
+    fun pcNow(wall: Double, elapsed: Long, bootNow: Int): Double =
+        if (pcAt > 0 && boot >= 0 && boot == bootNow && elapsed >= elapsedAt) pcAt + (elapsed - elapsedAt) / 1000.0
+        else wall + offset
+
+    /** The same instant as the "phone clock" [FocusState]'s methods take: PC time minus [offset]. */
+    fun phoneNow(wall: Double, elapsed: Long, bootNow: Int) = pcNow(wall, elapsed, bootNow) - offset
+
+    fun toJson(): JSONObject = JSONObject().put("pcAt", pcAt).put("elapsedAt", elapsedAt).put("boot", boot).put("offset", offset)
+
+    companion object {
+        fun from(o: JSONObject?): FocusClock = if (o == null) FocusClock() else FocusClock(
+            o.optDouble("pcAt", 0.0).let { if (it.isNaN()) 0.0 else it }, o.optLong("elapsedAt"), o.optInt("boot", -1),
+            o.optDouble("offset", 0.0).let { if (it.isNaN()) 0.0 else it },
+        )
     }
 }
 

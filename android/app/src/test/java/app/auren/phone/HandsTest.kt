@@ -32,6 +32,23 @@ class HandsTest {
     }
 
     @Test
+    fun `Auren's hands are refused on an app Focus Lock covers, and only then`() {
+        val session = FocusState(active = true, id = "f1", startedAt = 1000.0, endsAt = 4600.0, status = "active",
+            apps = listOf("com.instagram.android", "com.android.dialer"))
+        val labels = mapOf("com.instagram.android" to "Instagram")
+        fun refusal(pkg: String?, s: FocusState = session, now: Double = 1500.0) =
+            lockedRefusal(pkg, { s.blocked(it, now) }, { labels[it] ?: it })
+        assertEquals("Instagram is locked by Focus Lock", refusal("com.instagram.android"))
+        assertNull(refusal("com.whatsapp"))                                         // not in the session
+        assertNull(refusal("com.android.dialer"))                                   // never locked
+        assertNull(refusal(null))                                                   // a node with no package
+        assertNull(refusal(""))
+        assertNull(refusal("com.instagram.android", session.copy(graceUntil = 1800.0)))      // in grace
+        assertNull(refusal("com.instagram.android", now = 4600.0))                  // the session is over
+        assertEquals("Instagram is locked by Focus Lock", refusal("com.instagram.android", session.copy(status = "abandoned")))
+    }
+
+    @Test
     fun `a control action parses and its answer names it`() {
         val m = Incoming.parse("""{"type":"control","id":"ab12","action":"tap","n":3,"expect":"Send"}""") as Incoming.Control
         assertEquals("ab12", m.id)

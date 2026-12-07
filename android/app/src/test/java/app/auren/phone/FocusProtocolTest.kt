@@ -75,7 +75,15 @@ class FocusProtocolTest {
         assertEquals(listOf(AlertButton("approve", "Approve", true), AlertButton("deny", "Deny", false)), a.actions)
         assertEquals("push to main?", a.ask)
         assertEquals(600, a.ttl)
+        assertEquals("", a.challenge)
+        val signed = (Incoming.parse("""{"type":"alert","id":"a2","kind":"approval","challenge":"Y2hhbGxlbmdl"}""") as Incoming.Alert).alert
+        assertEquals("Y2hhbGxlbmdl", signed.challenge)
         assertNull(Incoming.parse("""{"type":"alert","title":"no id"}"""))
+    }
+
+    @Test
+    fun `the approval signature covers the alert, the action and the challenge`() {
+        assertEquals("auren-approval\na1\napprove\nY2hh", String(ApprovalKey.message("a1", "approve", "Y2hh"), Charsets.UTF_8))
     }
 
     @Test
@@ -95,12 +103,13 @@ class FocusProtocolTest {
         assertEquals("focus", start.getString("kind"))
         assertEquals("", start.getString("topic"))
 
-        assertEquals(mapOf("type" to "focus.undo", "id" to "r2"), fields(Outgoing.focusUndo("r2")))
-        assertEquals(15, JSONObject(Outgoing.focusExtend("r3", 15)).getInt("minutes"))
-        assertEquals("focus.extend", JSONObject(Outgoing.focusExtend("r3", 15)).getString("type"))
-        assertEquals(3, JSONObject(Outgoing.focusGrace("r4", 3)).getInt("minutes"))
-        assertEquals("focus.grace", JSONObject(Outgoing.focusGrace("r4", 3)).getString("type"))
-        assertEquals(mapOf("type" to "focus.grace.end", "id" to "r5"), fields(Outgoing.focusGraceEnd("r5")))
+        // Every request about a running session names it (protocol-v2 §4).
+        assertEquals(mapOf("type" to "focus.undo", "id" to "r2", "session" to "f1"), fields(Outgoing.focusUndo("r2", "f1")))
+        assertEquals(mapOf("type" to "focus.extend", "id" to "r3", "minutes" to 15, "session" to "f1"),
+            fields(Outgoing.focusExtend("r3", 15, "f1")))
+        assertEquals(mapOf("type" to "focus.grace", "id" to "r4", "minutes" to 3, "session" to "f1"),
+            fields(Outgoing.focusGrace("r4", 3, "f1")))
+        assertEquals(mapOf("type" to "focus.grace.end", "id" to "r5", "session" to "f1"), fields(Outgoing.focusGraceEnd("r5", "f1")))
         val attempt = JSONObject(Outgoing.focusAttempt("r6", "com.instagram.android"))
         assertEquals("focus.attempt", attempt.getString("type"))
         assertEquals("com.instagram.android", attempt.getString("pkg"))
@@ -119,9 +128,22 @@ class FocusProtocolTest {
         assertEquals("a1", act.getString("id"))
         assertEquals("approve", act.getString("action"))
         assertTrue(act.getBoolean("biometric"))
+        assertFalse(act.has("signature"))
+        assertEquals("c2ln", JSONObject(Outgoing.alertAction("a1", "approve", true, "c2ln")).getString("signature"))
+
+        assertEquals(mapOf("type" to "key.register", "id" to "k1", "publicKey" to "cHVi", "alg" to "ES256"),
+            fields(Outgoing.keyRegister("k1", "cHVi")))
 
         val ev = JSONObject(Outgoing.phoneEvent("ring.stopped"))
         assertEquals("phone.event", ev.getString("type"))
         assertEquals("ring.stopped", ev.getString("event"))
+    }
+
+    @Test
+    fun `an alert's notification goes on a final ack and stays with the reason otherwise`() {
+        for (final in listOf("ok", "approved", "denied", "refused", "refused: expired", "approved: pushed")) assertNull(final, ackProblem(final))
+        assertEquals("Auren is busy. Try again in a moment.", ackProblem("busy"))
+        assertEquals("Bad signature", ackProblem("error: bad signature"))
+        assertEquals("Your PC couldn't take that.", ackProblem("error:"))
     }
 }

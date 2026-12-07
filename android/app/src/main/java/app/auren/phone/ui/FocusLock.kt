@@ -1,5 +1,7 @@
 package app.auren.phone.ui
 
+import android.content.Intent
+import android.provider.Settings
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
@@ -74,6 +76,7 @@ import androidx.compose.ui.unit.sp
 import app.auren.phone.Focus
 import app.auren.phone.FocusEngine
 import app.auren.phone.FocusState
+import app.auren.phone.HandsService
 import app.auren.phone.LinkKind
 import app.auren.phone.PhoneApp
 import app.auren.phone.PhoneApps
@@ -212,6 +215,8 @@ fun FocusStartSheet(onDismiss: () -> Unit) {
     val link by Remote.link.collectAsState()
     val error by FocusEngine.error.collectAsState()
     val pending by FocusEngine.pending.collectAsState()
+    // The lock is the accessibility service's job: without Phone control on, a session would lock nothing.
+    val control by HandsService.on.collectAsState()
     val now = rememberPhoneNow()
     val connected = link.kind == LinkKind.CONNECTED
     val openedWith = remember { s.id }
@@ -348,6 +353,18 @@ fun FocusStartSheet(onDismiss: () -> Unit) {
                 Text("Grace bank: ${s.bank.minutes} min available", color = Au.Dim, fontSize = 13.sp)
             }
 
+            if (!control) {
+                Spacer(Modifier.height(12.dp))
+                Text("Turn on Phone control in Accessibility so Auren can lock apps and tap on screen.", color = Au.Gold, fontSize = 13.sp)
+                Spacer(Modifier.height(8.dp))
+                QuietButton("Turn on Phone control", Modifier.fillMaxWidth()) {
+                    try {
+                        ctx.startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                    } catch (_: Exception) {
+                        ctx.startActivity(Intent(Settings.ACTION_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                    }
+                }
+            }
             val why = when {
                 !connected -> FocusEngine.NO_PC_START
                 else -> error
@@ -360,12 +377,12 @@ fun FocusStartSheet(onDismiss: () -> Unit) {
             GoldButton(
                 if (pending == "start") "Starting…" else "Start Focus Lock",
                 Modifier.fillMaxWidth(),
-                enabled = connected && reason.isNotBlank() && picked.isNotEmpty() && pending == null,
+                enabled = connected && control && reason.isNotBlank() && picked.isNotEmpty() && pending == null,
                 minHeight = 50.dp,
             ) {
                 FocusEngine.start(minutes, reason, picked.toList())
             }
-            if (connected && (reason.isBlank() || picked.isEmpty())) {
+            if (connected && control && (reason.isBlank() || picked.isEmpty())) {
                 Spacer(Modifier.height(6.dp))
                 Text(if (reason.isBlank()) "Say what you're working on to start." else "Choose at least one app to lock.",
                     color = Au.Muted, fontSize = 12.sp, modifier = Modifier.fillMaxWidth(), textAlign = TextAlign.Center)

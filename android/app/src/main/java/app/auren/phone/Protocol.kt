@@ -411,30 +411,48 @@ object Outgoing {
     fun focusStart(id: String, minutes: Int, reason: String, apps: List<String>, kind: String = "focus", topic: String = "") =
         obj("focus.start").put("id", id).put("minutes", minutes).put("reason", reason).put("apps", JSONArray(apps))
             .put("kind", kind).put("topic", topic).toString()
-    fun focusUndo(id: String) = obj("focus.undo").put("id", id).toString()
-    fun focusExtend(id: String, minutes: Int) = obj("focus.extend").put("id", id).put("minutes", minutes).toString()
-    fun focusGrace(id: String, minutes: Int) = obj("focus.grace").put("id", id).put("minutes", minutes).toString()
-    fun focusGraceEnd(id: String) = obj("focus.grace.end").put("id", id).toString()
+    // [session]: the `focus.state` id the phone showed; the PC refuses a request for a session that has ended.
+    fun focusUndo(id: String, session: String) = obj("focus.undo").put("id", id).put("session", session).toString()
+    fun focusExtend(id: String, minutes: Int, session: String) =
+        obj("focus.extend").put("id", id).put("minutes", minutes).put("session", session).toString()
+    fun focusGrace(id: String, minutes: Int, session: String) =
+        obj("focus.grace").put("id", id).put("minutes", minutes).put("session", session).toString()
+    fun focusGraceEnd(id: String, session: String) = obj("focus.grace.end").put("id", id).put("session", session).toString()
     /** A locked app was opened. Not acked. */
     fun focusAttempt(id: String, pkg: String) = obj("focus.attempt").put("id", id).put("pkg", pkg).toString()
 
     /** The answer to a `phone.req`: [out] holds ok and the result's fields, or ok=false and the error. */
     fun phoneRes(id: String, out: JSONObject) = out.put("type", "phone.res").put("id", id).toString()
-    fun alertAction(id: String, action: String, biometric: Boolean) =
-        obj("alert.action").put("id", id).put("action", action).put("biometric", biometric).toString()
+    /** [signature]: for a biometric action, the approval key's signature over [ApprovalKey.message]. */
+    fun alertAction(id: String, action: String, biometric: Boolean, signature: String? = null) =
+        obj("alert.action").put("id", id).put("action", action).put("biometric", biometric)
+            .apply { if (signature != null) put("signature", signature) }.toString()
+    /** This phone's approval key (base64 X.509 SubjectPublicKeyInfo DER), sent on every connect. Acked. */
+    fun keyRegister(id: String, publicKey: String) =
+        obj("key.register").put("id", id).put("publicKey", publicKey).put("alg", "ES256").toString()
     /** An optional push, not acked: "ring.stopped", "notification". */
     fun phoneEvent(event: String, extra: JSONObject = JSONObject()) = extra.put("type", "phone.event").put("event", event).toString()
 
     private fun obj(type: String) = JSONObject().put("type", type)
 }
 
-/** A button on an alert. [biometric]: the phone asks for a fingerprint (or the screen lock) before sending it. */
+/** A button on an alert. [biometric]: the phone signs it with its approval key, behind a strong biometric. */
 data class AlertButton(val id: String, val label: String, val biometric: Boolean = false)
 
 data class PhoneAlert(
     val id: String, val kind: String, val title: String, val body: String, val actions: List<AlertButton>,
     val ask: String = "", val ttl: Int = 0,
+    /** For an approval: base64 of 32 random bytes the signature covers, single-use. */
+    val challenge: String = "",
 ) {
+    /** The same fields as the `alert` message, so a button can carry the whole alert. */
+    fun toJson(): JSONObject = JSONObject().put("type", "alert").put("id", id).put("kind", kind).put("title", title)
+        .put("body", body).put("ask", ask).put("ttl", ttl).put("challenge", challenge)
+        .put("actions", JSONArray(actions.map { JSONObject().put("id", it.id).put("label", it.label).put("biometric", it.biometric) }))
+
+    /** Everything the user is asked to approve: the body, and the question when the body doesn't hold it. */
+    val question: String get() = if (ask.isBlank() || ask.trim() in body) body else listOf(body, ask).filter { it.isNotBlank() }.joinToString("\n\n")
+
     companion object {
         fun from(o: JSONObject): PhoneAlert? {
             val id = o.optNullString("id") ?: return null
@@ -442,7 +460,7 @@ data class PhoneAlert(
                 a.optNullString("id")?.let { AlertButton(it, a.optString("label").ifBlank { it }, a.optBoolean("biometric")) }
             }
             return PhoneAlert(id, o.optString("kind", "info"), o.optString("title"), o.optString("body"), actions,
-                o.optNullString("ask").orEmpty(), o.optInt("ttl"))
+                o.optNullString("ask").orEmpty(), o.optInt("ttl"), o.optNullString("challenge").orEmpty())
         }
     }
 }
