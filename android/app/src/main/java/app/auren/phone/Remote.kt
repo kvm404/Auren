@@ -281,6 +281,27 @@ object Remote {
         send(Outgoing.controlReady(HandsService.instance != null))
     }
 
+    private var keyRequest: String? = null
+
+    /** The approval key's public half, on every connect while the phone has one (protocol-v2 §1). */
+    private fun registerKey() {
+        scope.launch {
+            val key = withContext(Dispatchers.IO) { ApprovalKey.publicKey(app) } ?: return@launch
+            if (!connected) return@launch
+            val id = newId()
+            keyRequest = id
+            send(Outgoing.keyRegister(id, key))
+        }
+    }
+
+    /** The PC's answer to [registerKey]: true when [id] was it. A refusal (another key is registered) is said once. */
+    private fun keyAck(id: String, status: String): Boolean {
+        if (id.isEmpty() || id != keyRequest) return false
+        keyRequest = null
+        if (status != "ok") _notices.tryEmit("Approvals from this phone: " + status.removePrefix("error: "))
+        return true
+    }
+
     private fun control(m: Incoming.Control) {
         scope.launch {
             val out = HandsService.instance?.run(m.body)
@@ -480,6 +501,7 @@ object Remote {
         if ("desk" in m.caps) refreshDesk()
         if (firstSession && _lines.value.isEmpty()) syncHistory()
         controlChanged()
+        registerKey()
         if (talkWhenConnected) {
             talkWhenConnected = false
             startConversation()
@@ -537,6 +559,8 @@ object Remote {
             is Incoming.Inbox -> addInbox(m.item)
             is Incoming.Ack -> {
                 if (FocusEngine.onAck(m.id, m.status)) return
+                if (Alerts.onAck(app, m.id, m.status)) return
+                if (keyAck(m.id, m.status)) return
                 val removed = pending.remove(m.id) != null
                 if (m.status == "in progress") {
                     confirmedInProgress.add(m.id)
@@ -607,6 +631,8 @@ object Remote {
             }
             is Incoming.Error -> {
                 if (FocusEngine.onAck(m.id, "error: " + m.error)) return
+                if (Alerts.onAck(app, m.id, "error: " + m.error)) return
+                if (keyAck(m.id, "error: " + m.error)) return
                 // A PC too old to know forget or setting answers with an error: nothing stays pending.
                 if (m.id == deskRequest) {
                     deskRequest = null

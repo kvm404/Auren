@@ -1,5 +1,6 @@
 package app.auren.phone
 
+import android.Manifest
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
@@ -8,6 +9,7 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
+import android.content.pm.PackageManager
 import android.hardware.camera2.CameraCharacteristics
 import android.hardware.camera2.CameraManager
 import android.media.AudioAttributes
@@ -38,13 +40,16 @@ object Ring {
     private var job: Job? = null
     private var savedVolume = -1
     private var unlock: BroadcastReceiver? = null
+    private var torchUsed = false
     private lateinit var app: Context
 
     val ringing get() = player != null
 
-    fun start(context: Context, seconds: Int) {
+    /** Rings; null when it does, or why it can't: without its Stop notification nothing could stop it. */
+    fun start(context: Context, seconds: Int): String? {
         app = context.applicationContext
         stop(context, tell = false)
+        if (!canShowStop()) return NO_STOP
         val audio = app.getSystemService(AudioManager::class.java)
         savedVolume = audio.getStreamVolume(AudioManager.STREAM_ALARM)
         runCatching { audio.setStreamVolume(AudioManager.STREAM_ALARM, audio.getStreamMaxVolume(AudioManager.STREAM_ALARM), 0) }
@@ -71,7 +76,10 @@ object Ring {
         unlock = object : BroadcastReceiver() {
             override fun onReceive(c: Context, i: Intent) = stop(c)
         }.also { ContextCompat.registerReceiver(app, it, IntentFilter(Intent.ACTION_USER_PRESENT), ContextCompat.RECEIVER_NOT_EXPORTED) }
-        showStop()
+        if (!showStop()) {
+            stop(app, tell = false)
+            return NO_STOP
+        }
         val torch = torchId()
         job = scope.launch {
             val end = System.currentTimeMillis() + seconds.coerceIn(5, 600) * 1000L
@@ -79,12 +87,14 @@ object Ring {
             while (System.currentTimeMillis() < end) {
                 if (torch != null) {
                     lit = !lit
+                    if (lit) torchUsed = true
                     runCatching { app.getSystemService(CameraManager::class.java).setTorchMode(torch, lit) }
                 }
                 delay(500)
             }
             stop(app)
         }
+        return null
     }
 
     /** Stop ringing; [tell]: let the PC know it stopped (not when a new ring replaces it). */
@@ -96,7 +106,11 @@ object Ring {
         player = null
         if (!::app.isInitialized) app = context.applicationContext
         vibrator()?.cancel()
-        torchId()?.let { id -> runCatching { app.getSystemService(CameraManager::class.java).setTorchMode(id, false) } }
+        // The torch only if this ring lit it: a torch the user turned on stays on.
+        if (torchUsed) {
+            torchUsed = false
+            torchId()?.let { id -> runCatching { app.getSystemService(CameraManager::class.java).setTorchMode(id, false) } }
+        }
         unlock?.let { runCatching { app.unregisterReceiver(it) } }
         unlock = null
         if (savedVolume >= 0) {
@@ -119,14 +133,28 @@ object Ring {
         cm.cameraIdList.firstOrNull { cm.getCameraCharacteristics(it).get(CameraCharacteristics.FLASH_INFO_AVAILABLE) == true }
     }.getOrNull()
 
-    private fun showStop() {
-        val nm = app.getSystemService(NotificationManager::class.java) ?: return
+    /** The Stop notification can show: notifications allowed, and its channel not turned off. */
+    private fun canShowStop(): Boolean {
+        val nm = app.getSystemService(NotificationManager::class.java) ?: return false
+        if (Build.VERSION.SDK_INT >= 33 &&
+            app.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) return false
+        if (!nm.areNotificationsEnabled()) return false
+        channel(nm)
+        return (nm.getNotificationChannel(CHANNEL)?.importance ?: NotificationManager.IMPORTANCE_NONE) != NotificationManager.IMPORTANCE_NONE
+    }
+
+    private fun channel(nm: NotificationManager) {
         if (nm.getNotificationChannel(CHANNEL) == null) {
             nm.createNotificationChannel(NotificationChannel(CHANNEL, "Find my phone", NotificationManager.IMPORTANCE_HIGH).apply {
                 setSound(null, null)
                 enableVibration(false)
             })
         }
+    }
+
+    private fun showStop(): Boolean {
+        val nm = app.getSystemService(NotificationManager::class.java) ?: return false
+        channel(nm)
         val stop = PendingIntent.getBroadcast(app, 50, Intent(app, RingStopReceiver::class.java),
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
         val n = Notification.Builder(app, CHANNEL)
@@ -138,9 +166,10 @@ object Ring {
             .setContentIntent(stop)
             .addAction(Notification.Action.Builder(null, "Stop ringing", stop).build())
             .build()
-        runCatching { nm.notify(NOTIFICATION_ID, n) }
+        return runCatching { nm.notify(NOTIFICATION_ID, n) }.isSuccess
     }
 
+    const val NO_STOP = "allow Auren's notifications so you can stop the ringing"
     private const val CHANNEL = "ring"
     private const val NOTIFICATION_ID = 51
 }
