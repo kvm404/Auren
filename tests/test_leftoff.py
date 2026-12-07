@@ -72,6 +72,32 @@ def test_the_last_twenty_are_kept(files):
     assert len(leftoff.load()) == 20
 
 
+def test_snapshots_stay_in_the_order_they_were_taken_when_saved_together(files):
+    import threading
+    snaps = [{"at": NOW + i, "why": "x", "windows": []} for i in range(leftoff.KEEP + 10)]
+    order = list(reversed(snaps))                                  # saved newest first, from many threads
+    threads = [threading.Thread(target=leftoff.save, args=(s,)) for s in order]
+    for th in threads:
+        th.start()
+    for th in threads:
+        th.join()
+    assert [s["at"] for s in leftoff.load()] == [s["at"] for s in snaps[-leftoff.KEEP:]]
+
+
+def test_an_exchange_with_a_secret_is_left_out_whole(files):
+    (files / "history.jsonl").write_text("\n".join(json.dumps(r) for r in [
+        {"transcript": "what's on my calendar", "reply": "Nothing today."},
+        {"transcript": "my wifi password is hunter2", "reply": "Saved."},
+        {"transcript": "deploy it", "reply": "Using GITHUB_TOKEN=" + "ghp_" + "abcdefghijklmnopqrstuvwxyz0123456789 now."},  # split: not a literal credential
+        {"transcript": "remember this", "reply": "Done.", "tools": ["memory_secret"]},
+        {"transcript": "quietly", "reply": "Okay.", "blindfold": True},
+        {"transcript": "open the notes", "reply": "Opened."}]) + "\n")
+    snap = leftoff.snapshot("screen locked", now=NOW)
+    assert snap["lastExchanges"] == [{"user": "what's on my calendar", "auren": "Nothing today."},
+                                     {"user": "open the notes", "auren": "Opened."}]
+    assert "hunter2" not in json.dumps(snap) and "ghp_" not in json.dumps(snap)
+
+
 def test_the_summary_follows_the_copy_template(files):
     leftoff.save({"at": NOW - 25 * 60, "why": "screen locked",
                   "focusedWindow": {"class": "code", "title": "schema.sql - dbms-assignment - Visual Studio Code",

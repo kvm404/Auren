@@ -95,7 +95,8 @@ def focus_start(minutes: int, reason: str, apps: list[str] | None = None, deskto
 
 def _status() -> dict:
     def look(e: focus.Engine) -> dict:
-        e.floor()
+        e.settle()                        # a grace or session that ran out, the day's floor: saved and sent first
+        e.rollover()
         v, now = e.view(), e.clock()
         bank = v["bank"]["seconds"] // 60
         if not v["active"]:
