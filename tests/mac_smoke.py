@@ -79,6 +79,56 @@ def mascot() -> None:
     print("mascot: ok")
 
 
+# The eyes follow the pointer anywhere on screen (mac.qml asks the host where it is): mac.qml with the real
+# bridge, Auren idle, the pointer moved around the mascot's window (so a missing window offset fails too).
+EYES = r"""
+import sys, time
+from pathlib import Path
+from PySide6.QtCore import QUrl
+from PySide6.QtGui import QCursor
+from PySide6.QtQml import QQmlApplicationEngine
+from PySide6.QtQuick import QQuickItem  # noqa: F401 (lets Python take the mascot's Item)
+from PySide6.QtWidgets import QApplication
+app = QApplication([])
+from auren.mac import mascot
+bridge = mascot.make_bridge()
+bridge._state, bridge._alive = {"state": "idle"}, True
+bridge.changed.emit()
+engine = QQmlApplicationEngine()
+engine.rootContext().setContextProperty("auren", bridge)
+engine.load(QUrl.fromLocalFile(str(Path(sys.argv[1]) / "mac.qml")))
+face = engine.rootObjects()[0].property("mascot")
+win = next(w for w in app.topLevelWindows() if w.title() == "Auren mascot")
+cx, cy = win.x() + win.width() // 2, win.y() + win.height() // 2
+problems = []
+def look(name, dx, dy, want):
+    QCursor.setPos(cx + dx, cy + dy)
+    end = time.monotonic() + 5
+    while time.monotonic() < end and not want(face.property("lookX"), face.property("lookY")):
+        app.processEvents()
+        time.sleep(0.02)
+    got = (round(face.property("lookX"), 2), round(face.property("lookY"), 2))
+    print(f"{name}: pointer {cx + dx},{cy + dy}, window at {win.x()},{win.y()}: look {got}")
+    if not want(*got):
+        problems.append(name)
+look("left", -600, 0, lambda x, y: x < -0.9 and abs(y) < 0.3)
+look("right", 600, 0, lambda x, y: x > 0.9 and abs(y) < 0.3)
+look("above", 0, -600, lambda x, y: y < -0.9 and abs(x) < 0.3)
+look("below", 0, 600, lambda x, y: y > 0.9 and abs(x) < 0.3)
+sys.exit(1 if problems else 0)
+"""
+
+
+def eyes() -> None:
+    with tempfile.TemporaryDirectory() as tmp:
+        env = {**_env(tmp), "QT_QPA_PLATFORM": "offscreen"}
+        p = subprocess.run([sys.executable, "-c", EYES, str(ROOT / "mascot")], env=env, capture_output=True,
+                           text=True, timeout=60)
+        print(p.stdout + p.stderr)
+        assert p.returncode == 0, "the mascot's eyes don't follow the pointer"
+    print("eyes: ok")
+
+
 # Every page of the Auren window, then the setup window, with the real bridges (no daemon: the setup check
 # says it isn't running). Fails on any QML warning: they name file:line.
 PAGES = r"""
@@ -139,4 +189,5 @@ if __name__ == "__main__":
     imports()
     app()
     mascot()
+    eyes()
     window()
