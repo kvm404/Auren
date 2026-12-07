@@ -253,18 +253,20 @@ identical list rows) are read once, with how many (`android.tidy`).
 ## More from the phone
 
 These use `phone.req` ops the app answers (`phone_features.call`, from the tool's thread over the server's
-loop; the newest connected phone; 10 s unless said). The brain's tools are in `tools_phone.py`, all part of
+loop; the newest connected phone unless one is named; 10 s unless said). A call the tool's thread gives up
+on is cancelled, and one the loop reaches after its deadline is never sent. A reply, a dismiss and Stop
+ringing go to the phone the notification was read from (or that rang), never another one. The brain's tools are in `tools_phone.py`, all part of
 the phone integration (offered while a phone is paired and the server is on).
 
 | Ask | Tool | What happens |
 |---|---|---|
-| "What did I miss?" | `phone_notifications(since_minutes=240)` | `notifications.list`, grouped by app and conversation, newest first, three texts per group, with a reply key where the app allows a reply; marked untrusted |
-| "Tell Mom I'm on my way" | `phone_reply(key, text)` | `notifications.reply`, through the same confirmation as any send (at Auto the judge may let it through when the user's words asked for it); "Sent to Mom: …" |
+| "What did I miss?" | `phone_notifications(since_minutes=240)` | `notifications.list` (each item's `conversation` is a string, `""` outside a conversation, and `postTime` in ms), grouped by app and conversation (else the title), newest first, three texts per group, with a reply key where the app allows a reply; marked untrusted |
+| "Tell Mom I'm on my way" | `phone_reply(key, text)` | `notifications.reply` (`{key, text, postTime}`: the phone refuses a notification that changed since), through the same confirmation as any send (at Auto the judge may let it through when the user's words asked for it); "Sent to Mom: …" |
 | "Clear my notifications" | `phone_dismiss(keys, everything)` | `notifications.dismiss`, keys from the last list only |
 | "Where's my phone?" | `find_phone(stop=False)` | `ring` (60 s, full volume, even on silent) or `ring.stop` |
 | "Send my clipboard to my phone" | `phone_clipboard_set(text="")` | `clipboard.set`; empty text sends the PC's clipboard; one that looks like a secret asks first |
-| "Put my phone's clipboard on the PC" | `phone_clipboard_get(to_pc=True)` | `clipboard.get`, copied with `wl-copy --sensitive`; the text is never logged |
-| "Read the whiteboard photo I just took" | `phone_photo_to_notes(count, title)`, then `save_note(title, markdown)` | `photos.latest` (1 to 5, at most 1600 px); saved in `~/Documents/Auren Notes/attachments/` and shown to the brain, which writes the note beside them. Notes never overwrite: a taken name gets " 2" |
+| "Put my phone's clipboard on the PC" | `phone_clipboard_get(to_pc=True)` | `clipboard.get`, copied with `wl-copy --sensitive`; the brain gets only "copied N characters", never the text, and it is never logged |
+| "Read the whiteboard photo I just took" | `phone_photo_to_notes(count, title)`, then `save_note(title, markdown)` | `photos.latest` (1 to 5, at most 1600 px); saved in `~/Documents/Auren Notes/attachments/` and shown to the brain, which writes the note beside them. Notes never overwrite: each file is created exclusively, and a taken name gets " 2", " 3"… |
 | "Mirror my phone" | `phone_mirror(on)`, or `auren phone mirror [--stop]` | scrcpy, below |
 
 `send_to_phone` covers files too: "the file I just downloaded" is `recent_downloads` then its path, "this
@@ -275,8 +277,10 @@ device is one on USB first, else one already connected over Wi-Fi, else one that
 announces (`adb mdns services`, an `_adb-tls-connect` service, then `adb connect`). With none, it says how
 to pair: on the phone, Settings → Developer options → Wireless debugging → Pair device with pairing code,
 then `adb pair <ip:port> <code>` on the PC. Without scrcpy it says to install it (`sudo pacman -S scrcpy`;
-on a Mac `brew install scrcpy`). Its pid is kept in `$XDG_RUNTIME_DIR/auren/phone-mirror.json`, and closing
-stops only that process, and only while it is still a scrcpy.
+on a Mac `brew install scrcpy`). Its pid, executable and start time are kept in
+`$XDG_RUNTIME_DIR/auren/phone-mirror.json`, and closing stops only that process, while the pid still has
+that executable (`scrcpy`) and start time: SIGTERM, then SIGKILL after 5 s; the record stays until it has
+ended. Starting and stopping take turns, across processes, on `phone-mirror.lock` beside it.
 
 ## Alerts while away
 
@@ -288,7 +292,7 @@ notification (`phone.alerts`, on by default):
 | An agent Auren prompted finished | Agent finished | `<agent> finished on <host>.` |
 | A command finished | Command finished | `<command> exited <code>.` |
 | A reminder is due | Reminder due | `<reminder> · <HH:MM>` |
-| A question is waiting (below) | Approval needed | `Auren asks to <action>. Fingerprint required.` |
+| A question is waiting (below) | Approval needed | `Auren asks to <action> (+N more). Fingerprint required.`; every question in full in `detail` |
 
 **Away** is a locked screen, or no keyboard or mouse input for `phone.away_after` seconds (300 by default).
 The input side comes from the Omarchy shell's idle monitor (`omarchy-shell idle status`): once its first
@@ -297,15 +301,30 @@ the Omarchy shell (macOS), only the lock counts. Agent, command and reminder ale
 queue, so they need proactive announcements on (memory on); the approval key doesn't.
 
 The PC looks every 15 s while a phone is connected. An alert is cleared (`alert.clear`) once the PC has
-dealt with it: said out loud when you're back, answered, or gone. A phone that reconnects gets the alerts
-still open and the recent clears.
+dealt with it: said out loud when you're back, answered, gone or expired. Each alert carries `ttl`, the
+seconds left until its absolute expiry (an approval: its questions' 5 minutes; others an hour). A phone
+that connects first has the open alerts brought up to date (the questions waiting, the settings, the last
+away look; any clear goes to the phones already there), then gets the recent clears and what is still open.
 
-**The phone as approval key** (`safety.phone_key`, on by default). A yes/no question waiting while you are
-away goes as an approval alert, Approve needing the fingerprint. The phone sends `alert.action`
-(`{id, action: "approve" | "deny", biometric}`); approve without `biometric: true` is refused. Both go
-through the daemon's `yes_no`, bound to the batch the alert was about (its id is `approval-<ask id>`, the
-same id as the `answer` request's `ask`), so a stale Approve approves nothing new. When you are back at the
-PC, the approval alert is cleared and the question is answered there.
+**The phone as approval key** (`safety.phone_key`, on by default). On every connect the app sends
+`{"type":"key.register", id, publicKey, alg:"ES256"}`: an Android Keystore EC P-256 key that only a strong
+fingerprint unlocks (base64 X.509 SubjectPublicKeyInfo DER). The PC keeps one per phone in
+`~/.local/state/auren/phone-keys.json` (600): the same key again is `ok`; another one is
+`error: a different approval key is registered: pair the phone again to replace it`. Keys of unpaired
+phones are dropped at the next registration.
+
+A yes/no question waiting while you are away goes as an approval alert, only while a connected phone has
+a key. It carries `detail` (every question of the batch) and `challenge` (base64 of 32 random bytes,
+single-use, bound to the alert). Approve is `alert.action`
+`{id, action: "approve", biometric: true, signature}`, where `signature` is base64 DER ECDSA-SHA256 by the
+phone's key over the UTF-8 bytes of `"auren-approval\n" + id + "\n" + action + "\n" + challenge`. Refused:
+no `biometric: true`, no signature, a phone without a key, a signature that doesn't verify, an old or
+spent challenge, an expired alert. Deny needs no signature. Both go through the daemon's `yes_no`, bound
+to the batch the alert was about (its id is `approval-<ask id>`, the same id as the `answer` request's
+`ask`), so a stale Approve approves nothing new. `busy` keeps the alert open and its challenge unspent, so
+the phone can try again; any other answer spends it. A plain `answer` yes for a batch sent as an approval
+alert is refused (`error: approve it with your fingerprint from the notification`). When you are back at
+the PC, the approval alert is cleared and the question is answered there.
 
 ## Protocol (API v1)
 
@@ -338,9 +357,10 @@ address they came from.
 
 An inbox item: `{id, kind, title, at, text?, url?, file?: {name, size, mime}}`.
 
-**WebSocket.** Text frames are JSON objects; binary frames are PCM audio (16 kHz, mono, s16le) for the
-listen this phone started (frames from any other phone are dropped). On connect the PC sends
-`{"type":"hello", api, pc, addrs, fp, device, inboxLast, state, caps, sessionId}`; the app takes its address list from
+**WebSocket.** Text frames are JSON objects, at most 8 MiB each (a photos `phone.res` fits); binary
+frames are PCM audio (16 kHz, mono, s16le) for the listen this phone started (frames from any other phone
+are dropped). On connect the PC sends `{"type":"hello", api, pc, addrs, fp, device, inboxLast, state, caps,
+sessionId}` first, before anything else can reach the phone; the app takes its address list from
 `addrs`, so a PC whose LAN address changed is found again the next time it says hello (over Tailscale, if
 the old LAN address no longer answers; with Wi-Fi alone, pair again). While the PC's Tailscale is off, its
 `addrs` (and the pairing code) still list its Tailscale address from when it was last up, marked `later`, so
@@ -362,7 +382,9 @@ Phone to PC:
 | `talk.start` | `id`, `handsFree`, `fresh` | `ok`, `busy`; then stream binary frames |
 | `talk.stop` | | `heard …`, `heard nothing`, `not listening` (also for a listen another phone started) |
 | `cancel` | | `cancelled` (Stop: listening, thinking, working) |
-| `answer` | `id`, `yes`, `ask` | `approved N`, `dropped N`, `that question is no longer open`, `nothing is waiting for an answer`, `busy` |
+| `answer` | `id`, `yes`, `ask` | `approved N`, `dropped N`, `that question is no longer open`, `nothing is waiting for an answer`, `busy`, `error: approve it with your fingerprint from the notification` |
+| `key.register` | `id`, `publicKey`, `alg` | `ok` or `error: …` (the approval key, above) |
+| `alert.action` | `id`, `action`, `biometric`, `signature` | `approved N`, `dropped N`, `busy`, `that alert is no longer open`, `error: …` |
 | `voice.set` | `id`, `name` | `ok`, or `error: no voice 'X': choose Everly, Juniper, Hugh or Trevor` for an unknown name |
 | `forget` | `id` | `ok`: a fresh conversation, as the panel's Fresh (after a turn that's running) |
 | `setting` | `id`, `name` (`brain`, `effort`, `codex-effort`), `value` | `ok` or `error: …`, the auren-ctl command's answer. The state carries `mode`, `effort`, `codexEffort`, `codexModel`. Not `safety`: a lost phone can't turn off Auren's questions |
@@ -477,13 +499,15 @@ the stream on the PC.
 | `inbox.jsonl`, `files/` (600) | What Auren sent to the phone |
 | `cert.pem`, `key.pem` (600) | The server's self-signed certificate and its private key, made once |
 | `tailscale.json` (600) | This PC's Tailscale address from when Tailscale was last up, for while it's off |
-| `$XDG_RUNTIME_DIR/auren/phone-mirror.json` | The scrcpy mirror Auren opened: `pid`, `serial`, `started` |
+| `~/.local/state/auren/phone-keys.json` (600) | Each phone's approval key: `publicKey`, `alg`, `at` |
+| `$XDG_RUNTIME_DIR/auren/phone-mirror.json` | The scrcpy mirror Auren opened: `pid`, `exe`, `start`, `serial`, `started` |
+| `$XDG_RUNTIME_DIR/auren/phone-mirror.lock` | Starting and stopping the mirror take turns on it |
 | `$XDG_RUNTIME_DIR/auren/phone.json` | The server: `on`, `idle`, `port`, `addrs` (`[{ip, via, ok, why}]`), `fp`, `why`, `missing`, `connected` (`[{id, name, via}]`) |
 
 On the phone, the PC's addresses, its certificate fingerprint and the device token are kept in the app's
 private storage. Pairing again or unpairing clears the old PC's conversation, inbox and cursor.
 
-Tested: `tests/test_phone_features.py` (phone.req through the Hub, the tools, away, alerts, the approval key, the mirror's device choice) and `tests/test_phone.py` (pairing and its limits, tokens and revoke, refused requests, one turn at a
+Tested: `tests/test_phone_features.py` (phone.req through the Hub to the phone named, calls given up on, hello before anything else, the tools, away, alerts and their replay, the signed approval key and each refusal, the mirror's device choice and identity) and `tests/test_phone.py` (pairing and its limits, tokens and revoke, refused requests, one turn at a
 time per phone, request ids and in-progress retries, answers bound to their question, replies kept for a
 resume, the inbox cursor, `send_to_phone`, the certificate, the addresses it binds, pinned TLS with a
 wrong pin refused, reload stopping and moving the server, listening from a PCM queue against a stand-in
