@@ -196,6 +196,9 @@ fun SettingsScreen(onBack: () -> Unit, onUnpaired: () -> Unit) {
                 )
             }
 
+            Section("Phone control")
+            HandsCard()
+
             Section("Updates")
             UpdateCard()
 
@@ -353,6 +356,42 @@ private fun UpdateCard() {
                     if (r != null) update(r) else Updates.check()
                 }
             }
+        }
+    }
+}
+
+/**
+ * Phone control: Auren on the PC uses this phone through Android's accessibility service. Android turns it
+ * on (Accessibility, Auren phone control); a sideloaded app first needs "Allow restricted settings".
+ */
+@Composable
+private fun HandsCard() {
+    val ctx = androidx.compose.ui.platform.LocalContext.current
+    val on by app.auren.phone.HandsService.on.collectAsStateWithLifecycle()
+    GlassCard {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text("Let Auren use this phone", color = Au.Text, fontSize = 15.sp, fontWeight = FontWeight.Medium,
+                modifier = Modifier.weight(1f))
+            Text(if (on) "On" else "Off", color = if (on) Au.Text else Au.Muted, fontSize = 13.sp)
+        }
+        Text(
+            "Ask Auren to open an app, read the screen, tap, type or scroll. Risky taps and sends follow the PC's " +
+                "safety level. While it's on, the app stays connected to the PC.",
+            color = Au.Dim, fontSize = 13.sp, lineHeight = 18.sp, modifier = Modifier.padding(top = 2.dp),
+        )
+        OutlinedButton(
+            onClick = {
+                ctx.startActivity(android.content.Intent(android.provider.Settings.ACTION_ACCESSIBILITY_SETTINGS)
+                    .addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK))
+            },
+            modifier = Modifier.padding(top = 10.dp),
+        ) { Text(if (on) "Turn off in Accessibility" else "Turn on in Accessibility", color = Au.Text) }
+        if (!on) {
+            Text(
+                "Find Auren phone control under Downloaded apps. If Android greys it out, open App info for Auren, " +
+                    "tap ⋮, choose Allow restricted settings, and try again.",
+                color = Au.Muted, fontSize = 12.sp, lineHeight = 16.sp, modifier = Modifier.padding(top = 8.dp),
+            )
         }
     }
 }

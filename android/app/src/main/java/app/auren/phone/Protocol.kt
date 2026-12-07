@@ -310,6 +310,8 @@ sealed interface Incoming {
     data class Pong(val id: String) : Incoming
     /** Auren offers to show the PC's screen ([action] "start") or stopped showing it ("stop"). */
     data class ScreenOffer(val id: String, val action: String, val monitor: String) : Incoming
+    /** Phone control: one action for [HandsService] to do here; answered with [Outgoing.controlResult]. */
+    data class Control(val id: String, val body: JSONObject) : Incoming
 
     companion object {
         /** null for anything this version doesn't know (a newer PC may send more). */
@@ -343,6 +345,7 @@ sealed interface Incoming {
                 "pong" -> Pong(o.optString("id"))
                 "screen.offer" -> o.optString("action").takeIf { it == "start" || it == "stop" }
                     ?.let { ScreenOffer(o.optString("id"), it, o.optString("monitor")) }
+                "control" -> Control(o.optString("id"), o)
                 else -> null
             }
         }
@@ -386,6 +389,11 @@ object Outgoing {
         JSONObject().put("id", id).put("kind", kind).put("action", action).put("text", text).put("note", note).apply {
             if (data != null) { put("data", data); put("mime", mime ?: "image/png") }
         }.toString()
+
+    /** Phone control is on (the accessibility service runs) or off: the PC sends actions only while on. */
+    fun controlReady(on: Boolean) = obj("control.ready").put("on", on).toString()
+    /** The answer to a control action: [out] holds ok and the screen, or ok=false and the error. */
+    fun controlResult(id: String, out: JSONObject) = out.put("type", "control.result").put("id", id).toString()
 
     private fun obj(type: String) = JSONObject().put("type", type)
 }
