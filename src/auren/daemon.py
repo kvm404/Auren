@@ -241,6 +241,7 @@ class Daemon:
         self.profile = Profile()
         self.tools = Runtime(TOOLS_SOCKET)           # serving from serve() on
         self.tools.phone_screen = self.phone_screen_offer
+        self.tools.redeem_guard = self._fingerprint_guard
         self.tools.set_memory(SESSION, self._memory_seen)      # its brain's prompt and tools go by it
         s = self.settings
         self.tools.level = s["safety"]
@@ -347,6 +348,20 @@ class Daemon:
 
     def _phone_turn(self) -> bool:
         return self._origin() == "phone"
+
+    def _needs_fingerprint(self, yes: bool, signed: bool, turn: Turn | None, tokens) -> bool:
+        """A yes from the phone that isn't the signed alert.action (the phone's answer button, its chat, its
+        speech) can't approve a question the phone was sent as a fingerprint approval (phone_features)."""
+        if not yes or signed or turn is None or turn.origin != "phone":
+            return False
+        from . import phone_features
+        return phone_features.needs_fingerprint(tokens)
+
+    def _fingerprint_guard(self, tokens: list[str]) -> str | None:
+        """The brain's confirm_action, from the tools' thread: on a phone's turn, refused for those questions."""
+        origin = next((t.origin for t in self._open if t.open), None)     # read only: _live() writes
+        from . import phone_features
+        return phone_features.FINGERPRINT if origin == "phone" and phone_features.needs_fingerprint(tokens) else None
 
     def _show(self, *args, **kwargs) -> None:
         if not self._phone_turn():           # the user is at the phone: nothing pops up on the PC
@@ -460,6 +475,9 @@ class Daemon:
         cmd, _, arg = line.strip().partition(" ")
         if cmd.startswith("focus-"):                 # Focus Lock's verbs (focus.Engine.command)
             return await self.focus.command(cmd, arg) if self.focus else "error: Focus Lock isn't running"
+        if cmd == "phone-key-enroll":                # the desktop only: a phone's messages never reach command()
+            from . import phone_features
+            return phone_features.open_enrollment()
         if cmd in ("talk", "talk-fresh", "listen", "listen-fresh") and not self.listening and time.monotonic() - self._sent_by_itself < ALREADY_SENT:
             return "already sent"                    # pressed to send just as the quiet sent it: not a new listen or a stop
         if cmd in ("talk", "talk-fresh", "listen", "listen-fresh") and not self.listening and self.state in ("thinking", "working"):
@@ -588,19 +606,23 @@ class Daemon:
             return "bye"
         return f"unknown command: {cmd}"
 
-    def yes_no(self, yes: bool, turn: Turn, source: str, ask: str | None = None) -> str:
+    def yes_no(self, yes: bool, turn: Turn, source: str, ask: str | None = None, signed: bool = False) -> str:
         """The answer buttons (the mascot's, auren-ctl yes|no, the phone's). The phone names the question it
-        answers (`ask`, from the state it showed): a yes meant for another batch approves nothing."""
+        answers (`ask`, from the state it showed): a yes meant for another batch approves nothing.
+        signed: the phone's fingerprint-signed alert.action, already verified (phone_features)."""
         waiting = self.tools.confirmations.batch(SESSION)
         if not waiting:
             self._wipe_pending = None           # a wipe is only ever answered in words
             return "nothing is waiting for an answer"
         if ask is not None and ask != ask_id(waiting):
             return "that question is no longer open"
+        if self._needs_fingerprint(yes, signed, turn, [t for t, _ in waiting]):
+            from .phone_features import FINGERPRINT
+            return "error: " + FINGERPRINT
         if not self.admit(turn):
             return "busy" if turn.origin == "phone" else self._desk_refused()
         # Only what is shown now: a second click, or a question asked meanwhile, isn't covered by this one.
-        asyncio.create_task(self.answer(yes, source, {t for t, _ in waiting}, turn))
+        asyncio.create_task(self.answer(yes, source, {t for t, _ in waiting}, turn, signed))
         return ("approved " if yes else "dropped ") + str(len(waiting))
 
     # --- the phone (phone_server.Hub calls these) --------------------------------------------------
@@ -1392,23 +1414,29 @@ class Daemon:
                 if turn.origin == "phone":
                     self.phone.closed(turn)       # a turn that ended without a reply says so (no endless wait)
 
-    async def answer(self, yes: bool, source: str, tokens: set[str] | None = None, turn: Turn | None = None) -> None:
+    async def answer(self, yes: bool, source: str, tokens: set[str] | None = None, turn: Turn | None = None,
+                     signed: bool = False) -> None:
         """A yes or no that didn't come as words (the bubble's buttons, auren-ctl yes|no, the phone), to these questions."""
         turn = turn or Turn("desk")
         try:
             async with self.busy:
                 self._wipe_pending = None
-                await self._answer(yes, source, tokens=tokens, turn=turn)
+                await self._answer(yes, source, tokens=tokens, turn=turn, signed=signed)
         finally:
             self._close(turn)
 
     async def _answer(self, yes: bool, source: str, text: str = "", heard_s: float | None = None,
-                      tokens: set[str] | None = None, turn: Turn | None = None) -> None:
-        batch = [p for t, p in self.tools.confirmations.batch(SESSION) if tokens is None or t in tokens]
+                      tokens: set[str] | None = None, turn: Turn | None = None, signed: bool = False) -> None:
+        waiting = [(t, p) for t, p in self.tools.confirmations.batch(SESSION) if tokens is None or t in tokens]
+        batch = [p for _, p in waiting]
         if not batch:
             return
         said = text or ("yes" if yes else "no")
         t0 = time.perf_counter()
+        if self._needs_fingerprint(yes, signed, turn, [t for t, _ in waiting]):    # still waiting for it
+            await self._finish_answer(said, source, heard_s, t0, "Approve that one with your fingerprint, from the "
+                                      "notification on your phone.", [], turn)
+            return
         # The user's answer is a message, which is what lets the tokens run; it goes on with the task, so what an
         # earlier yes covered (level "task") stays covered. The judge reads it too: a "no" takes back what was asked.
         self.tools.new_turn(SESSION, same_task=True, said=said)
