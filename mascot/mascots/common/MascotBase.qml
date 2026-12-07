@@ -5,7 +5,7 @@ import QtQuick
 // MascotBase plus its own drawing (see auren/, veyra/).
 //
 // The contract (shell.qml and the bar plugin rely on it):
-//   in:  u, mood, level, drowsy, asleep, sleepAnimation, mouse, awaiting, hovered, pointerX/Y, off
+//   in:  u, mood, level, drowsy, asleep, sleepAnimation, mouse, awaiting, hovered, watching, pointerX/Y, off
 //   out: implicitWidth/Height, padX/padTop (where the stage starts), hitbox (an Item placed in stage
 //        coordinates, for the input mask), bubbleAnchorY, accent (the mascot's colour)
 //   fn:  poke(), cheer()
@@ -24,7 +24,8 @@ Item {
   property bool mouse: false
   property bool awaiting: false
   property bool hovered: false
-  property real pointerX: 0.5       // pointer over the body, 0..1
+  property bool watching: false     // the pointer is moving somewhere on screen: the eyes follow it
+  property real pointerX: 0.5       // the pointer relative to the body: 0..1 over it, beyond when outside
   property real pointerY: 0.5
   property bool off: false
 
@@ -167,14 +168,20 @@ Item {
     }
   }
 
-  // Where the eyes look (-1..1): the pointer when hovered, otherwise by mood. The pointer is clamped:
-  // a caller measuring from a box larger than the body (the panel's card) can report past 0..1, and
-  // the eyes would leave the face.
-  readonly property real lookXTarget: hovered ? Math.max(-1, Math.min(1, (pointerX - 0.5) * 2))
+  // Where the eyes look (-1..1): the pointer when hovered, or when it moves anywhere while the mascot
+  // is awake and idle or speaking (thinking, working and listening keep their own looks; faded or
+  // asleep it doesn't watch); otherwise by mood.
+  // Over the body the eyes follow the pointer directly; outside it they point towards it, so they
+  // never leave the face however far away it is.
+  readonly property bool followPointer: hovered || watching && !drowsy && !asleep && (mood === "idle" || mood === "speaking")
+  readonly property real pointerDX: (pointerX - 0.5) * 2
+  readonly property real pointerDY: (pointerY - 0.5) * 2
+  readonly property real pointerReach: Math.max(1, Math.sqrt(pointerDX * pointerDX + pointerDY * pointerDY))
+  readonly property real lookXTarget: followPointer ? pointerDX / pointerReach
                                     : mood === "thinking" ? (osc(0.22) > 0 ? 0.8 : -0.8)
                                     : mood === "working" ? osc(0.35) * 0.6
                                     : mood === "listening" ? 0 : glanceX
-  readonly property real lookYTarget: hovered ? Math.max(-1, Math.min(1, (pointerY - 0.5) * 2))
+  readonly property real lookYTarget: followPointer ? pointerDY / pointerReach
                                     : mood === "thinking" ? -0.9
                                     : mood === "working" ? 0.7
                                     : mood === "listening" ? -0.35 : glanceY
