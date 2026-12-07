@@ -199,6 +199,7 @@ class Daemon:
     _finishing: dict = {}                 # listens whose transcript release() waits for -> their turns (a Stop
                                           # empties it; always replaced, never changed in place)
     phone = None                          # the phone server's hub (phone_server.Hub), when it runs
+    focus = None                          # Focus Lock's engine (focus.Engine), from serve() on
     phone_requests = None                 # what phones asked (phone_server.Requests): kept across its restarts
     session_id = ""                       # this conversation's id (state.json `sessionId`): new with each fresh one
     _phone_lock: asyncio.Lock | None = None
@@ -275,7 +276,8 @@ class Daemon:
                                    "tts": tuning(self.settings), "autosend": self.autosend,
                                    "autosendAfter": self.autosend_after, "origin": self._origin(),
                                    "proactivePaused": self._proactive_paused, "sessionId": self.session_id,
-                                   "memoryEnabled": memory.enabled(), **extra}))
+                                   "memoryEnabled": memory.enabled(),
+                                   "focus": self.focus.view(pc=True) if self.focus else None, **extra}))
         tmp.replace(STATE_FILE)
         if self.phone:
             self.phone.state_changed()
@@ -311,7 +313,7 @@ class Daemon:
                      if k not in ("state", "detail", "since", "pid", "brain", "mode", "effort", "codexModel", "codexEffort",
                                   "voice", "voiceName", "voices", "tts", "safety", "autosend", "autosendAfter", "origin",
                                   "blindfold", "blindfoldResult", "blindfoldReason", "proactivePaused",
-                                  "sessionId", "memoryEnabled")}
+                                  "sessionId", "memoryEnabled", "focus")}
         except (OSError, json.JSONDecodeError):
             extra = {}
         self.set_state(self.state, self.detail, **extra)
@@ -456,6 +458,8 @@ class Daemon:
 
     async def command(self, line: str) -> str:
         cmd, _, arg = line.strip().partition(" ")
+        if cmd.startswith("focus-"):                 # Focus Lock's verbs (focus.Engine.command)
+            return await self.focus.command(cmd, arg) if self.focus else "error: Focus Lock isn't running"
         if cmd in ("talk", "talk-fresh", "listen", "listen-fresh") and not self.listening and time.monotonic() - self._sent_by_itself < ALREADY_SENT:
             return "already sent"                    # pressed to send just as the quiet sent it: not a new listen or a stop
         if cmd in ("talk", "talk-fresh", "listen", "listen-fresh") and not self.listening and self.state in ("thinking", "working"):
@@ -2169,6 +2173,9 @@ class Daemon:
             writer.close()
 
         self.tools.start()
+        from . import focus
+        self.focus = focus.Engine(self)
+        self.focus.begin()
         server = await asyncio.start_unix_server(client, path=str(SOCKET))
         os.chmod(SOCKET, 0o600)
         self.set_state("starting")
@@ -2187,6 +2194,8 @@ class Daemon:
                 await server.serve_forever()
         finally:                              # shutting down: the proactive loop's calls and workers end first
             self._serving = False
+            if self.focus is not None:
+                await self.focus.close()
             engine, task = self._proactive, self._proactive_task
             self._proactive = self._proactive_task = None
             if engine is not None:
