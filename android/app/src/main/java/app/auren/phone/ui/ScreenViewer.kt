@@ -2,9 +2,12 @@ package app.auren.phone.ui
 
 import android.Manifest
 import android.content.pm.PackageManager
+import android.content.res.Configuration
 import android.graphics.SurfaceTexture
 import android.view.Surface
 import android.view.TextureView
+import android.view.accessibility.AccessibilityManager
+import androidx.activity.compose.LocalActivity
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
@@ -20,16 +23,23 @@ import androidx.compose.foundation.gestures.detectTransformGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.displayCutout
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.systemBarsIgnoringVisibility
 import androidx.compose.foundation.layout.systemBarsPadding
+import androidx.compose.foundation.layout.union
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -45,6 +55,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
@@ -63,11 +74,15 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.changedToDown
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.onClick
@@ -83,6 +98,9 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.content.ContextCompat
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.WindowInsetsControllerCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
@@ -93,6 +111,7 @@ import app.auren.phone.ScreenStream
 import app.auren.phone.ScreenViewport
 import app.auren.phone.Talk
 import kotlin.math.roundToInt
+import kotlinx.coroutines.delay
 
 /** The live screens' own matte palette: no glow, no outlines, just tone. */
 /** The live screens' own matte palette: aliased directly to Au so there is zero color drift. */
@@ -113,6 +132,7 @@ internal object Live {
  * show in the caption bar under the stream. The stream runs while this screen is visible: it stops when the
  * app goes to the background or the screen closes, so the PC never records for nobody.
  */
+@OptIn(ExperimentalLayoutApi::class)  // systemBarsIgnoringVisibility
 @Composable
 fun ScreenViewerScreen(
     onClose: () -> Unit,
@@ -139,36 +159,145 @@ fun ScreenViewerScreen(
         }
     }
 
-    Column(Modifier.fillMaxSize().background(Live.Bg).systemBarsPadding()) {
-        Row(
-            Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(10.dp),
-        ) {
-            RoundButton("Back", onClose) { Icon(Icons.AutoMirrored.Filled.ArrowBack, null, tint = Live.Text) }
-            MonitorPill(status, Modifier.weight(1f))
-            Pill("Live", onOpenLive, contentLabel = "Open Live mode")
+    val landscape = LocalConfiguration.current.orientation == Configuration.ORIENTATION_LANDSCAPE
+    Immersive(landscape)
+    var chrome by remember(landscape) { mutableStateOf(true) }  // landscape: the controls over the stream show
+    var poke by remember { mutableIntStateOf(0) }       // a touch: the controls stay a while longer
+    var menuOpen by remember { mutableStateOf(false) }
+    val ctx = LocalContext.current
+    val explore = remember(ctx) { ctx.getSystemService(AccessibilityManager::class.java)?.isTouchExplorationEnabled == true }
+    LaunchedEffect(landscape, chrome, poke, menuOpen) {
+        if (landscape && chrome && !menuOpen && !explore) {
+            delay(CHROME_MS)
+            chrome = false
         }
-        ScreenVideo(status, Modifier.weight(1f).fillMaxWidth())
-        Row(
-            Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, top = 12.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            MiniVisor(miniMood, level, Modifier.size(44.dp), blindfold = st.blindfold)
-            Spacer(Modifier.width(12.dp))
-            CaptionLine(caption, st.ask, Modifier.weight(1f))
+    }
+
+    // One Box and one ScreenVideo in both orientations: the video keeps its place in the composition, so a
+    // rotation only resizes the TextureView instead of tearing down its surface and the decoder with it.
+    Box(
+        Modifier.fillMaxSize().background(if (landscape) Color.Black else Live.Bg)
+            .pointerInput(Unit) {
+                awaitPointerEventScope {                // sees every touch first, takes none
+                    while (true) {
+                        if (awaitPointerEvent(PointerEventPass.Initial).changes.any { it.changedToDown() }) poke++
+                    }
+                }
+            },
+    ) {
+        Column(if (landscape) Modifier.fillMaxSize() else Modifier.fillMaxSize().systemBarsPadding()) {
+            if (!landscape) {
+                Row(
+                    Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    RoundButton("Back", onClose) { Icon(Icons.AutoMirrored.Filled.ArrowBack, null, tint = Live.Text) }
+                    MonitorPill(status, Modifier.weight(1f))
+                    Pill("Live", onOpenLive, contentLabel = "Open Live mode")
+                }
+            }
+            ScreenVideo(
+                status,
+                Modifier.weight(1f).fillMaxWidth(),
+                onTap = if (landscape) ({ chrome = !chrome }) else null,
+            )
+            if (!landscape) {
+                Row(
+                    Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, top = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    MiniVisor(miniMood, level, Modifier.size(44.dp), blindfold = st.blindfold)
+                    Spacer(Modifier.width(12.dp))
+                    CaptionLine(caption, st.ask, Modifier.weight(1f))
+                }
+                Row(
+                    Modifier.fillMaxWidth().padding(horizontal = 24.dp, vertical = 16.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    HandsFreeButton(conversation, connected, askMic)
+                    MicOrb(connected, talk, level, askMic, size = 68.dp)
+                    Spacer(Modifier.size(52.dp))
+                }
+            }
         }
-        Row(
-            Modifier.fillMaxWidth().padding(horizontal = 24.dp, vertical = 16.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween,
-        ) {
-            HandsFreeButton(conversation, connected, askMic)
-            MicOrb(connected, talk, level, askMic, size = 68.dp)
-            Spacer(Modifier.size(52.dp))
+        if (landscape) {
+            // Over the stream: translucent backings, opaque text. The cutout and the (hidden) bars' places
+            // are kept clear, ignoring visibility so a swipe that shows the bars doesn't move the controls.
+            Box(
+                Modifier.fillMaxSize()
+                    .windowInsetsPadding(WindowInsets.displayCutout.union(WindowInsets.systemBarsIgnoringVisibility))
+                    .padding(12.dp),
+            ) {
+                Fade(chrome, Modifier.align(Alignment.TopStart)) {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        RoundButton("Back", onClose, fill = Scrim) {
+                            Icon(Icons.AutoMirrored.Filled.ArrowBack, null, tint = Live.Text)
+                        }
+                        MonitorPill(status, fill = Scrim, onMenu = { menuOpen = it })
+                    }
+                }
+                Fade(chrome, Modifier.align(Alignment.TopEnd)) {
+                    Pill("Live", onOpenLive, fill = Scrim, contentLabel = "Open Live mode")
+                }
+                // The voice controls, in the right thumb's reach. The orb never hides; hands-free stays while on.
+                Column(
+                    Modifier.align(Alignment.BottomEnd),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    Fade(chrome || conversation) {
+                        HandsFreeButton(conversation, connected, askMic, size = 48.dp, idleFill = Scrim)
+                    }
+                    MicOrb(connected, talk, level, askMic, size = 60.dp, idleAlpha = 0.8f)
+                }
+                // What was heard and said. A live caption and a pending Yes/No never hide; the idle hint does.
+                val pinned = caption != null && caption.kind == CaptionKind.AWAITING
+                Fade(
+                    caption != null || chrome,
+                    Modifier.align(Alignment.BottomCenter).padding(horizontal = 92.dp).widthIn(max = 520.dp),
+                ) {
+                    Row(
+                        Modifier.clip(RoundedCornerShape(18.dp))
+                            .background(Color.Black.copy(alpha = if (pinned) 0.72f else 0.55f))
+                            .padding(start = 8.dp, end = 14.dp, top = 8.dp, bottom = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        MiniVisor(miniMood, level, Modifier.size(30.dp), blindfold = st.blindfold)
+                        Spacer(Modifier.width(10.dp))
+                        CaptionLine(caption, st.ask)
+                    }
+                }
+            }
         }
     }
 }
+
+/** Landscape hides the status and navigation bars (a swipe from an edge shows them for a moment). */
+@Composable
+private fun Immersive(on: Boolean) {
+    val view = LocalView.current
+    val window = LocalActivity.current?.window ?: return
+    DisposableEffect(on, window) {
+        val bars = WindowCompat.getInsetsController(window, view)
+        if (on) {
+            bars.systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+            bars.hide(WindowInsetsCompat.Type.systemBars())
+        }
+        onDispose { if (on) bars.show(WindowInsetsCompat.Type.systemBars()) }
+    }
+}
+
+/** Fades in and out; gone means gone, so a hidden control can't be tapped or focused. */
+@Composable
+private fun Fade(visible: Boolean, modifier: Modifier = Modifier, content: @Composable () -> Unit) {
+    AnimatedVisibility(visible, modifier, enter = fadeIn(tween(180)), exit = fadeOut(tween(180))) { content() }
+}
+
+/** The backing of a control over the stream: dark enough for white on a white PC screen, the stream still shows. */
+private val Scrim = Color.Black.copy(alpha = 0.45f)
+private const val CHROME_MS = 4_000L
 
 /**
  * Keeps the PC's screen streaming while [active] and the app is in the foreground. ON_STOP (the app goes to
@@ -202,10 +331,17 @@ internal fun WatchScreen(active: Boolean, monitor: String? = null) {
 
 /**
  * The stream itself: the video fits the space with its own shape, pinch zooms, one finger pans the zoomed
- * picture, and a double tap zooms in or back out. A wait, an error or a stop shows over it.
+ * picture, and a double tap zooms in or back out; a single tap calls [onTap]. A wait, an error or a stop shows
+ * over it.
  */
 @Composable
-internal fun ScreenVideo(status: ScreenStream.Status, modifier: Modifier = Modifier, onExpand: (() -> Unit)? = null) {
+internal fun ScreenVideo(
+    status: ScreenStream.Status,
+    modifier: Modifier = Modifier,
+    onExpand: (() -> Unit)? = null,
+    onTap: (() -> Unit)? = null,
+) {
+    val tapNow by rememberUpdatedState(onTap)
     val density = LocalDensity.current
     var box by remember { mutableStateOf(IntSize.Zero) }
     val vw = status.width.takeIf { it > 0 } ?: 16
@@ -221,8 +357,13 @@ internal fun ScreenVideo(status: ScreenStream.Status, modifier: Modifier = Modif
                     vp = vpNow.zoom(zoom, centroid.x, centroid.y, pan.x, pan.y)
                 }
             }
-            .pointerInput(Unit) { detectTapGestures(onDoubleTap = { vp = vpNow.toggle(it.x, it.y) }) }
-            .semantics { contentDescription = "The PC's screen, live. Pinch to zoom." },
+            .pointerInput(Unit) {
+                detectTapGestures(onTap = { tapNow?.invoke() }, onDoubleTap = { vp = vpNow.toggle(it.x, it.y) })
+            }
+            .semantics {
+                contentDescription = "The PC's screen, live. Pinch to zoom."
+                if (onTap != null) onClick(label = "Show or hide the controls") { onTap(); true }
+            },
     ) {
         Box(
             Modifier.fillMaxSize().graphicsLayer {
@@ -304,13 +445,19 @@ private class SurfaceLink : TextureView.SurfaceTextureListener {
 
 /** The monitor being shown; a tap picks another when the PC has more than one. */
 @Composable
-private fun MonitorPill(status: ScreenStream.Status, modifier: Modifier = Modifier) {
+private fun MonitorPill(
+    status: ScreenStream.Status,
+    modifier: Modifier = Modifier,
+    fill: Color = Live.Surface,
+    onMenu: (Boolean) -> Unit = {},
+) {
     var open by remember { mutableStateOf(false) }
+    LaunchedEffect(open) { onMenu(open) }
     val many = status.monitors.size > 1
     val name = status.monitor.ifEmpty { "PC screen" }
     Box(modifier, contentAlignment = Alignment.Center) {
         Row(
-            Modifier.clip(CircleShape).background(Live.Surface)
+            Modifier.clip(CircleShape).background(fill)
                 .then(if (many) Modifier.clickable(onClickLabel = "Choose a monitor") { open = true } else Modifier)
                 .padding(horizontal = 14.dp, vertical = 9.dp),
             verticalAlignment = Alignment.CenterVertically,
@@ -412,7 +559,14 @@ internal fun Pill(
  * while it listens (hands-free too) sends what it heard. Without the microphone permission it asks first.
  */
 @Composable
-internal fun MicOrb(enabled: Boolean, talk: Talk?, level: Float, askMic: (() -> Unit) -> Unit, size: Dp = 64.dp) {
+internal fun MicOrb(
+    enabled: Boolean,
+    talk: Talk?,
+    level: Float,
+    askMic: (() -> Unit) -> Unit,
+    size: Dp = 64.dp,
+    idleAlpha: Float = 1f,
+) {
     val on = talk != null
     val enabledNow by rememberUpdatedState(enabled)
     val talkNow by rememberUpdatedState(talk)
@@ -479,7 +633,7 @@ internal fun MicOrb(enabled: Boolean, talk: Talk?, level: Float, askMic: (() -> 
                 when {
                     !enabled && !on -> Live.Raised
                     on -> Live.Accent.copy(alpha = 0.9f + 0.1f * onness)
-                    else -> Live.Accent
+                    else -> Live.Accent.copy(alpha = idleAlpha)
                 },
                 r,
             )
@@ -490,12 +644,18 @@ internal fun MicOrb(enabled: Boolean, talk: Talk?, level: Float, askMic: (() -> 
 
 /** Hands-free on or off: a live conversation that listens again after each reply. */
 @Composable
-internal fun HandsFreeButton(conversation: Boolean, enabled: Boolean, askMic: (() -> Unit) -> Unit, size: Dp = 52.dp) {
+internal fun HandsFreeButton(
+    conversation: Boolean,
+    enabled: Boolean,
+    askMic: (() -> Unit) -> Unit,
+    size: Dp = 52.dp,
+    idleFill: Color = Live.Surface,
+) {
     RoundButton(
         if (conversation) "Turn hands-free off" else "Go hands-free",
         { if (conversation) Remote.stopConversation() else askMic { Remote.startConversation() } },
         size = size,
-        fill = if (conversation) Live.Accent else Live.Surface,
+        fill = if (conversation) Live.Accent else idleFill,
         enabled = enabled || conversation,
     ) {
         WaveGlyph(if (enabled || conversation) Color.White else Live.Faint, Modifier.size(size * 0.42f))
