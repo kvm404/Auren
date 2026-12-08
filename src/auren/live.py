@@ -65,6 +65,13 @@ _PHRASES = {
     "type_text": "Typing",
     "press_keys": "Pressing {keys}",
     "confirm_action": "Doing it",
+    # No placeholders: what is remembered (a secret's name or value) stays out of the state and the log.
+    "memory_search": "Checking my memory",
+    "memory_secret": "Checking my memory",
+    "memory_save": "Remembering that",
+    "memory_forget": "Forgetting that",
+    "memory_pin": "Remembering that",
+    "memory_remind": "Setting a reminder",
 }
 
 
@@ -91,7 +98,9 @@ SCREEN_KINDS = {"click_at": "click", "drag_at": "mouse", "scroll_at": "mouse", "
                 "press_keys": "keyboard"}
 NO_NOTICE = {"system_state", "system_lookup", "system_info", "list_agents", "read_agent", "job_status",
              "browser_read", "browser_scroll", "browser_bookmarks", "recent_downloads", "look_at_screen",
-             "screenshot", "volume", "brightness", "notify", "lock_screen"}
+             "screenshot", "volume", "brightness", "notify", "lock_screen",
+             "memory_search", "memory_secret", "memory_save", "memory_forget", "memory_pin",
+             "memory_remind"}
 
 
 def notice_kind(tool: str) -> str | None:

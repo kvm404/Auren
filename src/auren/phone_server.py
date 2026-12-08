@@ -10,7 +10,9 @@ phone are closed (code 4401).
     GET  /v1/inbox?after=N         what Auren sent to the phone after item N (the cursor)
     GET  /v1/inbox/{id}/file       an inbox item's image or file
     POST /v1/share                 from the phone's share sheet: ask Auren, the PC's clipboard, or open on the PC
-    WS   /v1/ws                    the live link: state, replies, the inbox; requests, the microphone, Stop
+    WS   /v1/ws                    the live link: state, replies, the inbox, a turn's steps; requests, the
+                                   microphone, Stop; the desk (jobs, reminders, routines, memory) and history
+    WS   /v1/screen?monitor=&maxSize=   the PC's screen, live (screen_stream.py): one phone at a time, none under Blindfold
 
 There is no cleartext: the certificate is self-signed (phone.cert) and the app trusts only its fingerprint,
 which it got from the pairing QR code. The server is never on 0.0.0.0: `supervise` binds it to `tailscale ip -4`
@@ -29,6 +31,7 @@ import json
 import logging
 import mimetypes
 import os
+import re
 import socket
 import subprocess
 import sys
@@ -44,8 +47,8 @@ from starlette.responses import FileResponse, JSONResponse, Response
 from starlette.routing import Route, WebSocketRoute
 from starlette.websockets import WebSocket, WebSocketDisconnect
 
-from . import phone
-from .config import STATE_FILE
+from . import config, phone, screen_stream
+from .config import STATE_DIR, STATE_FILE
 
 log = logging.getLogger("auren")
 WATCH = 5.0                 # seconds between looks at the addresses (Wi-Fi changed, Tailscale came up)
@@ -63,14 +66,47 @@ REPLY_TTL = 600             # seconds a reply is kept for a phone that lost its 
 REPLIES = 200
 STATE_FIELDS = ("state", "detail", "since", "brain", "safety", "voice", "voiceName", "origin", "awaiting", "question", "until",
                 "ask", "transcript", "reply", "silent", "tool", "remind", "fresh",
-                "mode", "effort", "codexEffort", "codexModel")      # the brain settings the app shows and sets
+                "mode", "effort", "codexEffort", "codexModel",      # the brain settings the app shows and sets
+                "blindfold", "proactivePaused", "sessionId", "memoryEnabled")   # shown, never set from the phone
+DESK_STATE_FIELDS = ("state", "brain", "safety", "voice", "voiceName", "origin",
+                     "mode", "effort", "codexEffort", "codexModel",
+                     "blindfold", "proactivePaused", "sessionId", "memoryEnabled")
 # What the app may change, as auren-ctl commands (the bar panel's Brain page). Not safety: a lost phone mustn't be
-# able to turn off the questions Auren asks before risky actions.
+# able to turn off the questions Auren asks before risky actions. Nor Blindfold.
 SETTINGS = ("brain", "effort", "codex-effort")
+# What the app can ask for beyond the basics above (hello's `caps`): an older PC has none, and the app hides those pages.
+CAPS = ["activity", "desk", "memory", "history", "routines"] + ([] if config.MAC else ["screen"])
+# Requests that run something once: a resend with the same id gets the first one's status (`duplicate`).
+ONCE = ("ask", "talk.start", "answer", "routine.run", "memory.pin", "memory.delete", "memory.toggle")
+HISTORY_FILE = STATE_DIR / "history.jsonl"
+HISTORY_TAIL = 4 * 1024 * 1024  # the most of history.jsonl read for a phone's history (its newest lines)
+HISTORY_MAX = 50
+DESK_JOBS = DESK_REMINDERS = 20
+DESK_ROUTINES = 30
+FACT_ID = re.compile(r"[A-Za-z0-9_-]{1,64}")
 
 
 class TooBig(Exception):
     pass
+
+
+# Messages other modules answer (focus.py, phone_features.py): type -> async fn(hub, conn, msg) -> the ack or None.
+# A module registers its own with @handles at import; the Hub tries these before "unknown message".
+HANDLERS: dict = {}
+# Called with (hub, conn) once a phone has its hello: a module sends that phone what it should know at once.
+ON_CONNECT: list = []
+# Called with (hub, conn, on) when a phone reports its Phone control (control.ready): focus.py's tamper check.
+ON_CONTROL: list = []
+# Called with (hub, conn) once a phone's socket has closed and left hub.conns: focus.py's 2-minute tamper clock.
+ON_DISCONNECT: list = []
+
+
+def handles(*kinds: str):
+    def register(fn):
+        for k in kinds:
+            HANDLERS[k] = fn
+        return fn
+    return register
 
 
 async def _read_body(request: Request, limit: int) -> bytes:
@@ -100,6 +136,8 @@ class Conn:
         self.out: asyncio.Queue[dict | None] = asyncio.Queue(maxsize=1000)
         self.audio: asyncio.Queue | None = None      # the listen this phone feeds, if any
         self.close_code = 1000
+        self.control = False                        # its accessibility service is on: Auren can use the phone
+        self.since = time.monotonic()
 
     def send(self, msg: dict) -> None:
         try:
@@ -136,6 +174,9 @@ class Hub:
         self._devices_stamp = self._stamp(phone.DEVICES)
         self._inbox_stamp = self._stamp(phone.INBOX)
         self._flush = False
+        self._seq = 0                                       # turn.activity's order, across turns
+        self.screen = screen_stream.ScreenHub(daemon)       # the one /v1/screen stream
+        self._controls: dict[str, asyncio.Future] = {}     # phone actions waiting for their result, by id
 
     # --- what the daemon calls ----------------------------------------------------------------
 
@@ -156,7 +197,28 @@ class Hub:
             st = {"state": getattr(self.daemon, "state", "starting")}
         out = {k: st[k] for k in STATE_FIELDS if k in st}
         out["origin"] = self.daemon._origin()
+        if sid := self.session_id():           # the daemon's own, newer than a state file not yet rewritten
+            out["sessionId"] = sid
         return out
+
+    def desk_snapshot(self) -> dict:
+        """Sanitized PC state for Desk Hub: omits live desk/other-phone transcript, reply, detail, and question."""
+        snap = self.snapshot()
+        return {k: snap[k] for k in DESK_STATE_FIELDS if k in snap}
+
+    def session_id(self) -> str:
+        """The conversation the PC is in now: a fresh one (Fresh, a restart) has a new id."""
+        return str(getattr(self.daemon, "session_id", "") or "")
+
+    def activity(self, turn, step_id: str, phase: str, label: str, tool: str = "") -> None:
+        """One step of a phone turn's work (phase start, done or switch), to that phone only. Not kept for a
+        reconnect: the reply is what counts; steps are for watching it happen."""
+        self._seq += 1
+        msg = {"type": "turn.activity", "id": turn.id, "seq": self._seq, "stepId": step_id, "phase": phase,
+               "label": str(label)[:160], "tool": str(tool)[:64], "at": time.time()}
+        for c in list(self.conns):
+            if c.device["id"] == turn.device:
+                c.send(msg)
 
     def reply(self, turn, text: str) -> None:
         """A phone turn's answer, to that phone only; kept a while, for a phone that reconnects without it."""
@@ -184,8 +246,9 @@ class Hub:
             self.replies.popitem(last=False)
 
     def resume(self, conn: Conn, ids: list) -> None:
-        """A reconnected phone names the requests it still waits for: each gets its reply, or "lost" when the
-        PC has neither the reply nor the turn any more (so the phone never waits forever)."""
+        """A reconnected phone names the requests it still waits for: each gets its reply, or "lost" when
+        the PC has neither the reply nor the turn any more (a turn still running gets no message: its reply
+        will come later)."""
         self._expire()
         dev = conn.device["id"]
         for rid in [str(i)[:64] for i in ids if i][:100]:
@@ -195,12 +258,69 @@ class Hub:
             elif key not in self.inflight and not self.daemon.open_turn(dev, rid):
                 conn.send({"type": "lost", "id": rid})
 
+    async def control(self, action: dict, timeout: float) -> dict:
+        """One phone action (hands/android.py) on the phone that can take it: the newest connected one whose
+        accessibility service is on. Its answer: {ok, screen, items} or {ok: false, error}."""
+        able = sorted((c for c in self.conns if c.control), key=lambda c: c.since)
+        if not able:
+            if self.conns:
+                return {"ok": False, "error": "phone control is off: on the phone, open Auren's Settings and turn on "
+                                              "Phone control (Android's Accessibility settings, Auren)"}
+            return {"ok": False, "error": "the phone isn't connected: turn on Phone control in the Auren app (it then stays "
+                                          "connected), or open the app, and check it reaches the PC"}
+        conn = able[-1]
+        rid = uuid.uuid4().hex[:12]
+        fut = asyncio.get_running_loop().create_future()
+        self._controls[rid] = fut
+        conn.send({"type": "control", "id": rid, **action})
+        try:
+            return await asyncio.wait_for(fut, timeout)
+        except TimeoutError:
+            return {"ok": False, "error": f"the phone didn't answer in {timeout:.0f} s"}
+        finally:
+            self._controls.pop(rid, None)
+
+    def _control_result(self, msg: dict) -> None:
+        fut = self._controls.get(str(msg.get("id") or ""))
+        if fut and not fut.done():
+            fut.set_result(msg)
+
+    async def call(self, op: str, args: dict | None = None, timeout: float = 10.0, device: str = "") -> dict:
+        """Ask the phone something (`phone.req` {id, op, args}) and wait for its `phone.res` {id, ok, ...}: the
+        newest connected phone, or `device`'s. Answers {ok: false, error} when no phone is there or it's silent."""
+        conns = sorted((c for c in self.conns if not device or c.device["id"] == device), key=lambda c: c.since)
+        if not conns:
+            return {"ok": False, "error": "the phone isn't connected: open the Auren app, or turn on Phone control "
+                                          "so it stays connected"}
+        rid = uuid.uuid4().hex[:12]
+        fut = asyncio.get_running_loop().create_future()
+        self._controls[rid] = fut
+        conns[-1].send({"type": "phone.req", "id": rid, "op": op, "args": args or {}})
+        try:
+            return await asyncio.wait_for(fut, timeout)
+        except TimeoutError:
+            return {"ok": False, "error": f"the phone didn't answer in {timeout:.0f} s"}
+        finally:
+            self._controls.pop(rid, None)
+
     def broadcast(self, msg: dict) -> None:
         for c in list(self.conns):
             c.send(msg)
 
+    def offer_screen(self, action: str, monitor: str = "", device: str = "") -> int:
+        """Auren offers to show the PC's screen (or to stop): `screen.offer` to `device`'s phone only when
+        `device` is specified, or to every phone when no device was named."""
+        msg = {"type": "screen.offer", "id": uuid.uuid4().hex[:12], "action": action, "monitor": monitor}
+        conns = [c for c in self.conns if c.device["id"] == device] if device else list(self.conns)
+        for c in conns:
+            c.send(msg)
+        if action == "stop":
+            self.screen.stop_all("Auren stopped sharing the screen")
+        return len(conns)
+
     def close_all(self, code: int = 1012) -> None:
         """The server is stopping or moving: every phone's socket closes (it reconnects)."""
+        self.screen.stop_all("the PC's phone server stopped")
         for c in list(self.conns):
             c.close_code = code
             with contextlib.suppress(asyncio.QueueFull):
@@ -235,19 +355,22 @@ class Hub:
         """One message from a phone. Returns the ack (None: nothing to answer)."""
         kind, rid, dev = msg.get("type"), str(msg.get("id") or "")[:64], conn.device
         key = self._key(dev, rid)
-        if kind in ("ask", "talk.start", "answer"):
+        acquired = False
+        if kind in ONCE:
             if (before := self._again(key)) is not None:
                 # A resend means the phone missed the ack, so it may have missed the reply too: send that
                 # (or "lost") now rather than leave it waiting for the next reconnect.
-                if kind != "answer":
+                if kind in ("ask", "talk.start", "routine.run"):
                     self.resume(conn, [rid])
                 return {"type": "ack", "id": rid, "status": before, "duplicate": True}
             if key:
                 self.inflight.add(key)          # taken now, before anything awaits: a retry can't run it again
+                acquired = True
         try:
             return await self._request(conn, msg, kind, rid, dev, key)
         finally:
-            self.inflight.discard(key)
+            if acquired:
+                self.inflight.discard(key)
 
     async def _request(self, conn: Conn, msg: dict, kind, rid: str, dev: dict, key: str) -> dict | None:
         d = self.daemon
@@ -268,6 +391,7 @@ class Hub:
             status = "cancelled"
         elif kind == "answer":
             # Bound to the question the phone showed: a yes kept from before a reconnect approves nothing new.
+            # A question sent as a fingerprint approval alert is approved only by the signed alert.action.
             status = d.yes_no(bool(msg.get("yes")), self._turn(rid, dev), "phone", str(msg.get("ask") or ""))
         elif kind == "voice.set":
             # The same setting as auren-ctl voice-name: the PC speaks with it, and the phone reads it from the state.
@@ -296,8 +420,32 @@ class Hub:
             for it in phone.items(after, 2 * phone.KEEP):
                 conn.send({"type": "inbox", "item": phone.shown(it)})
             return None
+        elif kind == "desk.get":
+            conn.send(await self.desk(rid))
+            return None
+        elif kind == "history.get":
+            conn.send(await self.history(rid, dev, msg.get("limit")))
+            return None
+        elif kind in ("memory.pin", "memory.delete", "memory.toggle"):
+            status = await self._memory(kind, msg)
+        elif kind == "routine.run":
+            status = await self._routine(rid, dev, msg)
+        elif kind == "control.ready":
+            conn.control = bool(msg.get("on"))
+            log.info("phone %s: phone control %s", dev["id"], "on" if conn.control else "off")
+            for hook in ON_CONTROL:
+                try:
+                    hook(self, conn, conn.control)
+                except Exception:  # noqa: BLE001 - one module's hook doesn't stop the others
+                    log.exception("phone control hook failed")
+            return None
+        elif kind in ("control.result", "phone.res"):
+            self._control_result(msg)
+            return None
         elif kind == "ping":
             return {"type": "pong", "id": rid}
+        elif kind in HANDLERS:
+            return await HANDLERS[kind](self, conn, msg)
         else:
             return {"type": "error", "id": rid, "error": f"unknown message {kind!r}"}
         if status == "ok" or status.startswith(("approved", "dropped")):
@@ -306,6 +454,67 @@ class Hub:
         if status == "busy":
             conn.send({"type": "busy", "id": rid, "owner": d._origin() or "desk"})
         return ack
+
+    # --- the desk: jobs, reminders, routines, memory ------------------------------------------------
+
+    async def desk(self, rid: str) -> dict:
+        """What the phone's desk page shows, read now (each part off the loop, at the same time)."""
+        settings = dict(getattr(self.daemon, "settings", None) or {})
+
+        async def soft(fn, default, *args):
+            try:
+                return await asyncio.to_thread(fn, *args)
+            except Exception:  # noqa: BLE001 - one part that can't be read leaves the rest
+                log.exception("phone desk: %s failed", fn.__name__)
+                return default
+
+        (available, jobs), reminders, routine_rows, mem = await asyncio.gather(
+            soft(desk_jobs, (False, [])), soft(desk_reminders, []), soft(routines, []),
+            soft(desk_memory, {"available": not config.MAC, "enabled": False, "facts": 0, "auto": 0,
+                               "toggles": {}, "core": [], "recent": []}, settings))
+        return {"type": "desk.snapshot", "id": rid, "observedAt": time.time(), "state": self.desk_snapshot(),
+                "jobsAvailable": available, "jobs": jobs, "reminders": reminders, "routines": routine_rows,
+                "memory": mem}
+
+    async def _memory(self, kind: str, msg: dict) -> str:
+        """Pin, unpin or delete a fact, or set one of the Memory page's toggles: the panel's own commands."""
+        if kind == "memory.toggle":
+            from .memory import page
+            key, on = str(msg.get("key") or ""), msg.get("on")
+            if key not in page.TOGGLES or not isinstance(on, bool):
+                return "error: toggle is one of " + ", ".join(page.TOGGLES) + ", on is true or false"
+            if config.MAC:
+                from . import memory
+                return f"error: {memory.UNAVAILABLE}"
+            line = f"memory set {key} {'on' if on else 'off'}"
+        else:
+            fid, on = str(msg.get("factId") or "").strip(), msg.get("on", True)
+            if not FACT_ID.fullmatch(fid) or not isinstance(on, bool):
+                return "error: which fact? give its factId"
+            line = f"memory {'delete' if kind == 'memory.delete' else 'pin' if on else 'unpin'} {fid}"
+        said = str(await self.daemon.command(line))
+        if said.startswith(("error", "usage", "unknown")):
+            return (said if said.startswith("error") else f"error: {said}")[:200]
+        return "ok"
+
+    async def _routine(self, rid: str, dev: dict, msg: dict) -> str:
+        """Run a saved routine (routines/<id>.md): asked as a turn, as the user would say it."""
+        stem = str(msg.get("routine") or "").strip()
+        found = await asyncio.to_thread(routine_title, stem)
+        if found is None:
+            return "error: no such routine"
+        if getattr(getattr(self.daemon, "tools", None), "blindfold", False):
+            return "error: Blindfold is on: routines don't run from the phone"
+        return self.daemon.phone_ask(self._turn(rid, dev), f'Run the routine "{found}" ({stem}.md).', routine=stem)
+
+    async def history(self, rid: str, dev: dict, limit) -> dict:
+        """This phone's own exchanges, newest last (secrets left out)."""
+        try:
+            n = max(1, min(HISTORY_MAX, int(limit or 20)))
+        except (TypeError, ValueError):
+            n = 20
+        items = await asyncio.to_thread(phone_history, dev["id"], n)
+        return {"type": "history.page", "id": rid, "sessionId": self.session_id(), "items": items}
 
     def audio(self, conn: Conn, data: bytes) -> None:
         """Microphone frames: only into the listen this phone started (another phone's frames are dropped)."""
@@ -321,12 +530,15 @@ class Hub:
         key = self._key(device, rid)
         if (before := self._again(key)) is not None:
             return {"status": before, "duplicate": True}
+        acquired = False
         if key:
             self.inflight.add(key)
+            acquired = True
         try:
             return await self._share_checked(device, rid, key, body)
         finally:
-            self.inflight.discard(key)
+            if acquired:
+                self.inflight.discard(key)
 
     async def _share_checked(self, device: dict, rid: str, key: str, body: dict) -> dict:
         kind, action = body.get("kind"), body.get("action")
@@ -435,6 +647,203 @@ class Hub:
             from . import integrations
             integrations._cache.pop("phone", None)
             asyncio.get_running_loop().create_task(self.daemon.phone_paired_changed())
+
+
+def _guard(even_when_off: bool = False):
+    """The saved secrets' values (memory/store.Guard), which nothing shown may hold."""
+    from . import memory
+    if config.MAC or (not even_when_off and not memory.enabled()):
+        return None
+    from .memory.store import reading
+    store = memory.open_store()
+    if not (store.root / "secrets.md").is_file():
+        return None
+    with reading(store.root):
+        return store.guard()
+
+
+def _secretive(*texts: str, guard=None) -> bool:
+    from .memory.index import secretive
+    return secretive(*texts, guard=guard)
+
+
+def desk_jobs() -> tuple[bool, list[dict]]:
+    """The herdr jobs Auren started, newest first, with each agent's status: (herdr answered, rows). A job
+    whose name looks like a secret is left out. A command's status isn't read (that's its screen): unknown."""
+    from .hands import herdr
+    from .proactive import events
+    try:
+        records = events.read_jobs()
+    except (OSError, ValueError):
+        return False, []
+    try:
+        statuses, available = events.agent_statuses(), True
+    except (herdr.HerdrError, OSError, KeyError, TypeError, ValueError):
+        statuses, available = {}, False
+    guard = _guard(even_when_off=True)
+    rows = []
+    for name, rec in records.items():
+        if not isinstance(rec, dict):
+            continue
+        folder = Path(str(rec.get("cwd") or "")).name[:80]
+        if _secretive(str(name), folder, guard=guard):
+            continue
+        agent = rec.get("kind")
+        status = statuses.get(rec.get("pane_id", ""), "gone" if available else "unknown") if agent else "unknown"
+        rows.append({"name": str(name)[:80], "kind": str(agent or "command")[:40], "status": str(status)[:40],
+                     "startedAt": _num(rec.get("started")) or 0.0, "folder": folder})
+    rows.sort(key=lambda r: r["startedAt"], reverse=True)
+    return available, rows[:DESK_JOBS]
+
+
+def desk_reminders() -> list[dict]:
+    """The reminders still open, soonest first (only read: never marked as said)."""
+    from . import memory
+    if config.MAC or not memory.enabled():
+        return []
+    from .memory.store import reading
+    from .proactive import scheduler
+    store = memory.open_store()
+    if not store.root.is_dir():
+        return []
+    with reading(store.root):
+        if not memory.enabled():
+            return []
+        guard = store.guard()
+        found = scheduler.reminders(store)
+    found = [r for r in found if not _secretive(r.text, guard=guard)]
+    found.sort(key=lambda r: r.when.timestamp())
+    return [{"id": r.id, "text": r.text, "due": r.due} for r in found[:DESK_REMINDERS]]
+
+
+def _routine_files() -> dict[str, Path]:
+    folder = config.ROUTINES_DIR
+    if not folder.is_dir():
+        return {}
+    root = folder.resolve()
+    out: dict[str, Path] = {}
+    for p in sorted(folder.glob("*.md"), key=lambda p: p.stem):
+        if p.is_symlink() or not p.is_file():
+            continue
+        try:
+            if p.resolve().parent != root:
+                continue
+        except OSError:
+            continue
+        out[p.stem] = p
+    return out
+
+
+def _routine_head(stem: str, text: str) -> tuple[str, str]:
+    """A routine's title (its first heading, else its file name) and its first other line."""
+    title, summary = "", ""
+    for line in text.splitlines():
+        line = line.strip()
+        if not line:
+            continue
+        if not title and line.startswith("#"):
+            title = line.lstrip("#").strip()
+        elif not summary and not line.startswith("#"):
+            summary = line
+        if title and summary:
+            break
+    return (title or stem)[:120], summary[:120]
+
+
+def routines() -> list[dict]:
+    """The saved routines, by file name: a title and a line each. The steps stay on the PC."""
+    guard = _guard(even_when_off=True)
+    out = []
+    for stem, path in list(_routine_files().items())[:DESK_ROUTINES]:
+        try:
+            text = path.read_text(errors="replace")[:20000]
+        except OSError:
+            continue
+        title, summary = _routine_head(stem, text)
+        if _secretive(stem, title, guard=guard):
+            continue
+        out.append({"id": stem, "title": title, "summary": "" if _secretive(summary, guard=guard) else summary})
+    return out
+
+
+def routine_title(stem: str) -> str | None:
+    """The title of the routine named `stem` (a file in the routines folder), None if there's no such one
+    or if its name or title contains a saved secret. Only a name from the folder's own listing counts."""
+    if not stem or "/" in stem or "\\" in stem or ".." in stem or "\0" in stem:
+        return None
+    path = _routine_files().get(stem)
+    if path is None:
+        return None
+    try:
+        title = _routine_head(stem, path.read_text(errors="replace")[:20000])[0]
+    except OSError:
+        return None
+    if _secretive(stem, title, guard=_guard(even_when_off=True)):
+        return None
+    return title
+
+
+def desk_memory(settings: dict) -> dict:
+    """The Memory page as the phone shows it: the switch, the toggles, how many facts, the core, the
+    recent saves. Not the folder's path, nor how many secrets there are."""
+    from .memory import page
+    try:
+        st = page.status(settings)
+    except (OSError, ValueError):
+        st = {"available": not config.MAC, "enabled": False, "toggles": {}}
+    out = {"available": bool(st.get("available")), "enabled": bool(st.get("enabled")),
+           "facts": int(st.get("facts") or 0), "auto": int(st.get("auto") or 0),
+           "toggles": dict(st.get("toggles") or {}), "core": [], "recent": []}
+    if out["enabled"]:
+        try:
+            out["core"] = page.core_facts()[:20]
+            out["recent"] = page.recent(15)
+        except (OSError, ValueError):          # page.Refused: turned off meanwhile
+            out["enabled"] = False
+    return out
+
+
+def _num(value) -> float | None:
+    try:
+        return float(value)
+    except (TypeError, ValueError):
+        return None
+
+
+def phone_history(device: str, limit: int) -> list[dict]:
+    """The newest `limit` exchanges this phone had (history.jsonl lines the daemon tagged with its device),
+    oldest first. An exchange that holds or speaks of a secret is left out."""
+    try:
+        with HISTORY_FILE.open("rb") as f:
+            size = f.seek(0, os.SEEK_END)
+            start = max(0, size - HISTORY_TAIL)
+            f.seek(start)
+            lines = f.read().split(b"\n")
+    except OSError:
+        return []
+    if start:
+        lines = lines[1:]                           # cut mid-line
+    guard = _guard(even_when_off=True)
+    out: list[dict] = []
+    for raw in reversed(lines):
+        if len(out) >= limit:
+            break
+        try:
+            rec = json.loads(raw)
+        except ValueError:
+            continue
+        if not isinstance(rec, dict) or rec.get("device") != device or rec.get("blindfold"):
+            continue
+        said, reply = str(rec.get("transcript") or ""), str(rec.get("reply") or "")
+        tools = [t for t in rec.get("tools") or [] if isinstance(t, str)] if isinstance(rec.get("tools"), list) else []
+        if "memory_secret" in tools or _secretive(said, reply, guard=guard):
+            continue
+        out.append({"id": str(rec.get("turnId") or ""), "at": _num(rec.get("at")) or 0.0,
+                    "transcript": said[:MAX_TEXT], "reply": reply[:2 * MAX_TEXT], "tools": tools[:50],
+                    "brain": str(rec.get("brain") or ""), "thinkS": _num(rec.get("think_s")),
+                    "sessionId": str(rec.get("sessionId") or "")})
+    out.reverse()
+    return out
 
 
 def shared_ask(kind: str, text: str, note: str) -> str:
@@ -568,11 +977,21 @@ def app(hub: Hub) -> Starlette:
             return
         await ws.accept()
         conn = Conn(ws, dev)
+        await asyncio.to_thread(phone.seen, dev["id"])
+        if not phone.authenticate(_bearer(ws.headers)):     # unpaired while that was written: it never joins
+            await ws.close(4401)
+            return
+        # hello is queued before the phone joins hub.conns: nothing (a Hub.call, a broadcast) reaches it first.
+        conn.send({"type": "hello", **where(), "device": dev, "inboxLast": phone.last_id(), "state": hub.snapshot(),
+                   "caps": CAPS, "sessionId": hub.session_id()})
         hub.conns.add(conn)
         _set_connected(hub)
-        await asyncio.to_thread(phone.seen, dev["id"])
         log.info("phone connected: %s (%s)", dev["name"], dev["id"])
-        conn.send({"type": "hello", **where(), "device": dev, "inboxLast": phone.last_id(), "state": hub.snapshot()})
+        for hook in ON_CONNECT:
+            try:
+                hook(hub, conn)
+            except Exception:  # noqa: BLE001 - one module's hook doesn't stop the phone connecting
+                log.exception("phone connect hook failed")
 
         async def writer():
             while (msg := await conn.out.get()) is not None:
@@ -623,16 +1042,31 @@ def app(hub: Hub) -> Starlette:
             hub.conns.discard(conn)
             _set_connected(hub)
             log.info("phone disconnected: %s", dev["id"])
+            for hook in ON_DISCONNECT:
+                try:
+                    hook(hub, conn)
+                except Exception:  # noqa: BLE001 - one module's hook doesn't stop the others
+                    log.exception("phone disconnect hook failed")
             with contextlib.suppress(asyncio.QueueFull):
                 conn.out.put_nowait(None)
             # Let the writer flush what's queued (a "revoked") and close; a gone phone fails it at once.
             with contextlib.suppress(Exception):
                 await asyncio.wait_for(out, 2)
             out.cancel()
-            # The same phone may be back already (on a new socket, recording again): only a phone that's really
-            # gone takes its listen down with it.
-            if not any(c.device["id"] == dev["id"] for c in hub.conns):
+            # The same phone may be back already (on a new socket): cancel if this closed socket owned the live listen,
+            # or if no socket for this device remains.
+            owns_listen = bool(conn.audio is not None and getattr(hub.daemon, "listening", None) is not None
+                               and hub.daemon.listening.audio is conn.audio)
+            if owns_listen or not any(c.device["id"] == dev["id"] for c in hub.conns):
                 await hub.daemon.phone_gone(dev["id"])
+
+    async def screen_endpoint(ws: WebSocket) -> None:
+        token = _bearer(ws.headers)
+        dev = phone.authenticate(token)
+        if not dev:
+            await ws.send_denial_response(unauthorized())
+            return
+        await hub.screen.serve(ws, dev, token)
 
     return Starlette(routes=[
         Route("/v1/hello", hello),
@@ -641,6 +1075,7 @@ def app(hub: Hub) -> Starlette:
         Route("/v1/inbox/{item:int}/file", inbox_file),
         Route("/v1/share", share, methods=["POST"]),
         WebSocketRoute("/v1/ws", ws_endpoint),
+        WebSocketRoute("/v1/screen", screen_endpoint),
     ])
 
 
@@ -722,7 +1157,8 @@ class _Running:
     """One uvicorn server over the sockets of the addresses it was started for."""
 
     def __init__(self, hub: Hub, socks: list[socket.socket], certfile: Path, keyfile: Path):
-        config = uvicorn.Config(app(hub), log_level="warning", lifespan="off", ws_max_size=1 << 20,
+        # 8 MiB: a photos.latest phone.res (the phone keeps it under 6 MiB) fits in one message.
+        config = uvicorn.Config(app(hub), log_level="warning", lifespan="off", ws_max_size=8 << 20,
                                 ws_ping_interval=20, ws_ping_timeout=20, access_log=False,
                                 ssl_certfile=str(certfile), ssl_keyfile=str(keyfile), timeout_graceful_shutdown=2)
         self.hub, self.socks, self.server = hub, socks, _Server(config)
@@ -831,3 +1267,7 @@ async def supervise(daemon) -> None:
             daemon.phone = None
         with contextlib.suppress(OSError):
             _write_status(False, port=port, why="the phone server stopped")
+
+
+# Modules that answer their own phone messages (HANDLERS, ON_CONNECT): imported last, they register at import.
+from . import focus, phone_features  # noqa: E402,F401

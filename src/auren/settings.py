@@ -155,6 +155,11 @@ KEYS = [
         "How much Auren asks before a risky action: ask (every time), task (once per task: a yes covers the rest of it), "
         "free (auto: windows and files just run; sending, publishing, root, packages, secrets, buying and wiping still ask) "
         "or never (full access: nothing asks)"),
+    Key("safety.phone_key", "safety.phone_key", True, _boolean,
+        "While you are away from the PC, a question Auren asks also goes to the phone, approved there with your fingerprint: true or false"),
+    Key("blindfold.enabled", "blindfold", False, _boolean,
+        "Blindfold mode, only for the blindfold test: silent, no questions (approval level never), works only in the "
+        "focused window, and the bar shows green or red (see docs/blindfold.md)"),
     Key("integrations.herdr", "integrations.herdr", "auto", _switch,
         "Coding agents and commands in herdr tabs: auto (if herdr is installed), true or false. Without it, commands run in the background"),
     Key("integrations.browser", "integrations.browser", "auto", _switch,
@@ -167,6 +172,10 @@ KEYS = [
         "Port of the phone remote's server (on the Tailscale and Wi-Fi/LAN addresses): 1024 to 65535"),
     Key("phone.lan", "phone.lan", True, _boolean,
         "Let the phone reach the PC over the same Wi-Fi/LAN (private addresses only), not just Tailscale: true or false"),
+    Key("phone.alerts", "phone.alerts", True, _boolean,
+        "While you are away from the PC, send what Auren would say (an agent or command finished, a reminder) to the phone as a notification: true or false"),
+    Key("phone.away_after", "phone.away_after", 300, _number(60, 3600, whole=True),
+        "Seconds without keyboard or mouse input (or a locked screen) before you count as away, for phone alerts: 60 to 3600"),
     Key("browser.name", "browser.name", "auto", _name,
         "Browser for the browser tools: auto (a connected one, preferring your default browser), or chrome, chromium, brave, helium, edge, vivaldi"),
     Key("browser.profile", "browser.profile", "auto", _name,
@@ -177,6 +186,18 @@ KEYS = [
         "Folders that hold your projects; empty: the usual ones that exist (~/Projects, ~/Code, ~/src, ...)"),
     Key("agents.default", "agents.default", "auto", _name,
         "Coding agent for big jobs: auto (Omarchy's default agent, else the first installed), or codex, claude, opencode, ..."),
+    Key("memory.enabled", "memory.enabled", True, _boolean,
+        "Remember things about you across conversations (false: Auren as it was, nothing read or saved; Linux only)"),
+    Key("memory.extract", "memory.extract", True, _boolean, "Pick up things worth remembering from conversations on its own: after 5 quiet minutes and before a fresh conversation, a one-off Haiku call reads the new exchanges"),
+    Key("proactive.briefing", "proactive.briefing", True, _boolean, "A short spoken summary at the first session of the day and after 4 hours away (needs memory on)"),
+    Key("proactive.interrupts", "proactive.interrupts", True, _boolean,
+        "Speak up when a reminder is due, an agent job finishes, the battery runs low or an update is ready (needs memory on)"),
+    Key("proactive.heartbeat", "proactive.heartbeat", False, _boolean,
+        "Every few minutes, one cheap model call: is anything worth saying? (spends your Claude allowance; needs memory on)"),
+    Key("proactive.heartbeat_minutes", "proactive.heartbeat_minutes", 30, _number(5, 240, whole=True),
+        "Minutes between heartbeat checks: 5 to 240"),
+    Key("proactive.daily_cap", "proactive.daily_cap", 3, _number(0, 20, whole=True),
+        "At most this many unprompted remarks a day: 0 to 20"),
 ]
 
 
@@ -250,14 +271,40 @@ def _unknown(doc: dict, prefix: str = "") -> list[str]:
     return out
 
 
+def memory_on(doc: Any) -> tuple[bool, str | None]:
+    """memory.enabled as the one strict reader has it (the daemon's settings and memory.enabled() alike):
+    not set, on; a TOML true or false, that; anything else (`memory = false`, `enabled = 1`, "true"), off,
+    with what was wrong. `doc` is a parsed config.toml, or None for one that can't be read (off too)."""
+    if doc is None:
+        return False, "config.toml can't be read: memory is off"
+    if "memory" not in doc:
+        return True, None
+    section = doc["memory"]
+    if not isinstance(section, dict):
+        return False, "memory isn't a table: memory is off"
+    if "enabled" not in section:
+        return True, None
+    value = _plain(section["enabled"])
+    if not isinstance(value, bool):
+        return False, f"memory.enabled = {value!r} isn't true or false: memory is off"
+    return value, None
+
+
 def read(text: str) -> tuple[dict, list[str]]:
-    """The settings in a config.toml (defaults for what's missing or wrong) and what was wrong."""
+    """The settings in a config.toml (defaults for what's missing or wrong) and what was wrong. Memory is
+    off when the file can't be read or memory.enabled isn't a TOML true or false (memory_on)."""
     try:
         doc = tomlkit.parse(text).unwrap()
     except tomlkit.exceptions.TOMLKitError as e:
-        return defaults(), [f"config.toml can't be read ({e}): using the defaults"]
+        values = defaults()
+        values["memory.enabled"] = False
+        return values, [f"config.toml can't be read ({e}): using the defaults, with memory off"]
     values, problems = defaults(), []
     for k in KEYS:
+        if k.flat == "memory.enabled":
+            values[k.flat], problem = memory_on(doc)
+            problems += [problem] if problem else []
+            continue
         try:
             raw = _lookup(doc, k.path)
         except KeyError:
@@ -483,7 +530,8 @@ def _update(doc: tomlkit.TOMLDocument, values: dict) -> None:
             if section not in doc:
                 doc.add(section, tomlkit.table())
             target = doc[section]
-        if _plain(target.get(name)) != value:
+        old = _plain(target.get(name))
+        if type(old) is not type(value) or old != value:     # 1 isn't True: it is written as true
             target[name] = _item(value)
 
 
@@ -515,10 +563,14 @@ def set_value(path: str, raw: str) -> Any:
 # --- auren config ----------------------------------------------------------------------------------
 
 def _tell_daemon() -> str:
+    """The daemon's reply to reload: it applies the file at once, or after the answer in progress (and says
+    so: it doesn't wait for it). "" if no daemon is running."""
     from .ctl import send
 
     try:
-        return send("reload", timeout=5)
+        return send("reload", timeout=30)
+    except TimeoutError:
+        return "Auren didn't answer: it reads the file again when it restarts, or at the next reload"
     except OSError:
         return ""
 

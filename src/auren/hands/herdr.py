@@ -173,8 +173,10 @@ class Job:
     pane_id: str
     cwd: str
     kind: str | None = None          # agent kind, or None for a plain command
-    task: str = ""
+    task: str = ""                   # the last task Auren gave it (a follow-up replaces the first)
     started: float = field(default_factory=time.time)
+    asked: float = 0.0               # when Auren last gave it work, whose finish is told once
+                                     # (proactive/events.py); what the user types to it themselves leaves it
 
 
 def _load_jobs() -> dict[str, Job]:
@@ -478,10 +480,21 @@ def read_agent(agent: str, hint: str = "", lines: int = 80) -> str:
     return f"{a.describe()}\n---\n" + "\n".join(text.splitlines()[-lines:])
 
 
+def _mark_asked(pane_id: str, text: str) -> None:
+    """Auren gave its own job work it will tell the result of once it finishes (proactive/events.py)."""
+    all_jobs = _load_jobs()
+    for j in all_jobs.values():
+        if j.pane_id == pane_id:
+            j.asked, j.task = time.time(), text
+            _save_jobs(all_jobs)
+            return
+
+
 def prompt_agent(agent: str, text: str, hint: str = "", wait: bool = True, timeout_s: int = 600,
                  show: bool = False) -> dict:
     """Send a prompt to a running agent. With wait, return its reply once it settles. show: switch the
-    user's view to the agent first."""
+    user's view to the agent first. A prompt to an Auren job whose reply isn't returned here is marked,
+    so its finish is told later."""
     a = resolve(agent, hint)
     if a.status == "blocked":
         return {"agent": a.describe(), "status": "blocked",
@@ -495,10 +508,13 @@ def prompt_agent(agent: str, text: str, hint: str = "", wait: bool = True, timeo
         r = herdr(*args, timeout=timeout_s + 30)
     except HerdrError as e:
         if e.code in ("timeout", "agent_prompt_stalled"):
+            _mark_asked(a.pane_id, text)
             return {"agent": a.describe(), "status": e.code, "note": "the prompt may have been delivered; do not resend blindly",
                     "screen": "\n".join(screen(a.pane_id, 40).splitlines()[-25:])} | ({"view": view} if view else {})
         raise
     status = r.get("agent", {}).get("agent_status", "submitted")
+    if not (wait and status in ("idle", "done")):          # a reply returned here is told in Auren's answer
+        _mark_asked(a.pane_id, text)
     out = {"agent": a.describe(), "status": status} | ({"view": view} if view else {})
     if wait:
         full = screen(a.pane_id, 200)

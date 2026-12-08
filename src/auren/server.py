@@ -49,12 +49,12 @@ def offered() -> list[str]:
         with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as s:
             s.settimeout(5)
             s.connect(SOCKET)
-            s.sendall(b'{"list": true}\n')
+            s.sendall(json.dumps({"list": True, "session": SESSION}).encode() + b"\n")
             with s.makefile("rb") as f:
                 names = json.loads(f.readline())["tools"]
         return [n for n in names if n in tools.TOOLS]
     except (OSError, ValueError, KeyError):
-        return list(tools.TOOLS)
+        return [n for n in tools.TOOLS if n not in tools._memory_off()]
 
 
 def _register(name: str) -> None:

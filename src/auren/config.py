@@ -3,7 +3,7 @@
 Every path Auren uses comes from here, following the XDG base directories:
 
     CONFIG_DIR   ~/.config/auren          config.toml, secrets, routines, the user's own vocabulary
-    STATE_DIR    ~/.local/state/auren     history, log, herdr jobs, confirmations
+    STATE_DIR    ~/.local/state/auren     history, log, herdr jobs, confirmations, memory
     CACHE_DIR    ~/.cache/auren           the machine profile
     DATA_HOME    ~/.local/share/auren     the installed program: venv, UI files, auren-ctl, voice model
     RUNTIME_DIR  $XDG_RUNTIME_DIR/auren   socket, state file, loudness level
@@ -109,6 +109,8 @@ SECRETS = CONFIG_DIR / "secrets.env"
 CONFIG_FILE = CONFIG_DIR / "config.toml"    # the user's settings (settings.py)
 SETTINGS = CONFIG_DIR / "settings.json"     # the old settings file, moved into config.toml once
 ROUTINES_DIR = CONFIG_DIR / "routines"
+MEMORY_DIR = STATE_DIR / "memory"         # what Auren remembers about the user (memory/)
+HISTORY = STATE_DIR / "history.jsonl"      # every exchange, one JSON object a line
 DATA = Path(__file__).parent / "data"
 
 # The Arch package's files (packaging/arch/PKGBUILD)

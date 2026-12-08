@@ -209,4 +209,63 @@ class ProtocolTest {
         assertEquals("codex-effort", set.getString("name"))
         assertEquals("high", set.getString("value"))
     }
+
+    @Test
+    fun `hello caps, turn activity, desk snapshot, history page and extended outgoing`() {
+        val hello = Incoming.parse(
+            """{"type":"hello","api":1,"pc":"omen","device":{"id":"d1","name":"Moto"},"inboxLast":3,
+               "caps":["activity","desk","memory","history","routines"],"sessionId":"sess-9",
+               "addrs":[{"ip":"192.168.0.100","via":"lan"}],
+               "state":{"state":"idle","blindfold":true,"proactivePaused":"quiet","sessionId":"sess-9","memoryEnabled":true}}"""
+        ) as Incoming.Hello
+        assertEquals(setOf("activity", "desk", "memory", "history", "routines"), hello.caps)
+        assertEquals("sess-9", hello.sessionId)
+        assertTrue(hello.state.blindfold)
+        assertEquals("quiet", hello.state.proactivePaused)
+        assertTrue(hello.state.memoryEnabled)
+
+        val act = Incoming.parse(
+            """{"type":"turn.activity","id":"t1","seq":2,"stepId":"s2","phase":"start","label":"Opening Spotify","tool":"spotify_play","at":12.5}"""
+        ) as Incoming.TurnActivity
+        assertEquals("t1", act.id)
+        assertEquals(2, act.seq)
+        assertEquals("Opening Spotify", act.step.label)
+        assertEquals("spotify_play", act.step.tool)
+
+        val desk = Incoming.parse(
+            """{"type":"desk.snapshot","id":"d1","observedAt":100.0,"jobsAvailable":true,
+               "state":{"state":"idle","safety":"ask"},
+               "jobs":[{"name":"review","kind":"claude","status":"working","startedAt":50.0,"folder":"~/auren"}],
+               "reminders":[{"id":"r1","text":"Call Sam","due":"2026-12-06T17:00+05:30"}],
+               "routines":[{"id":"morning","title":"Morning","summary":"Check inbox"}],
+               "memory":{"available":true,"enabled":true,"facts":12,"auto":4,"toggles":{"memory.extract":true},
+                 "core":[{"id":"f1","text":"Prefers Kotlin","file":"core.md","pinned":true,"inPrompt":true,"aged":false}],
+                 "recent":[{"id":"f2","text":"Has a Motorola","file":"prefs.md","auto":"2026-12-06"}]}}"""
+        ) as Incoming.DeskSnapshotMsg
+        assertEquals("d1", desk.id)
+        assertTrue(desk.snapshot.jobsAvailable)
+        assertEquals("review", desk.snapshot.jobs.single().name)
+        assertEquals("Call Sam", desk.snapshot.reminders.single().text)
+        assertEquals("morning", desk.snapshot.routines.single().id)
+        assertTrue(desk.snapshot.memory.toggles["memory.extract"] == true)
+        assertEquals("f1", desk.snapshot.memory.core.single().id)
+        assertEquals("f2", desk.snapshot.memory.recent.single().id)
+
+        val hist = Incoming.parse(
+            """{"type":"history.page","id":"h1","sessionId":"sess-9","items":[{"id":"t1","at":99.0,"transcript":"hi","reply":"hello","tools":["launch_app"],"brain":"claude","thinkS":1.2}]}"""
+        ) as Incoming.HistoryPage
+        assertEquals("sess-9", hist.sessionId)
+        assertEquals(listOf("launch_app"), hist.items.single().tools)
+
+        assertEquals("desk.get", JSONObject(Outgoing.deskGet("dg1")).getString("type"))
+        assertEquals(25, JSONObject(Outgoing.historyGet("hg1", 25)).getInt("limit"))
+        val pin = JSONObject(Outgoing.memoryPin("p1", "f1", true))
+        assertEquals("memory.pin", pin.getString("type"))
+        assertTrue(pin.getBoolean("on"))
+        assertEquals("f2", JSONObject(Outgoing.memoryDelete("del1", "f2")).getString("factId"))
+        val tog = JSONObject(Outgoing.memoryToggle("tg1", "memory.extract", false))
+        assertEquals("memory.toggle", tog.getString("type"))
+        assertFalse(tog.getBoolean("on"))
+        assertEquals("morning", JSONObject(Outgoing.routineRun("rr1", "morning")).getString("routine"))
+    }
 }
