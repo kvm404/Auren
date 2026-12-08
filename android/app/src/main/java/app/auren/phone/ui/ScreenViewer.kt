@@ -9,10 +9,6 @@ import android.view.TextureView
 import android.view.accessibility.AccessibilityManager
 import androidx.activity.compose.LocalActivity
 import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.AnimatedContent
-import androidx.compose.animation.SizeTransform
-import androidx.compose.animation.core.spring
-import androidx.compose.animation.togetherWith
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
@@ -63,6 +59,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -114,6 +111,7 @@ import app.auren.phone.Remote
 import app.auren.phone.ScreenStream
 import app.auren.phone.ScreenViewport
 import app.auren.phone.Talk
+import app.auren.phone.Who
 import kotlin.math.roundToInt
 import kotlinx.coroutines.delay
 
@@ -154,7 +152,6 @@ fun ScreenViewerScreen(
     val conversation by Remote.conversation.collectAsStateWithLifecycle()
     val connected = link.kind == LinkKind.CONNECTED
     val caption = rememberCaption()
-    val voiced = rememberVoiced()
     val miniMood = moodOf(st.state, st.awaiting, connected).let { m ->
         when {
             m == Mood.OFF || m == Mood.AWAITING || m == Mood.ERROR -> m
@@ -163,6 +160,13 @@ fun ScreenViewerScreen(
             else -> m
         }
     }
+    // Landscape speaks in Live mode's bubble: the same words, typed out the same way, for replies from now on.
+    val lines by Remote.lines.collectAsStateWithLifecycle()
+    val liveSteps by Remote.liveSteps.collectAsStateWithLifecycle()
+    val initialReplyId = rememberSaveable { lines.lastOrNull { it.who == Who.AUREN }?.id.orEmpty() }
+    val sessionReply = lines.lastOrNull { it.who == Who.AUREN }?.takeIf { it.id != initialReplyId && it.text.isNotBlank() }
+    val bubble = bubbleCaptionOf(st, miniMood, liveSteps.lastOrNull()?.label, sessionReply, caption)
+    val busy = miniMood == Mood.THINKING || miniMood == Mood.WORKING || miniMood == Mood.SPEAKING
 
     val landscape = LocalConfiguration.current.orientation == Configuration.ORIENTATION_LANDSCAPE
     Immersive(landscape)
@@ -257,32 +261,28 @@ fun ScreenViewerScreen(
                     }
                     MicOrb(connected, talk, level, askMic, size = 60.dp, idleAlpha = 0.8f)
                 }
-                // What was heard and said. A live caption and a pending Yes/No never hide; the idle hint does.
-                // Auren's words show as they are said; a Yes/No, and the user's turn once the voice is done, come first.
-                val pinned = caption != null && caption.kind == CaptionKind.AWAITING
-                val spoken = voiced != null && !pinned &&
-                    (voiced.live || caption == null || caption.kind == CaptionKind.SPEAKING)
-                Fade(
-                    spoken || caption != null || chrome,
-                    Modifier.align(Alignment.BottomCenter).padding(horizontal = 92.dp).widthIn(max = 560.dp),
+                // Auren beside Live mode's bubble: it pops up with what was heard, the work, the reply typed out
+                // and a Yes/No, and slides away when there is nothing to say. The idle hint shows with the controls.
+                Row(
+                    Modifier.align(Alignment.BottomCenter).padding(horizontal = 92.dp),
+                    verticalAlignment = Alignment.Bottom,
                 ) {
-                    Row(
-                        Modifier.clip(RoundedCornerShape(18.dp))
-                            .background(Color.Black.copy(alpha = if (pinned) 0.72f else 0.55f))
-                            .padding(start = 8.dp, end = 16.dp, top = 9.dp, bottom = 9.dp),
-                        verticalAlignment = if (spoken) Alignment.Top else Alignment.CenterVertically,
-                    ) {
-                        MiniVisor(miniMood, level, Modifier.size(30.dp), blindfold = st.blindfold)
-                        Spacer(Modifier.width(10.dp))
-                        AnimatedContent(
-                            spoken,
-                            transitionSpec = {
-                                fadeIn(tween(200, 80)).togetherWith(fadeOut(tween(120)))
-                                    .using(SizeTransform(clip = true) { _, _ -> spring(0.9f, 420f) })
-                            },
-                            label = "caption",
-                        ) { words ->
-                            if (words && voiced != null) SpokenCaption(voiced) else CaptionLine(caption, st.ask)
+                    Fade(bubble != null || chrome) {
+                        Box(Modifier.size(44.dp).clip(CircleShape).background(Scrim), contentAlignment = Alignment.Center) {
+                            MiniVisor(miniMood, level, Modifier.size(32.dp), blindfold = st.blindfold)
+                        }
+                    }
+                    Spacer(Modifier.width(10.dp))
+                    Box(contentAlignment = Alignment.BottomStart) {
+                        Bubble(bubble, st.ask, busy, compact = true, typeKey = replyKeyOf(bubble, sessionReply))
+                        Fade(bubble == null && chrome) {
+                            Text(
+                                "Hold to talk, or go hands-free",
+                                color = Live.Muted,
+                                fontSize = 14.sp,
+                                modifier = Modifier.clip(RoundedCornerShape(14.dp)).background(Scrim)
+                                    .padding(horizontal = 14.dp, vertical = 11.dp),
+                            )
                         }
                     }
                 }

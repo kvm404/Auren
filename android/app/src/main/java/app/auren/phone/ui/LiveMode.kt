@@ -81,6 +81,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import app.auren.phone.AurenState
+import app.auren.phone.Line
 import app.auren.phone.LinkKind
 import app.auren.phone.Remote
 import app.auren.phone.ScreenStream
@@ -150,28 +151,8 @@ fun LiveModeScreen(
     val busy = mood == Mood.THINKING || mood == Mood.WORKING || mood == Mood.SPEAKING
 
     val caption = rememberCaption()
-    val bubbleCaption: Caption? = when {
-        st.awaiting && st.question.isNotBlank() -> Caption(CaptionKind.AWAITING, st.question)
-        mood == Mood.ERROR -> Caption(CaptionKind.ERROR, "Oops: " + st.detail.ifBlank { "something went wrong" })
-        mood == Mood.THINKING || mood == Mood.WORKING -> Caption(
-            CaptionKind.THINKING,
-            liveSteps.lastOrNull()?.label?.takeIf { it.isNotBlank() } ?: st.tool.ifBlank { "Thinking…" },
-            st.transcript,
-        )
-        mood == Mood.SPEAKING -> {
-            val spoken = st.detail.ifBlank { sessionReply?.text.orEmpty() }
-            if (spoken.isNotBlank()) Caption(CaptionKind.SPEAKING, spoken) else null
-        }
-        st.state == "listening" && st.detail.isNotBlank() -> Caption(CaptionKind.LISTENING, st.detail)
-        sessionReply != null -> Caption(CaptionKind.SPEAKING, sessionReply.text)
-        caption != null -> caption
-        mood == Mood.LISTENING -> Caption(CaptionKind.LISTENING, "Listening…")
-        else -> null
-    }
-    val replyKey = when (bubbleCaption?.kind) {
-        CaptionKind.SPEAKING -> sessionReply?.id ?: bubbleCaption.text
-        else -> ""
-    }
+    val bubbleCaption = bubbleCaptionOf(st, mood, liveSteps.lastOrNull()?.label, sessionReply, caption)
+    val replyKey = replyKeyOf(bubbleCaption, sessionReply)
 
     WatchScreen(active = watch && canWatch)
     // Like a call: it listens as soon as the PC is there, once per visit.
@@ -318,9 +299,36 @@ private fun Toggle(label: String, on: Boolean, onClick: () -> Unit, glyph: @Comp
     ) { glyph(if (on) Live.Bg else Live.Muted) }
 }
 
+/** What the bubble says in [mood]: [step] is the newest live step's label, [sessionReply] the newest reply
+ *  since the screen opened, [caption] the plain caption for the rest. Shared by Live mode and the PC's screen. */
+internal fun bubbleCaptionOf(st: AurenState, mood: Mood, step: String?, sessionReply: Line?, caption: Caption?): Caption? = when {
+    st.awaiting && st.question.isNotBlank() -> Caption(CaptionKind.AWAITING, st.question)
+    mood == Mood.ERROR -> Caption(CaptionKind.ERROR, "Oops: " + st.detail.ifBlank { "something went wrong" })
+    mood == Mood.THINKING || mood == Mood.WORKING -> Caption(
+        CaptionKind.THINKING,
+        step?.takeIf { it.isNotBlank() } ?: st.tool.ifBlank { "Thinking…" },
+        st.transcript,
+    )
+    mood == Mood.SPEAKING -> {
+        val spoken = st.detail.ifBlank { sessionReply?.text.orEmpty() }
+        if (spoken.isNotBlank()) Caption(CaptionKind.SPEAKING, spoken) else null
+    }
+    st.state == "listening" && st.detail.isNotBlank() -> Caption(CaptionKind.LISTENING, st.detail)
+    sessionReply != null -> Caption(CaptionKind.SPEAKING, sessionReply.text)
+    caption != null -> caption
+    mood == Mood.LISTENING -> Caption(CaptionKind.LISTENING, "Listening…")
+    else -> null
+}
+
+/** Which reply the bubble types out: a new key types it afresh. Empty when it isn't a reply. */
+internal fun replyKeyOf(c: Caption?, sessionReply: Line?): String = when (c?.kind) {
+    CaptionKind.SPEAKING -> sessionReply?.id ?: c.text
+    else -> ""
+}
+
 /** Auren's words over the mascot: desktop-style bubble that types out responses and scrolls upward. */
 @Composable
-private fun Bubble(
+internal fun Bubble(
     caption: Caption?,
     ask: String,
     busy: Boolean,
