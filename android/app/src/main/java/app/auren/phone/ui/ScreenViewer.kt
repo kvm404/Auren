@@ -4,22 +4,19 @@ import android.Manifest
 import android.content.pm.PackageManager
 import android.content.res.Configuration
 import android.graphics.SurfaceTexture
+import android.os.SystemClock
 import android.view.Surface
 import android.view.TextureView
 import android.view.accessibility.AccessibilityManager
 import androidx.activity.compose.LocalActivity
 import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.ui.text.font.FontStyle
-import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.verticalScroll
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.animation.animateContentSize
-import androidx.compose.animation.slideOutVertically
-import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -30,14 +27,15 @@ import androidx.compose.foundation.gestures.detectTransformGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
-import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.displayCutout
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -47,8 +45,10 @@ import androidx.compose.foundation.layout.union
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.KeyboardArrowDown
@@ -97,8 +97,13 @@ import androidx.compose.ui.semantics.onClick
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
@@ -174,6 +179,10 @@ fun ScreenViewerScreen(
     val sessionReply = lines.lastOrNull { it.who == Who.AUREN }?.takeIf { it.id != initialReplyId && it.text.isNotBlank() }
     var goneReply by rememberSaveable { mutableStateOf("") }  // landscape's pill: the reply it has put away
     val bubble = bubbleCaptionOf(st, miniMood, liveSteps.lastOrNull()?.label, sessionReply, caption)
+    // Landscape's pill keeps the whole reply up while it's spoken (Live shows the sentence being heard) and
+    // reveals it in step with the voice; the PC's sentence events pace it.
+    val pill = if (bubble?.kind == CaptionKind.SPEAKING && sessionReply != null) Caption(CaptionKind.SPEAKING, sessionReply.text) else bubble
+    val readAloud by Remote.readAloud.collectAsStateWithLifecycle()
 
     val landscape = LocalConfiguration.current.orientation == Configuration.ORIENTATION_LANDSCAPE
     Immersive(landscape)
@@ -269,10 +278,12 @@ fun ScreenViewerScreen(
                     MicOrb(connected, talk, level, askMic, size = 60.dp, idleAlpha = 0.8f)
                 }
                 PillBubble(
-                    bubble,
+                    pill,
                     replyKeyOf(bubble, sessionReply),
                     st.ask,
                     talking = miniMood == Mood.SPEAKING,
+                    heard = st.detail.takeIf { st.state == "speaking" && it.isNotBlank() },
+                    voiceDue = readAloud,
                     hint = chrome,
                     gone = goneReply,
                     onGone = { goneReply = it },
@@ -307,8 +318,10 @@ private fun Fade(visible: Boolean, modifier: Modifier = Modifier, content: @Comp
 
 /**
  * Landscape's caption: the translucent pill with Auren's face, moving as Live mode's bubble does. It pops up
- * with what was heard, the work, a Yes/No or the reply, which it types out as Live does and scrolls up as it
- * grows; [GONE_MS] after a reply is typed and [talking] is over, it slides away. [hint] (the controls showing)
+ * with what was heard, the work, a Yes/No or the reply. A reply is revealed word by word in step with the voice
+ * ([SpokenPace]): a little ahead of it, the lines already spoken dimmed, the newest kept in view as it scrolls
+ * up. With no voice it types out at Live mode's pace. [GONE_MS] after a reply is shown and [talking] is over,
+ * it slides away. [hint] (the controls showing)
  * keeps it up with the idle hint when there is nothing to say. [gone] is the reply already put away, kept by
  * the caller so a rotation to portrait and back doesn't bring it up again.
  */
@@ -318,6 +331,8 @@ private fun PillBubble(
     typeKey: String,
     ask: String,
     talking: Boolean,
+    heard: String?,
+    voiceDue: Boolean,
     hint: Boolean,
     gone: String,
     onGone: (String) -> Unit,
@@ -327,13 +342,45 @@ private fun PillBubble(
     val isReply = caption?.kind == CaptionKind.SPEAKING && typeKey.isNotEmpty()
     val text = caption?.text.orEmpty()
     var typed by remember(typeKey, text) { mutableIntStateOf(if (isReply) 0 else text.length) }
+    var dim by remember(typeKey, text) { mutableIntStateOf(0) }    // the spoken lines before the one being read
+    val talkingNow by rememberUpdatedState(talking)
+    val heardNow by rememberUpdatedState(heard)
+    val voiceDueNow by rememberUpdatedState(voiceDue)
     LaunchedEffect(typeKey, text) {
         if (!isReply) return@LaunchedEffect
-        val step = (text.length / 90).coerceIn(1, 3)   // Live mode's pace
+        val step = (text.length / 90).coerceIn(1, 3)   // Live mode's pace, toward the goal
+        val start = SystemClock.uptimeMillis()
+        var spokeAt = -1L                              // when the voice started on this reply
+        var quietAt = -1L                              // when it last went quiet
+        var anchor = 0                                 // where the voice was at anchorAt
+        var anchorAt = 0L
+        var sentence: IntRange? = null                 // the sentence the PC says it is speaking
+        var said: String? = null
         while (typed < text.length) {
-            typed = (typed + step).coerceAtMost(text.length)
+            val now = SystemClock.uptimeMillis()
+            if (talkingNow) {
+                if (spokeAt < 0) { spokeAt = now; anchorAt = now }
+                quietAt = -1L
+                val h = heardNow
+                if (h != null && h != said) {
+                    said = h
+                    SpokenPace.locate(text, h, sentence?.first ?: 0)?.let { sentence = it; anchor = it.first; anchorAt = now }
+                }
+            } else if (spokeAt >= 0 && quietAt < 0) quietAt = now
+            val goal = when {
+                spokeAt >= 0 && quietAt >= 0 && now - quietAt > QUIET_MS -> { dim = 0; text.length }   // spoken, or stopped
+                spokeAt >= 0 -> {
+                    val at = SpokenPace.at(anchor, now - anchorAt, sentence, text.length)
+                    dim = SpokenPace.lineStart(text, at)
+                    SpokenPace.reveal(text, at, sentence)
+                }
+                now - start > (if (voiceDueNow) VOICE_WAIT_MS else NO_VOICE_MS) -> text.length         // no voice: type
+                else -> SpokenPace.reveal(text, 0, null)                                               // the voice starts
+            }
+            if (typed < goal) typed = (typed + step).coerceAtMost(goal)
             delay(22L)
         }
+        dim = 0
     }
     LaunchedEffect(typeKey, typed >= text.length, talking) {
         if (isReply && typed >= text.length && !talking) {
@@ -356,7 +403,7 @@ private fun PillBubble(
     ) {
         Row(
             Modifier.clip(RoundedCornerShape(18.dp))
-                .background(Color.Black.copy(alpha = if (pinned) 0.72f else 0.55f))
+                .background(Color.Black.copy(alpha = if (pinned) 0.88f else 0.78f))
                 .animateContentSize()
                 .padding(start = 8.dp, end = 14.dp, top = 8.dp, bottom = 8.dp),
             verticalAlignment = Alignment.CenterVertically,
@@ -366,18 +413,22 @@ private fun PillBubble(
             when {
                 say == null -> Text("Hold to talk, or go hands-free", color = Live.Faint, fontSize = 14.sp)
                 say.kind == CaptionKind.AWAITING -> CaptionLine(say, ask)
-                else -> PillWords(say, if (say === shown && isReply) text.take(typed) else say.text)
+                else -> if (say === shown && isReply) PillWords(say, text.take(typed), dim.coerceAtMost(typed)) else PillWords(say, say.text)
             }
         }
     }
 }
 
-/** What was heard, small, over Auren's words; a long reply scrolls up as it types, a few lines showing. */
+/**
+ * What was heard, small, over Auren's words; a long reply scrolls up as it's revealed, a few lines showing, the
+ * newest at the bottom. The first [dim] characters (lines already spoken) are dimmed.
+ */
 @Composable
-private fun PillWords(c: Caption, words: String) {
+private fun PillWords(c: Caption, words: String, dim: Int = 0) {
     val muted = c.kind == CaptionKind.THINKING || (c.kind == CaptionKind.LISTENING && c.text == "Listening…")
     val scroll = rememberScrollState()
-    LaunchedEffect(words.length) { if (scroll.maxValue > 0) scroll.animateScrollTo(scroll.maxValue) }
+    // On the measured height, not the text: a word that wraps onto a new line scrolls it into view.
+    LaunchedEffect(scroll.maxValue) { if (scroll.maxValue > 0) scroll.animateScrollTo(scroll.maxValue) }
     Column {
         if (c.heard.isNotBlank()) {
             Text(c.heard, color = Live.Muted, fontSize = 13.sp, fontStyle = FontStyle.Italic,
@@ -385,7 +436,10 @@ private fun PillWords(c: Caption, words: String) {
         }
         Box(Modifier.heightIn(max = 64.dp).verticalScroll(scroll)) {
             Text(
-                words,
+                if (dim <= 0) AnnotatedString(words) else buildAnnotatedString {
+                    withStyle(SpanStyle(color = Live.Muted)) { append(words.take(dim)) }
+                    append(words.drop(dim))
+                },
                 color = when {
                     c.kind == CaptionKind.ERROR -> Live.Red
                     muted -> Live.Muted
@@ -400,6 +454,50 @@ private fun PillWords(c: Caption, words: String) {
 }
 
 private const val GONE_MS = 2_000L
+private const val QUIET_MS = 700L          // the voice quiet this long: it's done (it pauses between sentences)
+private const val VOICE_WAIT_MS = 4_000L   // the phone reads aloud: how long its voice gets to start
+private const val NO_VOICE_MS = 1_500L     // otherwise: how long the PC's voice gets before the reply types out
+
+/**
+ * Where a reply's reveal stands while it's spoken. The voice reads about 16-17 characters a second, pauses
+ * included (measured on the phone: 399 characters in 25.4 s, 229 in 13.2 s); [CPS] is a touch faster, so the
+ * text drifts ahead of the voice rather than behind it, and [LEAD] shows the next word or two. When the PC
+ * says which sentence it's speaking, that resets the estimate and holds it inside the sentence.
+ */
+internal object SpokenPace {
+    const val CPS = 18
+    const val LEAD = 24
+
+    /** The character the voice is at: [anchor] plus [elapsedMs] at [CPS], kept inside [sentence] if known. */
+    fun at(anchor: Int, elapsedMs: Long, sentence: IntRange?, length: Int): Int {
+        val est = anchor + (elapsedMs * CPS / 1000).toInt()
+        return (if (sentence == null) est else est.coerceIn(sentence.first, sentence.last + 1)).coerceIn(0, length)
+    }
+
+    /** How much to show with the voice [at]: [LEAD] further, to the end of a word, at most [LEAD] past [sentence]. */
+    fun reveal(text: String, at: Int, sentence: IntRange?): Int {
+        var goal = at + LEAD
+        if (sentence != null) goal = goal.coerceAtMost(sentence.last + 1 + LEAD)
+        goal = goal.coerceIn(0, text.length)
+        while (goal < text.length && !text[goal].isWhitespace()) goal++
+        return goal
+    }
+
+    /** Where the sentence holding [at] starts: what comes before it has been spoken. */
+    fun lineStart(text: String, at: Int): Int {
+        var i = at.coerceIn(0, text.length) - 1
+        while (i > 0 && !(text[i].isWhitespace() && text[i - 1] in ".!?")) i--
+        return i.coerceAtLeast(0)
+    }
+
+    /** [heard] in [text], from [from] on (sentences come in order), else anywhere; null if it isn't there. */
+    fun locate(text: String, heard: String, from: Int): IntRange? {
+        val h = heard.trim()
+        if (h.isEmpty()) return null
+        val i = text.indexOf(h, from).takeIf { it >= 0 } ?: text.indexOf(h).takeIf { it >= 0 } ?: return null
+        return i until i + h.length
+    }
+}
 
 /** The backing of a control over the stream: dark enough for white on a white PC screen, the stream still shows. */
 private val Scrim = Color.Black.copy(alpha = 0.45f)
