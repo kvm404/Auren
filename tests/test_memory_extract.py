@@ -467,8 +467,10 @@ def test_a_checkpoint_for_another_history_reads_from_the_start(st):
     assert extract.load_checkpoint(st) == len(first)
     write_history(record("I like tee", gen=gen))       # the same length, other words: a new file's line
     assert extract.load_checkpoint(st) == 0
-    memory.HISTORY_FILE.unlink()
-    write_history(first)                        # the same words, another file
+    # The same words, another file. The old one is moved aside, not deleted: a deleted file's inode can go to
+    # the next file made (ext4 does), and the same inode and bytes are the same file to the checkpoint.
+    memory.HISTORY_FILE.rename(memory.HISTORY_FILE.with_name("old-history.jsonl"))
+    write_history(first)
     assert extract.load_checkpoint(st) == 0
 
 
