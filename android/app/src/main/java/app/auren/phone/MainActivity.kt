@@ -207,13 +207,7 @@ private fun App(pairLink: String?, pairLinkUsed: () -> Unit) {
             }
         },
     ) { pad ->
-        Box(
-            Modifier
-                .fillMaxSize()
-                .padding(pad)
-                .consumeWindowInsets(pad)
-                .imePadding(),
-        ) {
+        Box(Modifier.fillMaxSize()) {
             AnimatedContent(
                 targetState = screen,
                 transitionSpec = {
@@ -222,103 +216,112 @@ private fun App(pairLink: String?, pairLinkUsed: () -> Unit) {
                 },
                 label = "screen",
             ) { cur ->
-                when (cur) {
-                    Screen.PAIR -> PairScreen(
-                        prefill = pairLink,
-                        onPaired = { pairLinkUsed(); screen = Screen.HOME },
-                        onBack = if (Remote.store.pc != null) ({ pairLinkUsed(); screen = Screen.HOME }) else null,
-                    )
-                    Screen.HOME -> HomeScreen(
-                        onDesk = { screen = Screen.DESK },
-                        onInbox = { screen = Screen.INBOX },
-                        onSettings = { screen = Screen.SETTINGS },
-                        onPairAgain = { Remote.unpair(); screen = Screen.PAIR },
-                        askMic = askMic,
-                        onLiveMode = { screen = Screen.LIVE },
-                        onWatchScreen = {
-                            offeredMonitor = null
-                            screen = Screen.SCREEN
-                        },
-                    )
-                    Screen.LIVE -> LiveModeScreen(
-                        onClose = { screen = Screen.HOME },
-                        onWatchScreen = {
-                            offeredMonitor = null
-                            screen = Screen.SCREEN
-                        },
-                        onOpenControls = { showLiveControls = true },
-                        askMic = askMic,
-                    )
-                    Screen.SCREEN -> ScreenViewerScreen(
-                        onClose = { screen = Screen.HOME },
-                        onOpenLive = { screen = Screen.LIVE },
-                        askMic = askMic,
-                        monitor = offeredMonitor,
-                    )
-                    Screen.DESK -> DeskScreen(
-                        onBack = { screen = Screen.HOME },
-                        onAskInChat = { prompt ->
-                            Remote.ask(prompt)
-                            screen = Screen.HOME
-                        },
-                        onRunRoutine = { routine ->
-                            Remote.runRoutine(routine.id, routine.title)
-                            screen = Screen.HOME
-                        },
-                    )
-                    Screen.INBOX -> InboxScreen(
-                        onBack = { screen = Screen.HOME },
-                        onAskAbout = { prompt ->
-                            Remote.ask(prompt)
-                            screen = Screen.HOME
-                        },
-                    )
-                    Screen.SETTINGS -> SettingsScreen(
-                        onBack = { screen = Screen.HOME },
-                        onUnpaired = { screen = Screen.PAIR },
-                    )
+                // Each screen gets the bars' padding except the PC's screen, which fills the display in
+                // landscape and pads itself. Per screen, so the one fading out keeps its own.
+                Box(
+                    if (cur == Screen.SCREEN) Modifier.fillMaxSize()
+                    else Modifier.fillMaxSize().padding(pad).consumeWindowInsets(pad).imePadding(),
+                ) {
+                    when (cur) {
+                        Screen.PAIR -> PairScreen(
+                            prefill = pairLink,
+                            onPaired = { pairLinkUsed(); screen = Screen.HOME },
+                            onBack = if (Remote.store.pc != null) ({ pairLinkUsed(); screen = Screen.HOME }) else null,
+                        )
+                        Screen.HOME -> HomeScreen(
+                            onDesk = { screen = Screen.DESK },
+                            onInbox = { screen = Screen.INBOX },
+                            onSettings = { screen = Screen.SETTINGS },
+                            onPairAgain = { Remote.unpair(); screen = Screen.PAIR },
+                            askMic = askMic,
+                            onLiveMode = { screen = Screen.LIVE },
+                            onWatchScreen = {
+                                offeredMonitor = null
+                                screen = Screen.SCREEN
+                            },
+                        )
+                        Screen.LIVE -> LiveModeScreen(
+                            onClose = { screen = Screen.HOME },
+                            onWatchScreen = {
+                                offeredMonitor = null
+                                screen = Screen.SCREEN
+                            },
+                            onOpenControls = { showLiveControls = true },
+                            askMic = askMic,
+                        )
+                        Screen.SCREEN -> ScreenViewerScreen(
+                            onClose = { screen = Screen.HOME },
+                            onOpenLive = { screen = Screen.LIVE },
+                            askMic = askMic,
+                            monitor = offeredMonitor,
+                        )
+                        Screen.DESK -> DeskScreen(
+                            onBack = { screen = Screen.HOME },
+                            onAskInChat = { prompt ->
+                                Remote.ask(prompt)
+                                screen = Screen.HOME
+                            },
+                            onRunRoutine = { routine ->
+                                Remote.runRoutine(routine.id, routine.title)
+                                screen = Screen.HOME
+                            },
+                        )
+                        Screen.INBOX -> InboxScreen(
+                            onBack = { screen = Screen.HOME },
+                            onAskAbout = { prompt ->
+                                Remote.ask(prompt)
+                                screen = Screen.HOME
+                            },
+                        )
+                        Screen.SETTINGS -> SettingsScreen(
+                            onBack = { screen = Screen.HOME },
+                            onUnpaired = { screen = Screen.PAIR },
+                        )
+                    }
                 }
             }
             val offer = pendingOffer
             if (offer != null && screen != Screen.SCREEN && link.kind == LinkKind.CONNECTED) {
-                val pcName = Remote.store.pc?.name ?: "PC"
-                val detail = if (offer.monitor.isNotBlank()) "$pcName · ${offer.monitor}" else "$pcName screen ready"
-                Surface(
-                    shape = RoundedCornerShape(16.dp),
-                    color = Au.Overlay,
-                    border = BorderStroke(1.dp, Au.Accent.copy(alpha = 0.65f)),
-                    shadowElevation = 6.dp,
-                    modifier = Modifier
-                        .align(Alignment.TopCenter)
-                        .fillMaxWidth()
-                        .padding(horizontal = 14.dp, vertical = 12.dp),
-                ) {
-                    Row(
-                        Modifier.padding(start = 14.dp, end = 8.dp, top = 10.dp, bottom = 10.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                Box(Modifier.fillMaxSize().padding(pad)) {
+                    val pcName = Remote.store.pc?.name ?: "PC"
+                    val detail = if (offer.monitor.isNotBlank()) "$pcName · ${offer.monitor}" else "$pcName screen ready"
+                    Surface(
+                        shape = RoundedCornerShape(16.dp),
+                        color = Au.Overlay,
+                        border = BorderStroke(1.dp, Au.Accent.copy(alpha = 0.65f)),
+                        shadowElevation = 6.dp,
+                        modifier = Modifier
+                            .align(Alignment.TopCenter)
+                            .fillMaxWidth()
+                            .padding(horizontal = 14.dp, vertical = 12.dp),
                     ) {
-                        Column(Modifier.weight(1f)) {
-                            Text("Watch PC screen?", color = Au.Text, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
-                            Text(detail, color = Au.Dim, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        }
-                        TextButton(
-                            onClick = { pendingOffer = null },
-                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                        Row(
+                            Modifier.padding(start = 14.dp, end = 8.dp, top = 10.dp, bottom = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
-                            Text("Dismiss", color = Au.Muted, fontSize = 13.sp)
-                        }
-                        Button(
-                            onClick = {
-                                offeredMonitor = offer.monitor.ifBlank { null }
-                                pendingOffer = null
-                                screen = Screen.SCREEN
-                            },
-                            shape = RoundedCornerShape(50),
-                            colors = ButtonDefaults.buttonColors(containerColor = Au.Accent, contentColor = Color.White),
-                            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 6.dp),
-                        ) {
-                            Text("Watch", fontSize = 13.sp, fontWeight = FontWeight.Medium)
+                            Column(Modifier.weight(1f)) {
+                                Text("Watch PC screen?", color = Au.Text, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+                                Text(detail, color = Au.Dim, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            }
+                            TextButton(
+                                onClick = { pendingOffer = null },
+                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                            ) {
+                                Text("Dismiss", color = Au.Muted, fontSize = 13.sp)
+                            }
+                            Button(
+                                onClick = {
+                                    offeredMonitor = offer.monitor.ifBlank { null }
+                                    pendingOffer = null
+                                    screen = Screen.SCREEN
+                                },
+                                shape = RoundedCornerShape(50),
+                                colors = ButtonDefaults.buttonColors(containerColor = Au.Accent, contentColor = Color.White),
+                                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 6.dp),
+                            ) {
+                                Text("Watch", fontSize = 13.sp, fontWeight = FontWeight.Medium)
+                            }
                         }
                     }
                 }

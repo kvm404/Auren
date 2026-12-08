@@ -1,6 +1,7 @@
 package app.auren.phone
 
 import app.auren.phone.ui.CaptionKind
+import app.auren.phone.ui.SpokenPace
 import app.auren.phone.ui.captionOf
 import okhttp3.Request
 import okhttp3.WebSocket
@@ -173,5 +174,31 @@ class ScreenTest {
         assertEquals(CaptionKind.AWAITING, q.kind)
         assertEquals("Send it?", q.text)
         assertEquals("Oops: no network", captionOf(idle.copy(state = "error", detail = "no network"), null, "")!!.text)
+    }
+
+    @Test fun spokenReplyIsRevealedJustAheadOfTheVoiceOnWholeWords() {
+        val text = "The build is on your phone now. Open the screen view and send a message to try it out."
+        val at = SpokenPace.at(0, 1_000, null, text.length)            // a second in: 18 characters
+        assertEquals(SpokenPace.CPS, at)
+        val shown = SpokenPace.reveal(text, at, null)
+        assertTrue(shown in at + SpokenPace.LEAD until text.length)      // ahead, but not the whole reply
+        assertTrue(text[shown].isWhitespace())                           // never half a word
+        assertEquals(text.length, SpokenPace.reveal(text, text.length - 3, null))
+    }
+
+    @Test fun thePcsSentenceHoldsTheRevealNearTheVoice() {
+        val text = "Hello. Hello. That one was the second hello, and this sentence is long enough to matter."
+        val second = SpokenPace.locate(text, "Hello.", 1)!!              // sentences come in order
+        assertEquals(7 until 13, second)
+        // The estimate runs past the sentence the voice is still in: held at its end, shown at most a lead past.
+        assertEquals(13, SpokenPace.at(second.first, 10_000, second, text.length))
+        assertTrue(SpokenPace.reveal(text, 13, second) <= 13 + SpokenPace.LEAD + "matter.".length)
+        assertNull(SpokenPace.locate(text, "Not in the reply.", 0))
+    }
+
+    @Test fun linesAlreadySpokenEndWhereTheCurrentSentenceStarts() {
+        val text = "First line here. Second line is being read."
+        assertEquals(0, SpokenPace.lineStart(text, 5))
+        assertEquals(16, SpokenPace.lineStart(text, 25))                 // the space after "here."
     }
 }
