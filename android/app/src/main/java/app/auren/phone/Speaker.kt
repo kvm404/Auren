@@ -81,9 +81,11 @@ class Speaker(private val app: Context) {
     /** The text of Android's utterance, by its id, for its captions. */
     @Volatile private var said: Map<String, String> = emptyMap()
 
-    private fun ended(n: Int) {
-        _speaking.value = false
+    /** Android's voice finished utterance [id]: the speaking state is its own only while it is the current turn. */
+    private fun endedIf(id: String) {
+        val n = id.removePrefix("auren-").toIntOrNull() ?: return
         _reading.update { if (it?.n == n) null else it }
+        if (n == turn.get()) _speaking.value = false
     }
 
     init {
@@ -324,9 +326,9 @@ class Speaker(private val app: Context) {
                     override fun onRangeStart(utteranceId: String, start: Int, end: Int, frame: Int) {
                         if (utteranceId == "auren-${turn.get()}") androidAt = start + 1
                     }
-                    override fun onDone(utteranceId: String) { if (utteranceId == "auren-${turn.get()}") ended(turn.get()) }
+                    override fun onDone(utteranceId: String) { endedIf(utteranceId) }
                     @Deprecated("Deprecated in Java")
-                    override fun onError(utteranceId: String) { if (utteranceId == "auren-${turn.get()}") ended(turn.get()) }
+                    override fun onError(utteranceId: String) { endedIf(utteranceId) }
                 })
             }
         } else if (androidReady) {

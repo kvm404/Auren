@@ -100,23 +100,19 @@ fun cuesOf(text: String, max: Int = 90): List<Cue> {
             val rest = words.last().end() - words[from].start
             var to = words.size
             if (rest > max) {
-                val parts = (rest + max - 1) / max
+                val parts = fewest(words, from, max)
                 val target = rest.toDouble() / parts
                 var best = Double.MAX_VALUE
-                var fits = false
                 for (end in from + 1 until words.size) {
                     val length = words[end - 1].end() - words[from].start
                     if (length > max && end > from + 1) break
-                    // A cut that leaves more than the other parts can hold adds a cue: any cut that doesn't
-                    // wins over it, comma or not.
-                    val ok = words.last().end() - words[end].start <= (parts - 1) * max
-                    if (fits && !ok) continue
+                    // Only cuts that keep the fewest cues: a comma never buys an extra one.
+                    if (fewest(words, end, max) != parts - 1) continue
                     val clause = if (words[end - 1].text.last() in ",;:—–") target * 0.35 else 0.0
                     val cost = Math.abs(length - target) - clause
-                    if (cost < best || (ok && !fits)) {
+                    if (cost < best) {
                         best = cost
                         to = end
-                        fits = ok
                     }
                 }
             }
@@ -125,6 +121,19 @@ fun cuesOf(text: String, max: Int = 90): List<Cue> {
         }
     }
     return cues
+}
+
+/** The fewest cues of at most [max] characters that [words] from [from] fit in: filling each in turn is fewest. */
+private fun fewest(words: List<Word>, from: Int, max: Int): Int {
+    var n = 0
+    var i = from
+    while (i < words.size) {
+        var j = i + 1
+        while (j < words.size && words[j].end() - words[i].start <= max) j++
+        n++
+        i = j
+    }
+    return n
 }
 
 private fun Word.end() = start + text.length

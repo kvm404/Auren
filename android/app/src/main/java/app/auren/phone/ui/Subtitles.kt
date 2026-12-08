@@ -77,7 +77,7 @@ internal fun rememberVoiced(): Voiced? {
     val readAloud by Remote.readAloud.collectAsStateWithLifecycle()
     val link by Remote.link.collectAsStateWithLifecycle()
 
-    val phone = reading?.let { r -> remember(r) { Voiced(r, r.text, live = true, paced = r.android) { Remote.speaker.heard(r.n) } } }
+    val phone = reading?.let { r -> remember(r) { Voiced(r, r.text, live = true, paced = false) { Remote.speaker.heard(r.n) } } }
 
     // The PC's last state stays "speaking" when the link drops mid-sentence: only a connected PC is speaking.
     val deskText = if (st.state == "speaking" && link.kind == LinkKind.CONNECTED) st.reply.ifBlank { st.detail } else ""

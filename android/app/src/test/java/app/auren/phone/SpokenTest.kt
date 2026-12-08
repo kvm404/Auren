@@ -91,6 +91,8 @@ class SpokenTest {
         // The cut at the comma comes first and doesn't fit; a later one that does still wins.
         val short = "abcdef, xx xx xxxxx"
         assertEquals(listOf("abcdef, xx", "xx xxxxx"), cuesOf(short, max = 10).map { short.substring(it.start, it.end) })
+        // Counted by whole words, not characters: "a, b" leaves "crocodile kitten" for two cues, "a," for three.
+        assertEquals(3, cuesOf("a, b crocodile kitten", max = 10).size)
     }
 
     @Test fun aSingleWordLongerThanACueStillShows() {
