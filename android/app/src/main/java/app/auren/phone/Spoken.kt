@@ -72,8 +72,10 @@ class Timeline {
     }
 
     companion object {
-        /** About 15 characters a second at 24 kHz: the voices' usual pace. */
-        const val SAMPLES_PER_CHAR = 24_000.0 / 15
+        /** About 15 characters a second: the voices' usual pace. */
+        const val CHARS_PER_SECOND = 15
+        /** [CHARS_PER_SECOND] at 24 kHz. */
+        const val SAMPLES_PER_CHAR = 24_000.0 / CHARS_PER_SECOND
     }
 }
 
@@ -98,11 +100,15 @@ fun cuesOf(text: String, max: Int = 90): List<Cue> {
             val rest = words.last().end() - words[from].start
             var to = words.size
             if (rest > max) {
-                val target = rest.toDouble() / ((rest + max - 1) / max)
+                val parts = (rest + max - 1) / max
+                val target = rest.toDouble() / parts
                 var best = Double.MAX_VALUE
                 for (end in from + 1 until words.size) {
                     val length = words[end - 1].end() - words[from].start
                     if (length > max && end > from + 1) break
+                    // A cut that leaves more than the other parts can hold would add a cue: not for a comma.
+                    val left = words.last().end() - words[end].start
+                    if (left > (parts - 1) * max && to != words.size) continue
                     val clause = if (words[end - 1].text.last() in ",;:—–") target * 0.35 else 0.0
                     val cost = Math.abs(length - target) - clause
                     if (cost < best) {

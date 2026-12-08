@@ -82,6 +82,14 @@ class SpokenTest {
         assertTrue(lengths.max() - lengths.min() <= 12)
     }
 
+    @Test fun aClauseNeverCostsAnExtraCue() {
+        // Cut at the comma after word 14, the rest (94) would need two more cues; cut evenly, it fits in one.
+        val text = (1..33).joinToString(" ") { if (it == 14) "word," else "word" }
+        val lengths = cuesOf(text, max = 90).map { it.end - it.start }
+        assertEquals(2, lengths.size)
+        assertTrue(lengths.all { it <= 90 })
+    }
+
     @Test fun aSingleWordLongerThanACueStillShows() {
         val word = "x".repeat(120)
         assertEquals(listOf(word), cuesOf(word, max = 40).flatMap { c -> c.words.map { it.text } })

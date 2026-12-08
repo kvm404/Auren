@@ -15,6 +15,7 @@ import android.util.Log
 import app.auren.phone.phonon.PhononTTS
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.update
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import java.io.File
@@ -64,6 +65,7 @@ class Speaker(private val app: Context) {
     @Volatile private var timeline: Timeline? = null
     @Volatile private var base = 0L
     @Volatile private var androidAt = -1
+    @Volatile private var androidFrom = 0L          // when Android's voice began, to pace it if it reports no words
     private var voice: String? = null                // the voice Phonon is set to (worker thread only)
     private val dir = File(app.filesDir, "phonon")
     private val http = OkHttpClient.Builder().connectTimeout(15, TimeUnit.SECONDS).readTimeout(30, TimeUnit.SECONDS).build()
@@ -173,25 +175,40 @@ class Speaker(private val app: Context) {
         val asked = SystemClock.elapsedRealtime()
         worker.execute {
             if (turn.get() != my) return@execute
+            var handed = false
             try {
                 play(phonon, text, voice, my) { Log.i(TAG, "$voice: first audio ${SystemClock.elapsedRealtime() - asked} ms after the reply") }
             } catch (t: Throwable) {
                 Log.w(TAG, "Phonon couldn't read that", t)
-                if (turn.get() == my) fallback(text, my)
-            } finally {
                 if (turn.get() == my) {
-                    _speaking.value = false
+                    track?.run { pause(); flush() }        // what Phonon queued mustn't play under Android's voice
                     _reading.value = null
+                    handed = true                          // Android's voice owns the speaking state from here
+                    fallback(text, my)
+                }
+            } finally {
+                // A Stop can land between play()'s turn check and its publishing this reading: clear it by
+                // identity, whatever the turn now is, so a cut-off reply never stays on screen.
+                if (!handed) _reading.update { if (it?.n == my) null else it }
+                if (turn.get() == my && !handed) {
+                    _speaking.value = false
                     audio.abandonAudioFocusRequest(focus)
                 }
             }
         }
     }
 
-    /** How many characters of [reading] have begun to be heard: each word counts from the moment it starts. */
-    fun heard(): Int {
-        val r = _reading.value ?: return 0
-        if (androidAt >= 0) return androidAt.coerceAtMost(r.text.length)
+    /** How many characters of reading [n] have begun to be heard: each word counts from the moment it starts.
+     *  0 once another reading has taken its place. */
+    fun heard(n: Int): Int {
+        val r = _reading.value?.takeIf { it.n == n } ?: return 0
+        val at = androidAt
+        if (at > 0) return at.coerceAtMost(r.text.length)
+        if (at == 0) {
+            // Android's voice has begun but named no word yet (some engines never do): its usual pace.
+            val chars = (SystemClock.elapsedRealtime() - androidFrom) * Timeline.CHARS_PER_SECOND / 1000
+            return chars.toInt().coerceAtMost(r.text.length)
+        }
         val line = timeline ?: return 0
         val t = track ?: return 0
         val played = try {
@@ -296,8 +313,9 @@ class Speaker(private val app: Context) {
             }.apply {
                 setOnUtteranceProgressListener(object : UtteranceProgressListener() {
                     override fun onStart(utteranceId: String) {
-                        _speaking.value = true
                         if (utteranceId == "auren-${turn.get()}") {
+                            _speaking.value = true
+                            androidFrom = SystemClock.elapsedRealtime()
                             androidAt = 0
                             _reading.value = Reading(turn.get(), said[utteranceId] ?: return)
                         }

@@ -50,6 +50,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import app.auren.phone.Cue
+import app.auren.phone.LinkKind
 import app.auren.phone.Remote
 import app.auren.phone.Who
 import app.auren.phone.cuesOf
@@ -58,9 +59,10 @@ import kotlin.math.min
 
 /**
  * A reply as it is said: [heard] gives how many of [text]'s characters have been said by now. [live] while it
- * is being said; afterwards it is held a moment, and [heard] no longer moves.
+ * is being said; afterwards it is held a moment, and [heard] no longer moves. [paced] when [heard] is only an
+ * estimate (the PC's voice, a reply not read aloud), so once it ends the last of it is shown whole.
  */
-internal class Voiced(val key: Any, val text: String, val live: Boolean, val heard: () -> Int)
+internal class Voiced(val key: Any, val text: String, val live: Boolean, val paced: Boolean, val heard: () -> Int)
 
 /**
  * The reply being said, wherever it is said: this phone reading it aloud (each word timed from its audio), the
@@ -74,13 +76,15 @@ internal fun rememberVoiced(): Voiced? {
     val st by Remote.state.collectAsStateWithLifecycle()
     val lines by Remote.lines.collectAsStateWithLifecycle()
     val readAloud by Remote.readAloud.collectAsStateWithLifecycle()
+    val link by Remote.link.collectAsStateWithLifecycle()
 
-    val phone = reading?.let { r -> remember(r) { Voiced(r, r.text, live = true) { Remote.speaker.heard() } } }
+    val phone = reading?.let { r -> remember(r) { Voiced(r, r.text, live = true, paced = false) { Remote.speaker.heard(r.n) } } }
 
-    val deskText = if (st.state == "speaking") st.reply.ifBlank { st.detail } else ""
+    // The PC's last state stays "speaking" when the link drops mid-sentence: only a connected PC is speaking.
+    val deskText = if (st.state == "speaking" && link.kind == LinkKind.CONNECTED) st.reply.ifBlank { st.detail } else ""
     val pace = remember(deskText) { if (deskText.isBlank()) null else DeskPace(deskText, if (st.voice) 15f else 40f) }
     SideEffect { pace?.sentence(st.detail) }
-    val desk = pace?.let { p -> remember(p) { Voiced(p, p.text, live = true, p::heard) } }
+    val desk = pace?.let { p -> remember(p) { Voiced(p, p.text, live = true, paced = true, p::heard) } }
 
     val newest = lines.lastOrNull { it.who == Who.AUREN }
     val seen = remember { newest?.id }              // the reply there on arrival isn't new
@@ -88,8 +92,10 @@ internal fun rememberVoiced(): Voiced? {
     LaunchedEffect(newest?.id) {
         fresh = null
         if (newest == null || newest.id == seen || readAloud) return@LaunchedEffect
+        // Nor is history loaded from the PC: its replies keep the time they were made.
+        if (System.currentTimeMillis() - newest.at > FRESH_MS) return@LaunchedEffect
         val t0 = SystemClock.elapsedRealtime()
-        fresh = Voiced(newest.id, newest.text, live = true) { ((SystemClock.elapsedRealtime() - t0) * READ_CPS / 1000).toInt() }
+        fresh = Voiced(newest.id, newest.text, live = true, paced = true) { ((SystemClock.elapsedRealtime() - t0) * READ_CPS / 1000).toInt() }
         delay(newest.text.length * 1000L / READ_CPS + 300)
         fresh = null
     }
@@ -102,7 +108,7 @@ internal fun rememberVoiced(): Voiced? {
             return@LaunchedEffect
         }
         val last = held ?: return@LaunchedEffect
-        held = Voiced(last.key, last.text, live = false) { 0 }
+        held = Voiced(last.key, last.text, live = false, last.paced) { 0 }
         delay(HOLD_MS)
         held = null
     }
@@ -121,7 +127,9 @@ private class DeskPace(val text: String, private var cps: Float) {
 
     fun sentence(s: String) {
         if (s.isBlank() || s == said) return
-        val i = text.indexOf(s, from).takeIf { it >= 0 } ?: text.indexOf(s).takeIf { it >= 0 } ?: return
+        // After the sentence before: "Say hello. Hello." mustn't find the second inside the first.
+        val after = if (at < 0) 0 else from + length
+        val i = text.indexOf(s, after).takeIf { it >= 0 } ?: text.indexOf(s).takeIf { it >= 0 } ?: return
         val t = SystemClock.elapsedRealtime()
         if (at >= 0 && i > from) {
             val took = (t - at) / 1000f
@@ -152,8 +160,9 @@ internal fun SpokenCaption(v: Voiced, modifier: Modifier = Modifier) {
     val source by rememberUpdatedState(v.heard)
     LaunchedEffect(v.key, v.live) {
         if (!v.live) {
-            // It finished in its last cue: finish that. Cut off earlier (Stop, a new turn): keep what was said.
-            if (heard >= cues.last().start) heard = length
+            // A paced reply that ended in its last cue was said through: show the rest of it. One timed from
+            // this phone's audio already shows each word heard, and one cut off (Stop, a new turn) keeps those.
+            if (v.paced && heard >= cues.last().start) heard = length
             return@LaunchedEffect
         }
         while (true) {
@@ -248,3 +257,5 @@ private val WordStyle = TextStyle(
 /** A reply not read aloud appears at about this many characters a second: brisk, still easy to follow. */
 private const val READ_CPS = 32
 private const val HOLD_MS = 3_500L
+/** A reply made longer ago than this came with the history, not just now. */
+private const val FRESH_MS = 15_000L
