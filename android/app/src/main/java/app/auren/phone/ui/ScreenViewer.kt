@@ -172,6 +172,7 @@ fun ScreenViewerScreen(
     val liveSteps by Remote.liveSteps.collectAsStateWithLifecycle()
     val initialReplyId = rememberSaveable { lines.lastOrNull { it.who == Who.AUREN }?.id.orEmpty() }
     val sessionReply = lines.lastOrNull { it.who == Who.AUREN }?.takeIf { it.id != initialReplyId && it.text.isNotBlank() }
+    var goneReply by rememberSaveable { mutableStateOf("") }  // landscape's pill: the reply it has put away
     val bubble = bubbleCaptionOf(st, miniMood, liveSteps.lastOrNull()?.label, sessionReply, caption)
 
     val landscape = LocalConfiguration.current.orientation == Configuration.ORIENTATION_LANDSCAPE
@@ -273,6 +274,8 @@ fun ScreenViewerScreen(
                     st.ask,
                     talking = miniMood == Mood.SPEAKING,
                     hint = chrome,
+                    gone = goneReply,
+                    onGone = { goneReply = it },
                     face = { MiniVisor(miniMood, level, Modifier.size(30.dp), blindfold = st.blindfold) },
                     modifier = Modifier.align(Alignment.BottomCenter).padding(horizontal = 92.dp).widthIn(max = 520.dp),
                 )
@@ -306,7 +309,8 @@ private fun Fade(visible: Boolean, modifier: Modifier = Modifier, content: @Comp
  * Landscape's caption: the translucent pill with Auren's face, moving as Live mode's bubble does. It pops up
  * with what was heard, the work, a Yes/No or the reply, which it types out as Live does and scrolls up as it
  * grows; [GONE_MS] after a reply is typed and [talking] is over, it slides away. [hint] (the controls showing)
- * keeps it up with the idle hint when there is nothing to say.
+ * keeps it up with the idle hint when there is nothing to say. [gone] is the reply already put away, kept by
+ * the caller so a rotation to portrait and back doesn't bring it up again.
  */
 @Composable
 private fun PillBubble(
@@ -315,12 +319,13 @@ private fun PillBubble(
     ask: String,
     talking: Boolean,
     hint: Boolean,
+    gone: String,
+    onGone: (String) -> Unit,
     face: @Composable () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val isReply = caption?.kind == CaptionKind.SPEAKING && typeKey.isNotEmpty()
     val text = caption?.text.orEmpty()
-    var gone by remember { mutableStateOf("") }        // the reply that has had its say
     var typed by remember(typeKey, text) { mutableIntStateOf(if (isReply) 0 else text.length) }
     LaunchedEffect(typeKey, text) {
         if (!isReply) return@LaunchedEffect
@@ -333,14 +338,15 @@ private fun PillBubble(
     LaunchedEffect(typeKey, typed >= text.length, talking) {
         if (isReply && typed >= text.length && !talking) {
             delay(GONE_MS)
-            gone = typeKey
+            onGone(typeKey)
         }
     }
     val shown = caption?.takeUnless { isReply && typeKey == gone }
-    val last = remember { arrayOfNulls<Caption>(1) }   // not state: only read while it slides away
-    if (shown != null) last[0] = shown
-    // Leaving, it keeps its last words; with nothing to say and the controls up, it gives the hint.
-    val say = shown ?: last[0].takeUnless { hint }
+    // What the pill last showed (null: the hint), kept so it leaves with those words. Not state: only read
+    // while it slides away.
+    val last = remember { arrayOfNulls<Caption>(1) }
+    if (shown != null) last[0] = shown else if (hint) last[0] = null
+    val say = shown ?: last[0]
     val pinned = say?.kind == CaptionKind.AWAITING
     AnimatedVisibility(
         shown != null || hint,
