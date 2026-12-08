@@ -86,6 +86,9 @@ object Remote {
     }
 
     private val _link = MutableStateFlow(Link(LinkKind.UNPAIRED))
+    private val _replied = MutableStateFlow<Line?>(null)
+    /** The newest reply as it came from the PC: never one restored from disk or loaded with the history. */
+    val replied: StateFlow<Line?> = _replied
     val link: StateFlow<Link> = _link
     private val _state = MutableStateFlow(AurenState())
     val state: StateFlow<AurenState> = _state
@@ -551,6 +554,7 @@ object Remote {
                     if (it.id == m.id) it.copy(waiting = false, delivery = Delivery.ANSWERED, steps = emptyList()) else it
                 } + reply).takeLast(ChatDisk.LINES)
                 saveChat()
+                _replied.value = reply
                 val silent = silentTurns.remove(m.id)
                 if (_readAloud.value && !silent) {
                     speakLine(text)

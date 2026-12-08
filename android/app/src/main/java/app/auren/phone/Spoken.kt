@@ -103,17 +103,20 @@ fun cuesOf(text: String, max: Int = 90): List<Cue> {
                 val parts = (rest + max - 1) / max
                 val target = rest.toDouble() / parts
                 var best = Double.MAX_VALUE
+                var fits = false
                 for (end in from + 1 until words.size) {
                     val length = words[end - 1].end() - words[from].start
                     if (length > max && end > from + 1) break
-                    // A cut that leaves more than the other parts can hold would add a cue: not for a comma.
-                    val left = words.last().end() - words[end].start
-                    if (left > (parts - 1) * max && to != words.size) continue
+                    // A cut that leaves more than the other parts can hold adds a cue: any cut that doesn't
+                    // wins over it, comma or not.
+                    val ok = words.last().end() - words[end].start <= (parts - 1) * max
+                    if (fits && !ok) continue
                     val clause = if (words[end - 1].text.last() in ",;:—–") target * 0.35 else 0.0
                     val cost = Math.abs(length - target) - clause
-                    if (cost < best) {
+                    if (cost < best || (ok && !fits)) {
                         best = cost
                         to = end
+                        fits = ok
                     }
                 }
             }

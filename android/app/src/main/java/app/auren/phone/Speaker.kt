@@ -25,7 +25,7 @@ import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
 
 /** One utterance read aloud: [n] tells two readings of the same [text] apart. */
-data class Reading(val n: Int, val text: String)
+data class Reading(val n: Int, val text: String, val android: Boolean = false)
 
 /** Where the phone's own voice stands. Until [Ready], replies are read with Android's TextToSpeech. */
 sealed interface VoiceStatus {
@@ -81,9 +81,9 @@ class Speaker(private val app: Context) {
     /** The text of Android's utterance, by its id, for its captions. */
     @Volatile private var said: Map<String, String> = emptyMap()
 
-    private fun ended() {
+    private fun ended(n: Int) {
         _speaking.value = false
-        _reading.value = null
+        _reading.update { if (it?.n == n) null else it }
     }
 
     init {
@@ -175,25 +175,25 @@ class Speaker(private val app: Context) {
         val asked = SystemClock.elapsedRealtime()
         worker.execute {
             if (turn.get() != my) return@execute
-            var handed = false
+            var failed = false
             try {
                 play(phonon, text, voice, my) { Log.i(TAG, "$voice: first audio ${SystemClock.elapsedRealtime() - asked} ms after the reply") }
             } catch (t: Throwable) {
                 Log.w(TAG, "Phonon couldn't read that", t)
-                if (turn.get() == my) {
-                    track?.run { pause(); flush() }        // what Phonon queued mustn't play under Android's voice
-                    _reading.value = null
-                    handed = true                          // Android's voice owns the speaking state from here
-                    fallback(text, my)
-                }
+                failed = true
             } finally {
                 // A Stop can land between play()'s turn check and its publishing this reading: clear it by
                 // identity, whatever the turn now is, so a cut-off reply never stays on screen.
-                if (!handed) _reading.update { if (it?.n == my) null else it }
-                if (turn.get() == my && !handed) {
+                _reading.update { if (it?.n == my) null else it }
+                if (turn.get() == my) {
                     _speaking.value = false
                     audio.abandonAudioFocusRequest(focus)
                 }
+            }
+            // Phonon's state is cleared first, so Android's voice owns it from its own start.
+            if (failed && turn.get() == my) {
+                track?.run { pause(); flush() }            // what Phonon queued mustn't play under Android's voice
+                fallback(text, my)
             }
         }
     }
@@ -313,19 +313,20 @@ class Speaker(private val app: Context) {
             }.apply {
                 setOnUtteranceProgressListener(object : UtteranceProgressListener() {
                     override fun onStart(utteranceId: String) {
-                        if (utteranceId == "auren-${turn.get()}") {
-                            _speaking.value = true
-                            androidFrom = SystemClock.elapsedRealtime()
-                            androidAt = 0
-                            _reading.value = Reading(turn.get(), said[utteranceId] ?: return)
-                        }
+                        val n = utteranceId.removePrefix("auren-").toIntOrNull() ?: return
+                        if (n != turn.get()) return
+                        _speaking.value = true
+                        androidFrom = SystemClock.elapsedRealtime()
+                        androidAt = 0
+                        _reading.value = Reading(n, said[utteranceId] ?: return, android = true)
+                        if (n != turn.get()) _reading.update { if (it?.n == n) null else it }   // stopped meanwhile
                     }
                     override fun onRangeStart(utteranceId: String, start: Int, end: Int, frame: Int) {
                         if (utteranceId == "auren-${turn.get()}") androidAt = start + 1
                     }
-                    override fun onDone(utteranceId: String) { if (utteranceId == "auren-${turn.get()}") ended() }
+                    override fun onDone(utteranceId: String) { if (utteranceId == "auren-${turn.get()}") ended(turn.get()) }
                     @Deprecated("Deprecated in Java")
-                    override fun onError(utteranceId: String) { if (utteranceId == "auren-${turn.get()}") ended() }
+                    override fun onError(utteranceId: String) { if (utteranceId == "auren-${turn.get()}") ended(turn.get()) }
                 })
             }
         } else if (androidReady) {

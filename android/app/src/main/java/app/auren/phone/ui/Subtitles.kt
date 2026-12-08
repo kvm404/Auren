@@ -52,7 +52,6 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import app.auren.phone.Cue
 import app.auren.phone.LinkKind
 import app.auren.phone.Remote
-import app.auren.phone.Who
 import app.auren.phone.cuesOf
 import kotlinx.coroutines.delay
 import kotlin.math.min
@@ -74,11 +73,11 @@ internal class Voiced(val key: Any, val text: String, val live: Boolean, val pac
 internal fun rememberVoiced(): Voiced? {
     val reading by Remote.speaker.reading.collectAsStateWithLifecycle()
     val st by Remote.state.collectAsStateWithLifecycle()
-    val lines by Remote.lines.collectAsStateWithLifecycle()
+    val replied by Remote.replied.collectAsStateWithLifecycle()
     val readAloud by Remote.readAloud.collectAsStateWithLifecycle()
     val link by Remote.link.collectAsStateWithLifecycle()
 
-    val phone = reading?.let { r -> remember(r) { Voiced(r, r.text, live = true, paced = false) { Remote.speaker.heard(r.n) } } }
+    val phone = reading?.let { r -> remember(r) { Voiced(r, r.text, live = true, paced = r.android) { Remote.speaker.heard(r.n) } } }
 
     // The PC's last state stays "speaking" when the link drops mid-sentence: only a connected PC is speaking.
     val deskText = if (st.state == "speaking" && link.kind == LinkKind.CONNECTED) st.reply.ifBlank { st.detail } else ""
@@ -86,14 +85,12 @@ internal fun rememberVoiced(): Voiced? {
     SideEffect { pace?.sentence(st.detail) }
     val desk = pace?.let { p -> remember(p) { Voiced(p, p.text, live = true, paced = true, p::heard) } }
 
-    val newest = lines.lastOrNull { it.who == Who.AUREN }
+    val newest = replied
     val seen = remember { newest?.id }              // the reply there on arrival isn't new
     var fresh by remember { mutableStateOf<Voiced?>(null) }
     LaunchedEffect(newest?.id) {
         fresh = null
         if (newest == null || newest.id == seen || readAloud) return@LaunchedEffect
-        // Nor is history loaded from the PC: its replies keep the time they were made.
-        if (System.currentTimeMillis() - newest.at > FRESH_MS) return@LaunchedEffect
         val t0 = SystemClock.elapsedRealtime()
         fresh = Voiced(newest.id, newest.text, live = true, paced = true) { ((SystemClock.elapsedRealtime() - t0) * READ_CPS / 1000).toInt() }
         delay(newest.text.length * 1000L / READ_CPS + 300)
@@ -160,9 +157,9 @@ internal fun SpokenCaption(v: Voiced, modifier: Modifier = Modifier) {
     val source by rememberUpdatedState(v.heard)
     LaunchedEffect(v.key, v.live) {
         if (!v.live) {
-            // A paced reply that ended in its last cue was said through: show the rest of it. One timed from
+            // A paced reply that ended within its last cue was said through: show the rest of it. One timed from
             // this phone's audio already shows each word heard, and one cut off (Stop, a new turn) keeps those.
-            if (v.paced && heard >= cues.last().start) heard = length
+            if (v.paced && heard > cues.last().start) heard = length
             return@LaunchedEffect
         }
         while (true) {
@@ -172,6 +169,12 @@ internal fun SpokenCaption(v: Voiced, modifier: Modifier = Modifier) {
         }
     }
     val cue = cues.indexOfLast { it.start < heard }.coerceAtLeast(0)
+    // How far each recent reply got, so one leaving keeps its unsaid words unseen as it goes.
+    val reached = remember { LinkedHashMap<Any, Int>() }
+    SideEffect {
+        reached[v.key] = heard
+        while (reached.size > 3) reached.remove(reached.keys.first())
+    }
     val progress by animateFloatAsState(heard.toFloat() / length, spring(stiffness = Spring.StiffnessLow), label = "said")
     val track = Color.White.copy(alpha = 0.12f)
     val bar = Live.Accent
@@ -199,9 +202,9 @@ internal fun SpokenCaption(v: Voiced, modifier: Modifier = Modifier) {
         contentAlignment = Alignment.BottomStart,
         label = "cue",
     ) { s ->
-        // The reply before this one, leaving: its cue as it was, whole.
+        // The reply before this one, leaving: its cue as far as it was said.
         val mine = s.key == v.key
-        CueWords(s.cue, if (mine) heard else Int.MAX_VALUE, live = mine && v.live)
+        CueWords(s.cue, if (mine) heard else reached[s.key] ?: Int.MAX_VALUE, live = mine && v.live)
     }
 }
 
@@ -257,5 +260,3 @@ private val WordStyle = TextStyle(
 /** A reply not read aloud appears at about this many characters a second: brisk, still easy to follow. */
 private const val READ_CPS = 32
 private const val HOLD_MS = 3_500L
-/** A reply made longer ago than this came with the history, not just now. */
-private const val FRESH_MS = 15_000L

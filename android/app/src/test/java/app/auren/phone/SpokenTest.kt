@@ -88,6 +88,9 @@ class SpokenTest {
         val lengths = cuesOf(text, max = 90).map { it.end - it.start }
         assertEquals(2, lengths.size)
         assertTrue(lengths.all { it <= 90 })
+        // The cut at the comma comes first and doesn't fit; a later one that does still wins.
+        val short = "abcdef, xx xx xxxxx"
+        assertEquals(listOf("abcdef, xx", "xx xxxxx"), cuesOf(short, max = 10).map { short.substring(it.start, it.end) })
     }
 
     @Test fun aSingleWordLongerThanACueStillShows() {
