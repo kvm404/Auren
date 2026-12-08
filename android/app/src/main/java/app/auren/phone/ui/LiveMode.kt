@@ -328,7 +328,7 @@ internal fun replyKeyOf(c: Caption?, sessionReply: Line?): String = when (c?.kin
 
 /** Auren's words over the mascot: desktop-style bubble that types out responses and scrolls upward. */
 @Composable
-internal fun Bubble(
+private fun Bubble(
     caption: Caption?,
     ask: String,
     busy: Boolean,

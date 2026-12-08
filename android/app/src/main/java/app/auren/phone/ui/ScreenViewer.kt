@@ -9,6 +9,13 @@ import android.view.TextureView
 import android.view.accessibility.AccessibilityManager
 import androidx.activity.compose.LocalActivity
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.ui.text.font.FontStyle
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.slideOutVertically
+import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
@@ -166,7 +173,6 @@ fun ScreenViewerScreen(
     val initialReplyId = rememberSaveable { lines.lastOrNull { it.who == Who.AUREN }?.id.orEmpty() }
     val sessionReply = lines.lastOrNull { it.who == Who.AUREN }?.takeIf { it.id != initialReplyId && it.text.isNotBlank() }
     val bubble = bubbleCaptionOf(st, miniMood, liveSteps.lastOrNull()?.label, sessionReply, caption)
-    val busy = miniMood == Mood.THINKING || miniMood == Mood.WORKING || miniMood == Mood.SPEAKING
 
     val landscape = LocalConfiguration.current.orientation == Configuration.ORIENTATION_LANDSCAPE
     Immersive(landscape)
@@ -261,31 +267,15 @@ fun ScreenViewerScreen(
                     }
                     MicOrb(connected, talk, level, askMic, size = 60.dp, idleAlpha = 0.8f)
                 }
-                // Auren beside Live mode's bubble: it pops up with what was heard, the work, the reply typed out
-                // and a Yes/No, and slides away when there is nothing to say. The idle hint shows with the controls.
-                Row(
-                    Modifier.align(Alignment.BottomCenter).padding(horizontal = 92.dp),
-                    verticalAlignment = Alignment.Bottom,
-                ) {
-                    Fade(bubble != null || chrome) {
-                        Box(Modifier.size(44.dp).clip(CircleShape).background(Scrim), contentAlignment = Alignment.Center) {
-                            MiniVisor(miniMood, level, Modifier.size(32.dp), blindfold = st.blindfold)
-                        }
-                    }
-                    Spacer(Modifier.width(10.dp))
-                    Box(contentAlignment = Alignment.BottomStart) {
-                        Bubble(bubble, st.ask, busy, compact = true, typeKey = replyKeyOf(bubble, sessionReply))
-                        Fade(bubble == null && chrome) {
-                            Text(
-                                "Hold to talk, or go hands-free",
-                                color = Live.Muted,
-                                fontSize = 14.sp,
-                                modifier = Modifier.clip(RoundedCornerShape(14.dp)).background(Scrim)
-                                    .padding(horizontal = 14.dp, vertical = 11.dp),
-                            )
-                        }
-                    }
-                }
+                PillBubble(
+                    bubble,
+                    replyKeyOf(bubble, sessionReply),
+                    st.ask,
+                    talking = miniMood == Mood.SPEAKING,
+                    hint = chrome,
+                    face = { MiniVisor(miniMood, level, Modifier.size(30.dp), blindfold = st.blindfold) },
+                    modifier = Modifier.align(Alignment.BottomCenter).padding(horizontal = 92.dp).widthIn(max = 520.dp),
+                )
             }
         }
     }
@@ -311,6 +301,99 @@ private fun Immersive(on: Boolean) {
 private fun Fade(visible: Boolean, modifier: Modifier = Modifier, content: @Composable () -> Unit) {
     AnimatedVisibility(visible, modifier, enter = fadeIn(tween(180)), exit = fadeOut(tween(180))) { content() }
 }
+
+/**
+ * Landscape's caption: the translucent pill with Auren's face, moving as Live mode's bubble does. It pops up
+ * with what was heard, the work, a Yes/No or the reply, which it types out as Live does and scrolls up as it
+ * grows; [GONE_MS] after a reply is typed and [talking] is over, it slides away. [hint] (the controls showing)
+ * keeps it up with the idle hint when there is nothing to say.
+ */
+@Composable
+private fun PillBubble(
+    caption: Caption?,
+    typeKey: String,
+    ask: String,
+    talking: Boolean,
+    hint: Boolean,
+    face: @Composable () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val isReply = caption?.kind == CaptionKind.SPEAKING && typeKey.isNotEmpty()
+    val text = caption?.text.orEmpty()
+    var gone by remember { mutableStateOf("") }        // the reply that has had its say
+    var typed by remember(typeKey, text) { mutableIntStateOf(if (isReply) 0 else text.length) }
+    LaunchedEffect(typeKey, text) {
+        if (!isReply) return@LaunchedEffect
+        val step = (text.length / 90).coerceIn(1, 3)   // Live mode's pace
+        while (typed < text.length) {
+            typed = (typed + step).coerceAtMost(text.length)
+            delay(22L)
+        }
+    }
+    LaunchedEffect(typeKey, typed >= text.length, talking) {
+        if (isReply && typed >= text.length && !talking) {
+            delay(GONE_MS)
+            gone = typeKey
+        }
+    }
+    val shown = caption?.takeUnless { isReply && typeKey == gone }
+    val last = remember { arrayOfNulls<Caption>(1) }   // not state: only read while it slides away
+    if (shown != null) last[0] = shown
+    // Leaving, it keeps its last words; with nothing to say and the controls up, it gives the hint.
+    val say = shown ?: last[0].takeUnless { hint }
+    val pinned = say?.kind == CaptionKind.AWAITING
+    AnimatedVisibility(
+        shown != null || hint,
+        modifier,
+        enter = fadeIn() + slideInVertically { it / 4 },
+        exit = fadeOut() + slideOutVertically { it / 4 },
+    ) {
+        Row(
+            Modifier.clip(RoundedCornerShape(18.dp))
+                .background(Color.Black.copy(alpha = if (pinned) 0.72f else 0.55f))
+                .animateContentSize()
+                .padding(start = 8.dp, end = 14.dp, top = 8.dp, bottom = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            face()
+            Spacer(Modifier.width(10.dp))
+            when {
+                say == null -> Text("Hold to talk, or go hands-free", color = Live.Faint, fontSize = 14.sp)
+                say.kind == CaptionKind.AWAITING -> CaptionLine(say, ask)
+                else -> PillWords(say, if (say === shown && isReply) text.take(typed) else say.text)
+            }
+        }
+    }
+}
+
+/** What was heard, small, over Auren's words; a long reply scrolls up as it types, a few lines showing. */
+@Composable
+private fun PillWords(c: Caption, words: String) {
+    val muted = c.kind == CaptionKind.THINKING || (c.kind == CaptionKind.LISTENING && c.text == "Listening…")
+    val scroll = rememberScrollState()
+    LaunchedEffect(words.length) { if (scroll.maxValue > 0) scroll.animateScrollTo(scroll.maxValue) }
+    Column {
+        if (c.heard.isNotBlank()) {
+            Text(c.heard, color = Live.Muted, fontSize = 13.sp, fontStyle = FontStyle.Italic,
+                maxLines = 1, overflow = TextOverflow.Ellipsis)
+        }
+        Box(Modifier.heightIn(max = 64.dp).verticalScroll(scroll)) {
+            Text(
+                words,
+                color = when {
+                    c.kind == CaptionKind.ERROR -> Live.Red
+                    muted -> Live.Muted
+                    else -> Live.Text
+                },
+                fontStyle = if (muted) FontStyle.Italic else FontStyle.Normal,
+                fontSize = 15.sp,
+                lineHeight = 21.sp,
+            )
+        }
+    }
+}
+
+private const val GONE_MS = 2_000L
 
 /** The backing of a control over the stream: dark enough for white on a white PC screen, the stream still shows. */
 private val Scrim = Color.Black.copy(alpha = 0.45f)
