@@ -9,6 +9,10 @@ import android.view.TextureView
 import android.view.accessibility.AccessibilityManager
 import androidx.activity.compose.LocalActivity
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.SizeTransform
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.togetherWith
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
@@ -150,6 +154,7 @@ fun ScreenViewerScreen(
     val conversation by Remote.conversation.collectAsStateWithLifecycle()
     val connected = link.kind == LinkKind.CONNECTED
     val caption = rememberCaption()
+    val voiced = rememberVoiced()
     val miniMood = moodOf(st.state, st.awaiting, connected).let { m ->
         when {
             m == Mood.OFF || m == Mood.AWAITING || m == Mood.ERROR -> m
@@ -253,20 +258,32 @@ fun ScreenViewerScreen(
                     MicOrb(connected, talk, level, askMic, size = 60.dp, idleAlpha = 0.8f)
                 }
                 // What was heard and said. A live caption and a pending Yes/No never hide; the idle hint does.
+                // Auren's words show as they are said; a Yes/No, and the user's turn once the voice is done, come first.
                 val pinned = caption != null && caption.kind == CaptionKind.AWAITING
+                val spoken = voiced != null && !pinned &&
+                    (voiced.live || caption == null || caption.kind == CaptionKind.SPEAKING)
                 Fade(
-                    caption != null || chrome,
-                    Modifier.align(Alignment.BottomCenter).padding(horizontal = 92.dp).widthIn(max = 520.dp),
+                    spoken || caption != null || chrome,
+                    Modifier.align(Alignment.BottomCenter).padding(horizontal = 92.dp).widthIn(max = 560.dp),
                 ) {
                     Row(
                         Modifier.clip(RoundedCornerShape(18.dp))
                             .background(Color.Black.copy(alpha = if (pinned) 0.72f else 0.55f))
-                            .padding(start = 8.dp, end = 14.dp, top = 8.dp, bottom = 8.dp),
-                        verticalAlignment = Alignment.CenterVertically,
+                            .padding(start = 8.dp, end = 16.dp, top = 9.dp, bottom = 9.dp),
+                        verticalAlignment = if (spoken) Alignment.Top else Alignment.CenterVertically,
                     ) {
                         MiniVisor(miniMood, level, Modifier.size(30.dp), blindfold = st.blindfold)
                         Spacer(Modifier.width(10.dp))
-                        CaptionLine(caption, st.ask)
+                        AnimatedContent(
+                            spoken,
+                            transitionSpec = {
+                                fadeIn(tween(200, 80)).togetherWith(fadeOut(tween(120)))
+                                    .using(SizeTransform(clip = true) { _, _ -> spring(0.9f, 420f) })
+                            },
+                            label = "caption",
+                        ) { words ->
+                            if (words && voiced != null) SpokenCaption(voiced) else CaptionLine(caption, st.ask)
+                        }
                     }
                 }
             }

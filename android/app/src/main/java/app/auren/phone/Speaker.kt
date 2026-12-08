@@ -23,6 +23,9 @@ import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
 
+/** One utterance read aloud: [n] tells two readings of the same [text] apart. */
+data class Reading(val n: Int, val text: String)
+
 /** Where the phone's own voice stands. Until [Ready], replies are read with Android's TextToSpeech. */
 sealed interface VoiceStatus {
     /** This phone can't run it (not arm64 with dotprod and fp16, or the app was built without the library). */
@@ -45,6 +48,9 @@ class Speaker(private val app: Context) {
     val status: StateFlow<VoiceStatus> = _status
     private val _speaking = MutableStateFlow(false)
     val speaking: StateFlow<Boolean> = _speaking
+    private val _reading = MutableStateFlow<Reading?>(null)
+    /** What is being read aloud now, from its first sound to its last; null when nothing is. [heard] says how far. */
+    val reading: StateFlow<Reading?> = _reading
 
     /** Every call into Phonon, the download and the load run here, one at a time, as the library needs. */
     private val worker = Executors.newSingleThreadExecutor { Thread(it, "phonon").apply { priority = Thread.MAX_PRIORITY } }
@@ -53,6 +59,11 @@ class Speaker(private val app: Context) {
     @Volatile private var busy = false               // a download or load is queued or running
     @Volatile private var tts: PhononTTS? = null
     @Volatile private var track: AudioTrack? = null
+    // How far the listener has got in [reading]: Phonon's sentences in the track's samples from [base], or
+    // the character Android's voice says it is at.
+    @Volatile private var timeline: Timeline? = null
+    @Volatile private var base = 0L
+    @Volatile private var androidAt = -1
     private var voice: String? = null                // the voice Phonon is set to (worker thread only)
     private val dir = File(app.filesDir, "phonon")
     private val http = OkHttpClient.Builder().connectTimeout(15, TimeUnit.SECONDS).readTimeout(30, TimeUnit.SECONDS).build()
@@ -65,6 +76,13 @@ class Speaker(private val app: Context) {
     /** Debug builds' adb check plays quietly, whatever the phone's volume is. 1 otherwise. */
     @Volatile var gain = 1f
     private var androidReady = false
+    /** The text of Android's utterance, by its id, for its captions. */
+    @Volatile private var said: Map<String, String> = emptyMap()
+
+    private fun ended() {
+        _speaking.value = false
+        _reading.value = null
+    }
 
     init {
         unsupported()?.let { _status.value = VoiceStatus.Unsupported(it) }
@@ -143,6 +161,8 @@ class Speaker(private val app: Context) {
         val my = turn.incrementAndGet()
         silence()
         if (text.isBlank()) return
+        timeline = null
+        androidAt = -1
         val phonon = tts
         if (phonon == null || _status.value != VoiceStatus.Ready) {
             prepare()
@@ -161,13 +181,32 @@ class Speaker(private val app: Context) {
             } finally {
                 if (turn.get() == my) {
                     _speaking.value = false
+                    _reading.value = null
                     audio.abandonAudioFocusRequest(focus)
                 }
             }
         }
     }
 
-    /** Synthesize into the AudioTrack, starting it on the first chunk, then let it play out. Worker thread. */
+    /** How many characters of [reading] have begun to be heard: each word counts from the moment it starts. */
+    fun heard(): Int {
+        val r = _reading.value ?: return 0
+        if (androidAt >= 0) return androidAt.coerceAtMost(r.text.length)
+        val line = timeline ?: return 0
+        val t = track ?: return 0
+        val played = try {
+            (t.playbackHeadPosition.toLong() and 0xFFFFFFFFL) - base
+        } catch (_: IllegalStateException) {
+            return 0
+        }
+        return line.heard(played + LEAD)
+    }
+
+    /**
+     * Synthesize into the AudioTrack a sentence at a time, starting it on the first chunk, then let it play
+     * out. One sentence at a time, as the PC's voice does, so the captions know where each begins: the next
+     * one is made while the last half second of this one plays (its first audio takes under 0.1 s). Worker thread.
+     */
     private fun play(phonon: PhononTTS, text: String, voiceName: String, my: Int, onFirst: () -> Unit) {
         if (voiceName != voice) {
             phonon.setVoice(voiceName)
@@ -178,24 +217,32 @@ class Speaker(private val app: Context) {
         t.flush()                          // a chunk a stopped utterance wrote after its stop
         t.setVolume(gain)
         val base = t.playbackHeadPosition.toLong() and 0xFFFFFFFFL
+        this.base = base
+        val line = Timeline().also { timeline = it }
         var written = 0L
-        phonon.speak(text) { pcm ->
-            if (turn.get() != my) return@speak false
-            if (written == 0L) {
-                audio.requestAudioFocus(focus)
-                t.play()
-                onFirst()
-            }
-            var off = 0
-            while (off < pcm.size) {
+        for (span in sentenceSpans(text)) {
+            if (turn.get() != my) break
+            line.begin(span, written)
+            phonon.speak(text.substring(span.first, span.last + 1)) { pcm ->
                 if (turn.get() != my) return@speak false
-                val n = t.write(pcm, off, pcm.size - off, AudioTrack.WRITE_NON_BLOCKING)
-                if (n < 0) throw IllegalStateException("AudioTrack.write gave $n")
-                off += n
-                if (n == 0) Thread.sleep(10)          // the buffer is full: it drains in real time
+                if (written == 0L) {
+                    audio.requestAudioFocus(focus)
+                    t.play()
+                    _reading.value = Reading(my, text)
+                    onFirst()
+                }
+                var off = 0
+                while (off < pcm.size) {
+                    if (turn.get() != my) return@speak false
+                    val n = t.write(pcm, off, pcm.size - off, AudioTrack.WRITE_NON_BLOCKING)
+                    if (n < 0) throw IllegalStateException("AudioTrack.write gave $n")
+                    off += n
+                    if (n == 0) Thread.sleep(10)          // the buffer is full: it drains in real time
+                }
+                written += pcm.size
+                true
             }
-            written += pcm.size
-            true
+            line.end(written)
         }
         // Wait for the tail to play out, so "speaking" ends when the sound does.
         val deadline = SystemClock.elapsedRealtime() + written * 1000 / RATE + 2_000
@@ -233,12 +280,14 @@ class Speaker(private val app: Context) {
         }
         android?.stop()
         _speaking.value = false
+        _reading.value = null
         audio.abandonAudioFocusRequest(focus)
     }
 
     /** Android's own voice, while Phonon isn't ready or failed on this text. */
     private fun fallback(text: String, my: Int) {
         val id = "auren-$my"
+        said = mapOf(id to text)
         val t = android
         if (t == null) {
             android = TextToSpeech(app) { status ->
@@ -246,10 +295,19 @@ class Speaker(private val app: Context) {
                 if (androidReady && turn.get() == my) android?.speak(text, TextToSpeech.QUEUE_FLUSH, null, id)
             }.apply {
                 setOnUtteranceProgressListener(object : UtteranceProgressListener() {
-                    override fun onStart(utteranceId: String) { _speaking.value = true }
-                    override fun onDone(utteranceId: String) { if (utteranceId == "auren-${turn.get()}") _speaking.value = false }
+                    override fun onStart(utteranceId: String) {
+                        _speaking.value = true
+                        if (utteranceId == "auren-${turn.get()}") {
+                            androidAt = 0
+                            _reading.value = Reading(turn.get(), said[utteranceId] ?: return)
+                        }
+                    }
+                    override fun onRangeStart(utteranceId: String, start: Int, end: Int, frame: Int) {
+                        if (utteranceId == "auren-${turn.get()}") androidAt = start + 1
+                    }
+                    override fun onDone(utteranceId: String) { if (utteranceId == "auren-${turn.get()}") ended() }
                     @Deprecated("Deprecated in Java")
-                    override fun onError(utteranceId: String) { if (utteranceId == "auren-${turn.get()}") _speaking.value = false }
+                    override fun onError(utteranceId: String) { if (utteranceId == "auren-${turn.get()}") ended() }
                 })
             }
         } else if (androidReady) {
@@ -294,6 +352,9 @@ class Speaker(private val app: Context) {
     companion object {
         private const val TAG = "AurenVoice"
         private const val BENCH = "AurenBench"
+        /** Samples a word shows ahead of its sound: the track's head runs a little ahead of the speaker's
+         *  output, and a word seen a beat early reads as in time. 80 ms. */
+        private const val LEAD = 24_000 * 8 / 100L
         const val RATE = 24_000
         /** Phonon's own Android engine uses 2: one thread per core is too many on big.LITTLE phones. */
         const val THREADS = 2
