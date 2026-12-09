@@ -645,7 +645,8 @@ def lock_screen() -> str:
 
 @tool(repeatable=True)
 def list_agents() -> str:
-    """Coding agents running in herdr: kind, status (idle/working/blocked/done), folder, workspace and tab."""
+    """Coding agents running in herdr or the Herdr app: kind, status (idle/working/blocked/done), folder, workspace
+    (the app's space) and tab."""
     return _run(herdr.list_agents)
 
 
@@ -678,7 +679,7 @@ def prompt_agent(agent: str, text: str, hint: str = "", wait: bool = True, timeo
 def start_agent(kind: str = "", folder: str = "~", name: str = "", task: str = "",
                 wait: bool = False, timeout_s: int = 180, model: str = "", effort: str = "") -> str:
     """Start a new coding agent (leave kind empty for the user's default agent, or name one: claude, codex,
-    opencode, agy, grok...) in its own tab of auren's herdr workspace, in a folder, optionally with a first task. name: a short job name for the task
+    opencode, agy, grok...) in its own tab of auren's herdr workspace (or the Herdr app's Auren space), in a folder, optionally with a first task. name: a short job name for the task
     (like "lecture-notes"). model and effort: only when the user names them, as they said them (model
     "opus 5.5", "sonnet", "gpt 6.1 sol"; effort low, medium, high, xhigh, max); the result says what the
     agent was started with. The folder is trusted for the agent, so it starts without asking. The user's view switches to the new tab so they can watch (the result's
@@ -735,7 +736,7 @@ def close_job(job: str) -> str:
 
 @tool(repeatable=True)
 def show_agent(agent: str, hint: str = "") -> str:
-    """Switch herdr's view to an agent's pane and bring herdr's window up so the user can watch it."""
+    """Switch the view to an agent's pane and bring herdr's (or the Herdr app's) window up so the user can watch it."""
     return _run(herdr.focus, agent, hint)
 
 

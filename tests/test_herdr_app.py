@@ -1,0 +1,296 @@
+"""The Herdr app as a place for agents and commands (hands/herdr_app.py), with hc and the window faked."""
+
+import json
+
+import pytest
+from test_herdr import CLAUDE_TRUST
+
+from auren import settings
+from auren.hands import herdr, herdr_app
+from auren.hands.herdr import HerdrError
+
+
+class FakeApp:
+    """hc and herdr-app: terminals by address, the window's spaces, and every call made."""
+
+    def __init__(self):
+        self.calls: list[tuple] = []
+        self.window_open = True
+        self.spaces: list[dict] = []
+        self.terms: dict[str, dict] = {}
+        self.screens: dict[str, list[str]] = {}       # address -> screens to show, one per read (the last repeats)
+        self.statuses: dict[str, list[tuple]] = {}    # address -> (state, turn) per get (the last repeats)
+        self.sent: list[tuple] = []
+
+    def screen(self, address: str) -> str:
+        shots = self.screens.get(address, [""])
+        return shots.pop(0) if len(shots) > 1 else shots[0]
+
+    def hc(self, *args, **kw):
+        self.calls.append(("hc", *args))
+        cmd = args[0]
+        if cmd == "ls":
+            return {"terminals": list(self.terms.values())}
+        if cmd == "read":
+            return self.screen(args[1])
+        if cmd == "get":
+            shots = self.statuses.get(args[1], [(None, 0)])
+            state, turn = shots.pop(0) if len(shots) > 1 else shots[0]
+            return {"state": "live", "turn": turn, "status": {"state": state} if state else None,
+                    "foreground": {"name": "claude"}}
+        if cmd == "send":
+            self.sent.append(args[args.index("--") + 1:])
+            if "--wait" in args:
+                return {"started": True, "status": "working", "wait": {"reason": "status", "status": "idle"}}
+            return {"started": True}
+        if cmd == "run":
+            self.terms["t9"] = {"address": "t9", "agent": "bash", "cwd": "/tmp"}
+            return {"address": "t9", "state": "live"}
+        if cmd in ("keys", "kill", "rm", "wait"):
+            return {}
+        raise AssertionError(f"unexpected hc {args}")
+
+    def window(self, *args, **kw):
+        self.calls.append(("app", *args))
+        if not self.window_open:
+            raise HerdrError("no_window", "no Herdr window")
+        if args[0] == "status":
+            return {}
+        if args[0] == "ls":
+            return {"spaces": self.spaces}
+        command, params = args[1], json.loads(args[2])
+        if command == "space.new":
+            self.spaces.append({"id": "sp1", "name": params["name"], "machine": None})
+            return {"space": "sp1", "tab": "tb1", "terminal": "t5"}
+        if command == "tab.new":
+            return {"space": params["space"], "tab": "tb2", "terminal": "t6"}
+        if command == "agent.focus":
+            return {"ok": True}
+        raise AssertionError(f"unexpected herdr-app {args}")
+
+    def did(self, command: str) -> dict | None:
+        """The params of the last `herdr-app do <command>`, or None."""
+        hits = [json.loads(c[3]) for c in self.calls if c[:3] == ("app", "do", command)]
+        return hits[-1] if hits else None
+
+
+@pytest.fixture
+def app(monkeypatch, tmp_path):
+    fake = FakeApp()
+    monkeypatch.setattr(herdr_app, "installed", lambda: True)
+    monkeypatch.setattr(herdr_app, "running", lambda: True)
+    monkeypatch.setattr(herdr_app, "hc", fake.hc)
+    monkeypatch.setattr(herdr_app, "window", fake.window)
+    monkeypatch.setattr(herdr_app, "SPACE_FILE", tmp_path / "herdr-app.json")
+    monkeypatch.setattr(herdr_app.time, "sleep", lambda s: None)
+    monkeypatch.setattr(herdr_app.desktop, "show_herdr_app", lambda: True)
+    monkeypatch.setattr(herdr.time, "sleep", lambda s: None)
+    monkeypatch.setattr(herdr, "STATE", tmp_path / "herdr-jobs.json")
+    monkeypatch.setattr(herdr.shutil, "which", lambda name: None)          # no herdr CLI
+    monkeypatch.setattr(herdr, "trust_folder", lambda kind, cwd: False)
+    return fake
+
+
+# --- which one new jobs go to ---------------------------------------------------------------------------
+
+@pytest.fixture
+def both(monkeypatch):
+    up = {"app": False, "cli": False}
+    monkeypatch.setattr(herdr_app, "installed", lambda: True)
+    monkeypatch.setattr(herdr.shutil, "which", lambda name: "/usr/bin/herdr")
+    monkeypatch.setattr(herdr_app, "running", lambda: up["app"])
+    monkeypatch.setattr(herdr, "_cli_running", lambda: up["cli"])
+    return up
+
+
+def test_auto_picks_the_one_that_runs_the_app_first(both):
+    assert herdr.backend() == "app"                  # neither runs: the app
+    both["cli"] = True
+    assert herdr.backend() == "cli"
+    both["app"] = True
+    assert herdr.backend() == "app"
+
+
+def test_a_chosen_one_wins_while_it_is_installed(both, monkeypatch):
+    both["app"] = True
+    settings.save({"herdr": "cli"})
+    assert herdr.backend() == "cli"
+    monkeypatch.setattr(herdr.shutil, "which", lambda name: None)        # herdr uninstalled
+    assert herdr.backend() == "app"
+    assert herdr.installed_backends() == ["app"]
+
+
+# --- agents ---------------------------------------------------------------------------------------------
+
+def test_agents_are_the_terminals_running_one(app, monkeypatch):
+    app.terms = {
+        "t4b": {"address": "t4b", "agent": "claude-code", "cwd": "/p/auren", "status": "working", "where": "auren / 2"},
+        "t48": {"address": "t48", "agent": "bash", "cwd": "/p/auren", "where": "auren / 1"},
+        "t4q": {"address": "t4q", "agent": "antigravity", "cwd": "/p/socials", "status": "done", "where": "a / b / 1"},
+        "t7": {"address": "t7", "agent": "codex", "cwd": "/p/x"},                          # no status yet, no tab
+    }
+    herdr._save_jobs({"notes": herdr.Job("notes", "", "t7", "/p/x", "codex", backend="app")})
+    live = {a.pane_id: a for a in herdr.agents()}
+    assert set(live) == {"t4b", "t4q", "t7"}
+    assert (live["t4b"].kind, live["t4b"].workspace, live["t4b"].tab) == ("claude", "auren", "2")
+    assert (live["t4q"].kind, live["t4q"].workspace) == ("agy", "a / b")         # the space's name has " / " in it
+    assert live["t7"].name == "notes" and live["t7"].status == "unknown"
+    assert "Herdr app space “auren”" in live["t4b"].describe()
+    assert herdr.resolve("notes").pane_id == "t7"
+
+
+def test_reading_never_starts_the_core(app, monkeypatch):
+    monkeypatch.setattr(herdr_app, "running", lambda: False)
+    assert herdr.list_agents() == "No coding agents are running in herdr."
+    assert herdr_app.live() is None
+    assert app.calls == []
+
+
+def test_running_looks_for_the_core_without_hc(monkeypatch, tmp_path):
+    import socket
+    monkeypatch.undo()                                   # the real running(), not conftest's
+    monkeypatch.setattr(herdr_app.sys, "platform", "linux")
+    monkeypatch.setenv("XDG_RUNTIME_DIR", str(tmp_path))
+    monkeypatch.setenv("HC_SESSION", "t")
+    monkeypatch.setattr(herdr_app.subprocess, "run", lambda *a, **kw: pytest.fail("ran a program"))
+    assert herdr_app.running() is False
+    (tmp_path / "herdr-core").mkdir()
+    with socket.socket(socket.AF_UNIX) as s:
+        s.bind(str(tmp_path / "herdr-core/t.sock"))
+        s.listen()
+        assert herdr_app.running() is True
+
+
+def test_hc_never_runs_as_the_terminal_auren_was_started_in(monkeypatch):
+    seen = {}
+    def run(cmd, **kw):
+        seen.update(kw["env"])
+        return type("P", (), {"returncode": 0, "stdout": "{}", "stderr": ""})()
+    monkeypatch.setenv("HC_TERMINAL_ID", "t4b")
+    monkeypatch.setenv("HC_SCOPE", "x")
+    monkeypatch.setattr(herdr_app.subprocess, "run", run)
+    herdr_app.hc("ls", "--json")
+    assert "HC_TERMINAL_ID" not in seen and "HC_SCOPE" not in seen
+
+
+def test_hc_errors_keep_their_kind(monkeypatch):
+    err = json.dumps({"error": {"kind": "not_found", "message": 'no terminal "t99"'}})
+    monkeypatch.setattr(herdr_app.subprocess, "run",
+                        lambda *a, **kw: type("P", (), {"returncode": 3, "stdout": "", "stderr": err})())
+    with pytest.raises(HerdrError) as e:
+        herdr_app.hc("read", "t99", text=True)
+    assert e.value.code == "not_found"
+
+
+# --- starting agents ------------------------------------------------------------------------------------
+
+def test_an_agent_starts_in_aurens_space_with_its_task(app, monkeypatch, tmp_path):
+    monkeypatch.setattr("auren.integrations.agent_installed", lambda kind: True)
+    app.statuses["t5"] = [("blocked", 0), ("working", 0), ("idle", 1)]
+    app.screens["t5"] = [CLAUDE_TRUST, CLAUDE_TRUST, "› ", "❯ say pong\n● pong\n❯ "]
+    out = herdr.start_agent("claude", str(tmp_path), name="pong", task="say pong", wait=True, timeout_s=60,
+                            show=True, model="haiku")
+    new = app.did("space.new")
+    assert new["name"] == "Auren" and new["tab"] == "pong" and new["focus"] is False and new["machine"] == ""
+    assert new["argv"] == ["claude", "--model", "haiku", "say pong"] and new["folder"] == str(tmp_path)
+    assert ("hc", "keys", "t5", "down", "enter", "--json") in app.calls          # the trust question, answered
+    assert app.did("agent.focus") == {"terminal": "t5"} and out["view"] == "the Herdr app is showing it"
+    assert out["status"] == "idle" and out["reply"] == "● pong" and out["model"] == "haiku"
+    assert herdr._load_jobs()["pong"].backend == "app"
+    assert json.loads(herdr_app.SPACE_FILE.read_text()) == {"space": "sp1"}
+
+
+def test_the_next_job_goes_to_the_same_space(app, monkeypatch, tmp_path):
+    monkeypatch.setattr("auren.integrations.agent_installed", lambda kind: True)
+    herdr_app.SPACE_FILE.write_text('{"space": "sp1"}')
+    app.spaces = [{"id": "sp1", "name": "Auren", "machine": None}]
+    app.statuses["t6"] = [("idle", 0)]
+    out = herdr.start_agent("opencode", str(tmp_path), name="x", task="fix it")
+    assert app.did("space.new") is None
+    assert app.did("tab.new")["space"] == "sp1" and app.did("tab.new")["argv"] == ["opencode", "--prompt", "fix it"]
+    assert out["status"] == "working on the task"
+
+
+def test_a_space_named_auren_that_isnt_aurens_is_left_alone(app, monkeypatch, tmp_path):
+    monkeypatch.setattr("auren.integrations.agent_installed", lambda kind: True)
+    app.spaces = [{"id": "spUser", "name": "auren", "machine": None}]      # the user's repo called auren
+    app.statuses["t5"] = [("idle", 0)]
+    herdr.start_agent("claude", str(tmp_path), name="x")
+    assert app.did("space.new") is not None and app.did("tab.new") is None
+
+
+def test_an_agent_that_isnt_installed_opens_no_tab(app, monkeypatch, tmp_path):
+    monkeypatch.setattr("auren.integrations.agent_installed", lambda kind: False)
+    with pytest.raises(HerdrError, match="isn't installed"):
+        herdr.start_agent("codex", str(tmp_path))
+    assert app.did("space.new") is None
+
+
+def test_an_agent_opens_the_window_when_it_is_closed(app, monkeypatch, tmp_path):
+    monkeypatch.setattr("auren.integrations.agent_installed", lambda kind: True)
+    app.window_open = False
+    opened = []
+    def open_app():
+        opened.append(1)
+        app.window_open = True
+    monkeypatch.setattr(herdr_app.desktop, "open_herdr_app", open_app)
+    app.statuses["t5"] = [("idle", 0)]
+    out = herdr.start_agent("claude", str(tmp_path), name="x", show=True)
+    assert opened == [1] and out["tab"] == "tb1"
+
+
+# --- commands -------------------------------------------------------------------------------------------
+
+def test_a_command_runs_in_a_tab_and_its_tab_closes_when_done(app, tmp_path):
+    app.spaces = [{"id": "sp1", "name": "Auren", "machine": None}]
+    herdr_app.SPACE_FILE.write_text('{"space": "sp1"}')
+    app.terms["t6"] = {"address": "t6", "agent": "bash"}
+    app.screens["t6"] = ["$ ", "$ ", "$ ls; echo \"AUREN\"\"_EXIT=$?\"\na.txt\nAUREN_EXIT=0\n$ "]
+    out = herdr.run_command("ls", str(tmp_path), wait=True, timeout_s=10)
+    assert app.sent == [("t6", 'ls; echo "AUREN""_EXIT=$?"')]
+    assert out["status"] == "finished" and out["exit_code"] == 0 and "a.txt" in out["output_tail"]
+    assert ("hc", "kill", "t6", "--json") in app.calls and out["tab"] == "closed (finished)"
+
+
+def test_with_the_window_closed_a_command_runs_in_the_background(app, tmp_path):
+    app.window_open = False
+    out = herdr.run_command("make", str(tmp_path))
+    run = next(c for c in app.calls if c[:2] == ("hc", "run"))
+    assert "--no-parent" in run and "auren.job=make" in run
+    assert out["pane"] == "t9" and herdr._load_jobs()["make"].tab_id == ""
+
+
+def test_jobs_are_forgotten_when_their_terminal_is_gone(app, monkeypatch):
+    herdr._save_jobs({"a": herdr.Job("a", "tb1", "t5", "/", backend="app"),
+                      "b": herdr.Job("b", "tb2", "t6", "/", backend="app")})
+    app.terms = {"t6": {"address": "t6", "agent": "bash"}}
+    assert [j.name for j in herdr.jobs()] == ["b"]
+    monkeypatch.setattr(herdr_app, "running", lambda: False)          # the core is down: nothing is forgotten
+    herdr._save_jobs({"a": herdr.Job("a", "tb1", "t5", "/", backend="app")})
+    assert [j.name for j in herdr.jobs()] == ["a"]
+
+
+# --- prompting ------------------------------------------------------------------------------------------
+
+def test_prompting_waits_for_the_turn_and_reads_the_reply(app):
+    app.terms = {"t4b": {"address": "t4b", "agent": "claude-code", "cwd": "/p", "status": "idle", "where": "s / 1"}}
+    app.screens["t4b"] = ["❯ what time is it\n● Noon.\n❯ "]
+    out = herdr.prompt_agent("claude", "what time is it", show=True)
+    assert app.sent == [("t4b", "what time is it")] and out["reply"] == "● Noon." and out["status"] == "idle"
+
+
+def test_a_prompt_that_times_out_says_so(app, monkeypatch):
+    app.terms = {"t4b": {"address": "t4b", "agent": "claude-code", "cwd": "/p", "status": "working", "where": "s / 1"}}
+    def slow(*args, **kw):
+        if args[0] == "send":
+            return {"started": True, "wait": {"reason": "timeout", "status": "working"}}
+        return FakeApp.hc(app, *args, **kw)
+    monkeypatch.setattr(herdr_app, "hc", slow)
+    out = herdr.prompt_agent("claude", "long job", timeout_s=5)
+    assert out["status"] == "timeout" and "do not resend" in out["note"]
+
+
+def test_a_blocked_agent_is_never_typed_into(app):
+    app.terms = {"t4b": {"address": "t4b", "agent": "claude-code", "cwd": "/p", "status": "blocked", "where": "s / 1"}}
+    out = herdr.prompt_agent("claude", "yes")
+    assert out["status"] == "blocked" and app.sent == []

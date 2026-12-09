@@ -5,7 +5,7 @@ The tools the brain uses to act. Each group is a Python module in `src/auren/han
 | Group | Module | Status |
 |---|---|---|
 | System profile (what the brain knows) | `src/auren/profile/` ([system-profile.md](system-profile.md)) | ✅ |
-| herdr: coding agents and commands in panes | `hands/herdr.py` | ✅ |
+| herdr and the Herdr app: coding agents and commands in panes | `hands/herdr.py`, `hands/herdr_app.py` | ✅ |
 | Desktop and system: apps, windows, screenshots, volume, media, reminders | `hands/desktop.py` | ✅ |
 | Spotify: play, search and now-playing through D-Bus plus one colour-found click; the web player (a web app) through its quick search | `hands/spotify.py` | ✅ |
 | Screen control: see the screen, mouse and keyboard (fallback) | `hands/screen.py` | ✅ |
@@ -88,6 +88,46 @@ show the agent too, before Auren waits for the reply.
 - **`agent read` returns plain text,** the rendered screen.
 - **`agent prompt --wait`** returns at the first settled state (`idle`, `done`, `blocked`). An agent that shows no activity within 5 s returns `agent_prompt_stalled`.
 - **Codex's screen shows its usage left** ("5h limit: 36% left · resets at 12:47 PM"). Auren could report this, but Codex's app-server is the cleaner source.
+
+### The Herdr app
+
+The Herdr app (`herdr-app`, with its server herdr-core, `hc`) is a separate program from the herdr CLI
+above, with its own server: `herdr agent list` doesn't see its agents, and `hc` doesn't see herdr's.
+`hands/herdr_app.py` drives it, and the same tools work on both:
+
+- **Agents are found in both,** whichever is running, so `list_agents`, `read_agent`, `prompt_agent` and
+  `show_agent` reach an agent wherever it is. An agent says where it is ("Herdr app space “auren”, tab
+  “2”"). In the app an agent is a terminal that reports a status, or runs a program Auren knows
+  (`claude-code` is Claude Code, `antigravity` is agy).
+- **New jobs go to one of them:** `herdr.use` in config.toml (`auren-ctl herdr auto|app|cli`). With `auto`,
+  the app when its core runs, else herdr when its server runs, else the app. A choice that isn't installed
+  falls back to the one that is. The bar panel's Brain page (and the Mac menu) offers the choice only when
+  both are installed. Each job remembers where it is, so switching doesn't lose jobs already started.
+- **Auren's space is called Auren,** made in the background (`herdr-app do space.new … focus false`) with
+  one tab per job. Its id is kept in `~/.local/state/auren/herdr-app.json`, so a project folder called
+  `auren` (an unnamed space is named after its folder) is never taken for it.
+- **hc for the terminals, the window for what it shows.** Reading (`hc read`), prompting (`hc send
+  --wait`, which holds the text while the user is still typing in that agent), keys (`hc keys`), waiting
+  and ending (`hc kill`, which closes the tab with it) all go through hc and work with the window closed.
+  Making tabs and switching the view (`agent.focus`) need the window. With it closed, a command runs in a
+  background terminal (labelled `auren.job=<name>`, not shown in the window, as the app wants for
+  workers); an agent opens the window first, since the user watches it.
+- **Agents get their task on their command line,** as `start_in_terminal` does (OpenCode with
+  `--prompt`, agy with `--prompt-interactive`, …): a prompt sent to an agent that's still starting can be
+  lost. Auren waits until the agent reports a status or asks whether to trust its folder, answers that
+  (`hc keys … down enter`), and with `wait` waits for its first turn (its `turn` count leaves 0). An agent
+  that exits back to its tab's shell as it starts is reported with its last lines.
+- **Reading never starts the core.** Every hc command starts herdr-core when it isn't running, so
+  `running()` looks for its socket (`$XDG_RUNTIME_DIR/herdr-core/<HC_SESSION or default>.sock`; on macOS a
+  `herdr-core serve` process) instead. No core means no agents, as with herdr's server.
+- **Auren is never one of hc's terminals.** hc treats a caller with `HC_TERMINAL_ID` as that terminal (its
+  runs end with it, its sends are tagged as coming from it), so Auren drops it from hc's environment, and
+  background terminals start with `--no-parent`.
+
+Testing against a separate app and core, never the user's: `HC_SESSION=<name>` gives hc its own core,
+`HERDR_APP_HOME=<dir>` the app its own home and socket. Start that window on a hidden workspace:
+`hyprctl dispatch "hl.exec_cmd('env HERDR_APP_HOME=… HC_SESSION=… herdr-app', { workspace = 'special:test silent' })"`
+(hyprctl reports an error about the dispatcher, but the app starts).
 
 ## Desktop and system
 

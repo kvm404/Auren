@@ -188,6 +188,19 @@ def show_herdr(w: dict | None = None) -> bool:
     return True
 
 
+def open_herdr_app() -> None:
+    """Start the Herdr app's window on the user's workspace, in a scope of its own (uwsm-app), so restarting
+    auren.service doesn't close it."""
+    hide_scratchpad()
+    spawn(["uwsm-app", "--", "herdr-app"] if shutil.which("uwsm-app") else ["herdr-app"])
+
+
+def show_herdr_app() -> bool:
+    """Bring the Herdr app's window into view and focus it. False if it isn't open."""
+    w = next((w for w in windows() if w.get("class") == "herdr-app"), None)
+    return w is not None and show_herdr(w)
+
+
 def terminal_run(command: str, folder: str | Path = "~", title: str = "") -> str:
     """Open a new terminal window running `command` (a shell line) in `folder`, as Omarchy's Super+Return
     does: omarchy-launch-terminal starts it in a scope of its own (uwsm-app), so restarting auren.service

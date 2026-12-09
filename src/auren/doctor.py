@@ -252,9 +252,8 @@ def _shared(svc: str | None, mac: bool = False) -> list[Check]:
             left = ("its tools offer to set it up" if i.offer_unset and integrations._can_set_up(name)
                     else "agents start in a terminal window instead" if name == "herdr" else "its tools are left out")
             out.append(Check(g, i.what, FAIL if wanted else WARN, f"{why}: {left}", fixes[name]))
-        elif name == "herdr" and _run(["herdr", "workspace", "list"])[0] != 0:
-            out.append(Check(g, i.what, WARN, "installed but not running",
-                             "open it: run herdr in a terminal" if mac else "open it: omarchy-launch-terminal herdr"))
+        elif name == "herdr":
+            out.append(_herdr_check(g, i.what, mac))
         elif name == "browser":
             target = obu.choose()
             binary = obu.cli() or ""
@@ -276,6 +275,24 @@ def _shared(svc: str | None, mac: bool = False) -> list[Check]:
                      "" if folders else 'auren config set projects.folders "~/where/they/are"'))
 
     return out
+
+
+def _herdr_check(g: str, what: str, mac: bool) -> Check:
+    """Where new agents go, and whether it runs (not running is fine: starting a job starts it)."""
+    from .hands import herdr, herdr_app
+    from .settings import current as settings
+    use, want = herdr.backend(), str(settings()["herdr"])
+    if want not in ("auto", use):
+        return Check(g, what, WARN, f"herdr.use is {want}, but that isn't installed: new agents go to "
+                                    f"{'the Herdr app' if use == 'app' else 'herdr'}", "auren config set herdr.use auto")
+    if use == "app":
+        running = herdr_app.running()
+        return Check(g, what, OK if running else WARN, "the Herdr app" + ("" if running else ", not running"),
+                     "" if running else "open the Herdr app")
+    if _run(["herdr", "workspace", "list"])[0] != 0:
+        return Check(g, what, WARN, "herdr, installed but not running",
+                     "open it: run herdr in a terminal" if mac else "open it: omarchy-launch-terminal herdr")
+    return Check(g, what, OK, "herdr")
 
 
 def phone_checks() -> list[Check]:

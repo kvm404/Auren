@@ -49,6 +49,11 @@ def _herdr(hd: dict) -> list[str]:
                 who = f"agent `{p['agent']}` ({p['status']})" if p["agent"] else "shell"
                 tabs.append(f"tab {t['label']}: {who} in {short(p['cwd'])}" + (" [focused]" if p["focused"] else ""))
         lines.append(f"- workspace “{w['label']}”" + (" (focused)" if w["focused"] else "") + ": " + "; ".join(tabs))
+    for s in hd.get("spaces", []):
+        tabs = [f"tab {t['label']}: " + ", ".join(
+                    (f"agent `{p['agent']}` ({p['status']})" if p["agent"] else "shell") + f" in {short(p['cwd'])}"
+                    for p in t["panes"]) for t in s["tabs"]]
+        lines.append(f"- Herdr app space “{s['label']}”: " + "; ".join(tabs))
     return lines or ["- none open"]
 
 
@@ -110,7 +115,7 @@ def render_live(l: dict) -> str:
     else:
         parts += ["Windows (Hyprland):", *_windows(l.get("hyprland", {}))]
     if "herdr" in l:
-        parts += ["herdr (terminal workspaces with coding agents):", *_herdr(l["herdr"])]
+        parts += ["herdr and the Herdr app (terminals with coding agents):", *_herdr(l["herdr"])]
     return "\n".join(parts)
 
 

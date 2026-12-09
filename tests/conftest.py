@@ -28,6 +28,14 @@ def _every_integration(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def _no_herdr_app(monkeypatch):
+    """Tests never reach the developer's own Herdr app: it counts as not installed (test_herdr_app fakes it)."""
+    from auren.hands import herdr_app
+    monkeypatch.setattr(herdr_app, "installed", lambda: False)
+    monkeypatch.setattr(herdr_app, "running", lambda: False)
+
+
+@pytest.fixture(autouse=True)
 def _no_notices(monkeypatch):
     """Nothing pops up on the developer's screen: notices are recorded in notice.shown instead."""
     from auren import notice

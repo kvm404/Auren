@@ -79,6 +79,8 @@ Panel {
     return "GPT-" + parts[1] + " " + parts.slice(2).map(w => w.charAt(0).toUpperCase() + w.slice(1)).join(" ")
   }
   readonly property string safety: st.safety || "ask"
+  readonly property string herdrUse: st.herdr || "auto"
+  readonly property bool herdrChoice: (st.herdrs || []).length > 1     // both the Herdr app and herdr are installed
   readonly property string voiceName: st.voiceName || voiceChoices[0].value
   // Auto-send: the daemon sends by itself once no new words come for autosendAfter seconds. Off, it reminds
   // the user to press Super+A after 3 s of quiet and sends after 12 s (daemon.REMIND_AFTER, SEND_AFTER).
@@ -581,6 +583,7 @@ Panel {
   function setCodexEffort(level) { if (level !== root.codexEffort) ctlRun(["codex-effort", level]) }
   function pickEffort(i) { if (codexAnswers) setCodexEffort(codexEfforts[i].value); else setEffort(efforts[i].value) }
   function setSafety(level) { if (level !== root.safety) ctlRun(["safety", level]) }
+  function setHerdr(use) { if (use !== root.herdrUse) ctlRun(["herdr", use]) }
   function toggleAutosend() { ctlRun(["autosend", root.autosend ? "off" : "on"]) }
   function setAutosendAfter(v) { ctlRun(["autosend", "after", v]) }
   function answer(yes) { ctlRun([yes ? "yes" : "no"]) }
@@ -683,6 +686,13 @@ Panel {
                                      : safety === "free" ? "Auto. Windows and files just run; sending, publishing, root, packages, secrets, buying and wiping ask."
                                      : safety === "never" ? "Full access. Nothing asks: everything just runs, even sending, publishing, root, buying and wiping."
                                      : "Asks before every risky action. One yes answers everything waiting."
+  // Where start_agent and run_command open their tabs (herdr.use). Agents in either one can still be read and
+  // prompted, so switching hides nothing.
+  readonly property var herdrUses: [
+    { value: "auto", label: "Auto", icon: "󰁨", tip: "The Herdr app when it's running, else herdr" },
+    { value: "app", label: "Herdr app", icon: "󰣆", tip: "In the Herdr app, in a space called Auren" },
+    { value: "cli", label: "herdr CLI", icon: "󰆍", tip: "In herdr in a terminal, in a workspace called auren" }
+  ]
   readonly property var brains: [
     { value: "auto", label: "Auto", icon: "󰁨", tip: "Claude Haiku; Codex when Claude's limit is hit" },
     { value: "claude", label: "Claude", icon: "󰚩", tip: "Claude Haiku only" },
@@ -766,7 +776,8 @@ Panel {
     if (page === 3) return [
       { n: 3, act: function(c) { root.setBrain(root.brains[c].value) } },
       { n: (root.codexAnswers ? root.codexEfforts : root.efforts).length, act: function(c) { root.pickEffort(c) } },
-      { n: root.safeties.length, act: function(c) { root.setSafety(root.safeties[c].value) } }]
+      { n: root.safeties.length, act: function(c) { root.setSafety(root.safeties[c].value) } }
+    ].concat(root.herdrChoice ? [{ n: root.herdrUses.length, act: function(c) { root.setHerdr(root.herdrUses[c].value) } }] : [])
     if (page === 4) return [
       { n: 2, act: function(c) { if (c === 0) vocabField.forceActiveFocus(); else root.addVocab() } }
     ].concat(root.vocabMine.length ? [{ n: root.vocabMine.length, act: function(c) { root.removeVocab(root.vocabMine[c]) } }] : [])
@@ -1451,6 +1462,26 @@ Panel {
               onHoveredIndex: function(i) { root.hover(2, i) }
             }
             Caption { text: root.safetyText }
+
+            Choice {
+              width: parent.width
+              visible: root.herdrChoice
+              title: "CODING AGENTS OPEN IN"
+              enabled: root.daemonAlive
+              options: root.herdrUses
+              value: root.herdrUse
+              foreground: root.fg; fontFamily: root.font
+              cursorIndex: root.has(3) ? root.cursorCol : -1
+              onPicked: function(v) { root.setHerdr(v) }
+              onHoveredIndex: function(i) { root.hover(3, i) }
+            }
+            Caption {
+              visible: root.herdrChoice
+              text: (root.herdrUse === "auto" ? "The Herdr app when it's running, else herdr. "
+                     : root.herdrUse === "app" ? "New agents and commands open in the Herdr app. "
+                     : "New agents and commands open in herdr. ")
+                    + "Agents in either one can still be read and prompted."
+            }
 
             PanelSectionHeader { text: "TODAY"; foreground: root.fg; fontFamily: root.font }
             Card {

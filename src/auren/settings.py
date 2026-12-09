@@ -43,6 +43,7 @@ log = logging.getLogger("auren.settings")
 MODES = ("auto", "claude", "codex")                       # Brain.MODES
 EFFORTS = ("low", "medium", "high", "xhigh", "max")       # Brain.EFFORTS
 CODEX_EFFORTS = ("minimal", "low", "medium", "high", "xhigh")   # Brain.CODEX_EFFORTS
+HERDR_USES = ("auto", "app", "cli")                       # hands/herdr.backend()
 
 
 def _boolean(v: Any) -> bool:
@@ -156,7 +157,10 @@ KEYS = [
         "free (auto: windows and files just run; sending, publishing, root, packages, secrets, buying and wiping still ask) "
         "or never (full access: nothing asks)"),
     Key("integrations.herdr", "integrations.herdr", "auto", _switch,
-        "Coding agents and commands in herdr tabs: auto (if herdr is installed), true or false. Without it, commands run in the background"),
+        "Coding agents and commands in herdr tabs: auto (if herdr or the Herdr app is installed), true or false. Without it, commands run in the background"),
+    Key("herdr.use", "herdr", "auto", _choice(*HERDR_USES),
+        "Where new coding agents and commands go when both are installed: auto (the Herdr app when it runs, else herdr when "
+        "it runs, else the app), app (the Herdr app) or cli (herdr in a terminal). Agents in either one can still be read and prompted"),
     Key("integrations.browser", "integrations.browser", "auto", _switch,
         "Browser tools through Open Browser Use: auto (on; when it isn't set up they offer to set it up), true or false"),
     Key("integrations.screen", "integrations.screen", "auto", _switch,

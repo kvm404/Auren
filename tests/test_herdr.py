@@ -61,6 +61,32 @@ def test_reply_after_codex():
     assert reply == "• AUREN-OK"
 
 
+RULE = "─" * 120
+CLAUDE_SCREEN = f"""❯ Reply with just the word: ping
+● ping
+✻ Cooked for 1s · done 2:59 PM
+❯ List three fruits as a markdown bullet list, nothing else.
+● - Apple
+  - Banana
+  - Cherry
+✻ Sautéed for 1s · done 3:11 PM
+
+
+
+{" " * 100}● high · /effort
+{RULE}
+❯
+{RULE}
+  Haiku 5.5 high   ·   proj   ·   ctx 120k/1m   ·   5h 19% ~4h:26   ·   7d 25% ~5d:05h
+  ⏵⏵ auto mode on (shift+tab to cycle) · ← 1 agent
+"""
+
+
+def test_reply_after_claude_code_stops_at_its_input_box():
+    reply = reply_after(CLAUDE_SCREEN, "List three fruits as a markdown bullet list, nothing else.")
+    assert reply == "● - Apple\n  - Banana\n  - Cherry"
+
+
 def test_slug_is_a_valid_unique_agent_name():
     assert _slug("Lecture notes: DSA!", set()) == "lecture-notes-dsa"
     assert _slug("notes", {"notes"}) == "notes-2"
