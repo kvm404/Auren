@@ -237,11 +237,10 @@ def wait_ready(address: str, timeout: float = 30) -> str | None:
     end, started = time.monotonic() + timeout, False
     while time.monotonic() < end:
         t = get(address)
-        in_shell = _in_shell(t)
-        if t.get("state") != "live" or (started and in_shell):    # the tab's shell runs it, and stays when it ends
+        if t.get("state") != "live" or (started and _in_shell(t)):    # the tab's shell runs it, and stays when it ends
             tail = "\n".join(screen(address, 20).strip().splitlines()[-6:])
             raise HerdrError("agent_exited", f"the agent exited as it started: {tail}")
-        started = started or not in_shell
+        started = started or _in_agent(t)
         if _state(t):
             return _state(t)
         if _TRUST_PROMPT.search(screen(address, 0)):
@@ -255,15 +254,23 @@ def _in_shell(t: dict) -> bool:
     return (t.get("foreground") or {}).get("name") in SHELLS
 
 
-def wait_turn(address: str, timeout_s: int) -> str:
+def _in_agent(t: dict) -> bool:
+    """Something other than the shell is in front (not known: no)."""
+    name = (t.get("foreground") or {}).get("name")
+    return bool(name) and name not in SHELLS
+
+
+def wait_turn(address: str, timeout_s: int, started: bool = False) -> str:
     """Wait for an agent to finish the task it was started with: its status then, "blocked" if it stops to
-    ask, "exited", or "timeout". Its first turn ends when its turn count leaves 0."""
+    ask, "exited", or "timeout". Its first turn ends when its turn count leaves 0. started: it was seen
+    running already (until it is, its shell in front means it's still starting, not that it ended)."""
     end = time.monotonic() + timeout_s
     while (left := end - time.monotonic()) > 0:
         t = get(address)
         state = _state(t)
-        if t.get("state") != "live" or _in_shell(t):
+        if t.get("state") != "live" or (started and _in_shell(t)):
             return "exited"
+        started = started or _in_agent(t) or state is not None
         if state == "blocked" or (state in ("idle", "done", "error") and t.get("turn", 0) > 0):
             return state
         if state == "working":
@@ -285,11 +292,14 @@ def wait_output(address: str, text: str, timeout_s: int) -> None:
 
 
 def owned(address: str, job: str) -> bool:
-    """The terminal is the one Auren made for `job` (its auren.job label), not one that got its address later."""
+    """The terminal is the one Auren made for `job` (its auren.job label), not one that got its address later.
+    A terminal that's gone isn't; any other failure is raised, so the job is kept to close later."""
     try:
         return get(address).get("labels", {}).get("auren.job") == job
-    except HerdrError:
-        return False
+    except HerdrError as e:
+        if e.code == "not_found":
+            return False
+        raise
 
 
 def end(address: str, job: str) -> None:

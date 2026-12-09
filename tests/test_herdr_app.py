@@ -347,3 +347,26 @@ def test_an_agent_that_ends_during_its_task_is_reported(app, monkeypatch, tmp_pa
     app.foreground["t5"] = ["bash", "claude", "claude", "bash"]      # its shell first, then the agent, then back
     out = herdr.start_agent("claude", str(tmp_path), name="x", task="hi", wait=True, timeout_s=30)
     assert out["status"] == "exited" and out["note"] == "the agent exited"
+
+
+def test_a_slow_start_is_not_an_exit(app, monkeypatch, tmp_path):
+    monkeypatch.setattr("auren.integrations.agent_installed", lambda kind: True)
+    monkeypatch.setattr(herdr_app, "wait_ready", lambda address, timeout=30: None)     # nothing reported in time
+    app.statuses["t5"] = [(None, 0), (None, 0), ("working", 0), ("idle", 1)]
+    app.foreground["t5"] = [None, "bash", "claude"]                    # unknown, its shell still starting, then up
+    app.screens["t5"] = ["❯ hi\n● hello"]
+    out = herdr.start_agent("claude", str(tmp_path), name="x", task="hi", wait=True, timeout_s=30)
+    assert out["status"] == "idle" and out["reply"] == "● hello"
+
+
+def test_a_job_is_kept_when_its_terminal_cant_be_checked(app, monkeypatch):
+    herdr._save_jobs({"a": herdr.Job("a", "tb1", "t5", "/", backend="app")})
+    app.terms = {"t5": {"address": "t5", "agent": "bash"}}
+    def flaky(*args, **kw):
+        if args[0] == "get":
+            raise HerdrError("timeout", "hc get took longer than 30s")
+        return FakeApp.hc(app, *args, **kw)
+    monkeypatch.setattr(herdr_app, "hc", flaky)
+    with pytest.raises(HerdrError, match="timeout"):
+        herdr.close_job("a")
+    assert "a" in herdr._load_jobs()

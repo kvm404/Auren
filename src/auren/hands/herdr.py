@@ -660,7 +660,7 @@ def _start_in_app(name: str, kind: str, cwd: str, args: list[str], task: str, wa
     all_jobs = _load_jobs()
     all_jobs[name] = Job(name=name, tab_id=tab_id, pane_id=pane_id, cwd=cwd, kind=kind, task=task, backend="app")
     _save_jobs(all_jobs)
-    app.wait_ready(pane_id)
+    started = app.wait_ready(pane_id) is not None       # it reported a status or asked something: it's running
     _accept_trust_prompt(pane_id, "app")
     out = {"job": name, "kind": kind, "cwd": cwd, "tab": tab_id, "pane": pane_id, "status": "started"}
     if show:
@@ -668,7 +668,7 @@ def _start_in_app(name: str, kind: str, cwd: str, args: list[str], task: str, wa
     if task and not wait:
         out["status"] = "working on the task"
     elif task:
-        status = app.wait_turn(pane_id, timeout_s)
+        status = app.wait_turn(pane_id, timeout_s, started)
         full = app.screen(pane_id, 200)
         out["status"] = status
         out["reply"] = reply_after(full, task) if status in ("idle", "done") else ""
