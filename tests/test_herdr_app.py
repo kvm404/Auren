@@ -21,6 +21,8 @@ class FakeApp:
         self.screens: dict[str, list[str]] = {}       # address -> screens to show, one per read (the last repeats)
         self.statuses: dict[str, list[tuple]] = {}    # address -> (state, turn) per get (the last repeats)
         self.sent: list[tuple] = []
+        self.labels: dict[str, dict] = {}            # address -> its labels
+        self.foreground: dict[str, list[str]] = {}    # address -> its foreground program per get (the last repeats)
 
     def screen(self, address: str) -> str:
         shots = self.screens.get(address, [""])
@@ -36,8 +38,13 @@ class FakeApp:
         if cmd == "get":
             shots = self.statuses.get(args[1], [(None, 0)])
             state, turn = shots.pop(0) if len(shots) > 1 else shots[0]
+            fg = self.foreground.get(args[1], ["claude"])
             return {"state": "live", "turn": turn, "status": {"state": state} if state else None,
-                    "foreground": {"name": "claude"}}
+                    "foreground": {"name": fg.pop(0) if len(fg) > 1 else fg[0]}, "labels": self.labels.get(args[1], {})}
+        if cmd == "label":
+            key, _, value = args[2].partition("=")
+            self.labels.setdefault(args[1], {})[key] = value
+            return {}
         if cmd == "send":
             self.sent.append(args[args.index("--") + 1:])
             if "--wait" in args:
@@ -45,6 +52,7 @@ class FakeApp:
             return {"started": True}
         if cmd == "run":
             self.terms["t9"] = {"address": "t9", "agent": "bash", "cwd": "/tmp"}
+            self.labels["t9"] = dict([args[args.index("--label") + 1].split("=", 1)])
             return {"address": "t9", "state": "live"}
         if cmd in ("keys", "kill", "rm", "wait"):
             return {}
@@ -254,6 +262,7 @@ def test_a_command_runs_in_a_tab_and_its_tab_closes_when_done(app, tmp_path):
 
 def test_with_the_window_closed_a_command_runs_in_the_background(app, tmp_path):
     app.window_open = False
+    app.screens["t9"] = ["$ "]
     out = herdr.run_command("make", str(tmp_path))
     run = next(c for c in app.calls if c[:2] == ("hc", "run"))
     assert "--no-parent" in run and "auren.job=make" in run
@@ -294,3 +303,47 @@ def test_a_blocked_agent_is_never_typed_into(app):
     app.terms = {"t4b": {"address": "t4b", "agent": "claude-code", "cwd": "/p", "status": "blocked", "where": "s / 1"}}
     out = herdr.prompt_agent("claude", "yes")
     assert out["status"] == "blocked" and app.sent == []
+
+
+# --- what the review found ------------------------------------------------------------------------------
+
+def test_only_coding_agents_start(app, monkeypatch, tmp_path):
+    monkeypatch.setattr("auren.integrations.agent_installed", lambda kind: True)
+    for kind in ("reboot", "/tmp/script.sh"):
+        with pytest.raises(HerdrError, match="isn't a coding agent"):
+            herdr.start_agent(kind, str(tmp_path))
+    assert app.did("space.new") is None
+
+
+def test_codex_runs_without_its_shared_server(app, monkeypatch, tmp_path):
+    monkeypatch.setattr("auren.integrations.agent_installed", lambda kind: True)
+    app.statuses["t5"] = [("idle", 0)]
+    herdr.start_agent("codex", str(tmp_path), name="x", task="hi", effort="high")
+    assert app.did("space.new")["argv"] == ["codex", "--no-daemon", "-c", "model_reasoning_effort=high", "hi"]
+    assert app.labels["t5"] == {"auren.job": "x"}
+
+
+def test_a_terminal_that_isnt_the_jobs_is_never_ended(app):
+    herdr._save_jobs({"old": herdr.Job("old", "tb1", "t5", "/", backend="app")})
+    app.terms = {"t5": {"address": "t5", "agent": "bash"}}
+    app.labels["t5"] = {}                                  # the user's terminal now has that address
+    assert herdr.close_job("old") == "closed old"
+    assert not any(c[:2] in (("hc", "kill"), ("hc", "rm")) for c in app.calls)
+
+
+def test_the_same_name_in_both_needs_the_hint():
+    from auren.hands.herdr import Agent
+    live = [Agent("review", "codex", "idle", "w1:p1", "/p/voisu", "PROJECTS", "1"),
+            Agent("review", "claude", "idle", "t7", "/p/auren", "Auren", "review", backend="app")]
+    with pytest.raises(HerdrError) as e:
+        herdr.resolve("review", live=live)
+    assert e.value.code == "ambiguous"
+    assert herdr.resolve("review", hint="Auren", live=live).pane_id == "t7"
+
+
+def test_an_agent_that_ends_during_its_task_is_reported(app, monkeypatch, tmp_path):
+    monkeypatch.setattr("auren.integrations.agent_installed", lambda kind: True)
+    app.statuses["t5"] = [(None, 0), ("working", 0), (None, 0)]
+    app.foreground["t5"] = ["bash", "claude", "claude", "bash"]      # its shell first, then the agent, then back
+    out = herdr.start_agent("claude", str(tmp_path), name="x", task="hi", wait=True, timeout_s=30)
+    assert out["status"] == "exited" and out["note"] == "the agent exited"

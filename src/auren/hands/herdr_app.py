@@ -49,7 +49,10 @@ def installed() -> bool:
 
 
 def _socket() -> Path | None:
-    """herdr-core's socket on Linux (HC_SESSION picks a core other than the default one)."""
+    """herdr-core's socket: HC_SOCKET, else on Linux the session's (HC_SESSION picks a core other than the
+    default one)."""
+    if os.environ.get("HC_SOCKET"):
+        return Path(os.environ["HC_SOCKET"])
     run = os.environ.get("XDG_RUNTIME_DIR")
     if sys.platform == "darwin" or not run:
         return None
@@ -59,8 +62,9 @@ def _socket() -> Path | None:
 def running() -> bool:
     """herdr-core is up. Asked without hc, which would start it."""
     path = _socket()
-    if path is None:
-        return subprocess.run(["pgrep", "-f", "herdr-core serve"], capture_output=True).returncode == 0
+    if path is None:                  # macOS: a core of this user's
+        return subprocess.run(["pgrep", "-u", str(os.getuid()), "-f", "herdr-core serve"],
+                              capture_output=True).returncode == 0
     with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as s:
         s.settimeout(0.5)
         try:
@@ -230,19 +234,25 @@ def wait_ready(address: str, timeout: float = 30) -> str | None:
     not every agent reports that as blocked). Its status then, or None if neither happened in time (some
     agents report none). An agent that exits is an error, with its last lines."""
     from .herdr import _TRUST_PROMPT
-    start = time.monotonic()
-    while time.monotonic() < start + timeout:
+    end, started = time.monotonic() + timeout, False
+    while time.monotonic() < end:
         t = get(address)
-        back_in_shell = (t.get("foreground") or {}).get("name") in SHELLS and time.monotonic() - start > 3
-        if t.get("state") != "live" or back_in_shell:     # the tab's shell runs it, and stays when it ends
+        in_shell = _in_shell(t)
+        if t.get("state") != "live" or (started and in_shell):    # the tab's shell runs it, and stays when it ends
             tail = "\n".join(screen(address, 20).strip().splitlines()[-6:])
             raise HerdrError("agent_exited", f"the agent exited as it started: {tail}")
+        started = started or not in_shell
         if _state(t):
             return _state(t)
         if _TRUST_PROMPT.search(screen(address, 0)):
             return "blocked"
         time.sleep(0.5)
     return None
+
+
+def _in_shell(t: dict) -> bool:
+    """The tab's own shell is in front: the agent hasn't started yet, or has ended."""
+    return (t.get("foreground") or {}).get("name") in SHELLS
 
 
 def wait_turn(address: str, timeout_s: int) -> str:
@@ -252,7 +262,7 @@ def wait_turn(address: str, timeout_s: int) -> str:
     while (left := end - time.monotonic()) > 0:
         t = get(address)
         state = _state(t)
-        if t.get("state") != "live":
+        if t.get("state") != "live" or _in_shell(t):
             return "exited"
         if state == "blocked" or (state in ("idle", "done", "error") and t.get("turn", 0) > 0):
             return state
@@ -270,12 +280,22 @@ def wait_output(address: str, text: str, timeout_s: int) -> None:
     while (left := end - time.monotonic()) > 0:
         r = hc("wait", address, "--output", text, "--timeout", str(max(1, min(int(left), 5))), "--json",
                timeout=left + 30)
-        if r.get("reason") != "timeout" or text in screen(address, 60):
+        if r.get("reason") != "timeout" or text in screen(address, 200):
             return
 
 
-def end(address: str) -> None:
-    """End a terminal (its tab closes with it) and forget it."""
+def owned(address: str, job: str) -> bool:
+    """The terminal is the one Auren made for `job` (its auren.job label), not one that got its address later."""
+    try:
+        return get(address).get("labels", {}).get("auren.job") == job
+    except HerdrError:
+        return False
+
+
+def end(address: str, job: str) -> None:
+    """End a job's terminal (its tab closes with it) and forget it. One that isn't the job's is left alone."""
+    if not owned(address, job):
+        return
     for args in (("kill", address, "--json"), ("rm", address, "--json")):
         try:
             hc(*args)
@@ -312,6 +332,7 @@ def new_tab(label: str, cwd: str, argv: list[str] | None = None, show_window: bo
         else:
             r = do("space.new", name=SPACE_NAME, tab=label, machine="", **args)
             _remember_space(r["space"])
+        hc("label", r["terminal"], f"auren.job={label}", "--json")
         return r["tab"], r["terminal"]
     if show_window:
         raise HerdrError("no_window", "the Herdr app's window wouldn't open")

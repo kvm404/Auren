@@ -192,7 +192,8 @@ def open_herdr_app() -> None:
     """Start the Herdr app's window on the user's workspace, in a scope of its own (uwsm-app), so restarting
     auren.service doesn't close it."""
     hide_scratchpad()
-    spawn(["uwsm-app", "--", "herdr-app"] if shutil.which("uwsm-app") else ["herdr-app"])
+    spawn(["uwsm-app", "--", "herdr-app"] if shutil.which("uwsm-app")
+          else ["systemd-run", "--user", "--scope", "herdr-app"])
 
 
 def show_herdr_app() -> bool:

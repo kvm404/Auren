@@ -174,11 +174,11 @@ def resolve(target: str, hint: str = "", live: list[Agent] | None = None) -> Age
     "claude code") and/or a hint (project folder, workspace or tab label)."""
     live = agents() if live is None else live
     t = target.strip().lower()
-    for a in live:
-        if t and (t == (a.name or "") or t == a.pane_id.lower()):
-            return a
+    exact = [a for a in live if t and (t == (a.name or "") or t == a.pane_id.lower())]
+    if len(exact) == 1:
+        return exact[0]
     kind = KINDS.get(t, t if t in KINDS.values() else None)
-    pool = [a for a in live if kind is None or a.kind == kind]
+    pool = exact or [a for a in live if kind is None or a.kind == kind]       # the same name in herdr and the app
     if hint:
         h = hint.lower()
         narrowed = [a for a in pool if h in a.cwd.lower() or h in a.workspace.lower() or h in a.tab.lower()
@@ -604,7 +604,10 @@ def start_agent(kind: str = "", cwd: str = "~", name: str = "", task: str = "",
     if not kind.strip():
         from ..integrations import default_agent
         kind = default_agent()
-    kind = KINDS.get(kind.strip().lower(), kind.strip().lower())
+    asked = kind.strip().lower()
+    kind = KINDS.get(asked)                 # only coding agents: never just any command that's installed
+    if kind is None:
+        raise HerdrError("bad_kind", f"{asked} isn't a coding agent Auren knows ({', '.join(sorted(set(KINDS.values())))})")
     cwd = str(Path(os.path.expanduser(cwd)).resolve())
     if not Path(cwd).is_dir():
         raise HerdrError("bad_cwd", f"folder does not exist: {cwd}")
@@ -649,7 +652,8 @@ def _start_in_app(name: str, kind: str, cwd: str, args: list[str], task: str, wa
     if not agent_installed(kind):
         raise HerdrError("not_installed", f"{kind} isn't installed")
     app = _app()
-    argv = [AGENT_COMMANDS.get(kind, kind), *args]
+    # Codex's shared background server would run its commands outside hc (hc --skill).
+    argv = [AGENT_COMMANDS.get(kind, kind), *(["--no-daemon"] if kind == "codex" else []), *args]
     if task:
         argv += [TASK_FLAG[kind], task] if kind in TASK_FLAG else [task]
     tab_id, pane_id = app.new_tab(name, cwd, argv, show_window=True)
@@ -737,7 +741,7 @@ def close_job(job: str) -> str:
     if j is None:
         raise HerdrError("not_ours", f"{job} is not a auren job; auren only closes tabs it created")
     if j.backend == "app":
-        _app().end(j.pane_id)
+        _app().end(j.pane_id, j.name)
     else:
         try:
             herdr("tab", "close", j.tab_id)
