@@ -302,6 +302,8 @@ def test_the_code_checks_the_judge_s_reading_too(answer, allowed):
     ({"kind": "chat", "to_said": "Priya Sharma", "to_shown": "Priya Singh"}, False, False),   # a different Priya
     ({"kind": "chat", "to_said": "Priya", "to_shown": "Priya Sharma"}, False, True),
     ({"kind": "chat", "to_said": "Bob's group", "to_shown": "Bob"}, False, True),
+    ({"kind": "chat", "to_said": "Sam", "to_shown": "Samuel ( Sam )"}, False, True),       # a nickname in brackets
+    ({"kind": "chat", "to_said": "Sam", "to_shown": "Samir Kumar"}, False, False),         # another person
     ({"kind": "chat", "to_said": "Priya", "to_shown": "Priya", "box_shows": True}, True, True),
     ({"kind": "chat", "to_said": "Priya", "to_shown": "Priya", "box_shows": None}, True, False),   # on the screen,
     ({"kind": "chat", "to_said": "Priya", "to_shown": "Priya", "box_shows": False}, True, False),  # the box decides
@@ -811,3 +813,10 @@ def test_a_chat_send_waiting_for_an_answer_holds_that_chat_only(desk):
     d.target = "0xchat"
     assert _asks(rt.call("daemon", "press_keys", {"keys": "Enter"})[0])
     assert d.sent == []
+
+
+def test_the_rules_let_a_saved_contacts_nickname_count_and_keep_told_to_send_to_the_users_words():
+    """A WhatsApp contact saved as "Samuel ( Sam )" made the model answer told_to_send false for "send hello to
+    Sam" every time, so it asked. The rules now say that the shown name never changes that answer."""
+    assert "Samuel ( Sam )" in judge.RULES and "Priya Sharma" in judge.RULES
+    assert "from the user's words alone" in judge.RULES
