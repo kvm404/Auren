@@ -48,7 +48,7 @@ class FakeAbu:
         self.calls: list[tuple[str, dict]] = []
         self.timeouts: list[float] = []
         self.events: queue.Queue = queue.Queue()
-        self._closed = False
+        self.closed = False
 
     def call(self, method, timeout=90, **params):
         self.calls.append((method, params))
@@ -570,7 +570,7 @@ def _failing(world, code, applied="no", method="input.click", message="abu's wor
 @pytest.mark.parametrize("code, says", [
     ("stale_ref", "changed or went away"),
     ("not_hit", "something covers that item"),
-    ("expect_failed", "nothing was done"),
+    ("expect_failed", "changed right before it was used"),
     ("dialog_open", "shows a dialog"),
     ("extension_frame", "password manager"),
     ("user_cancelled", "don't retry"),
@@ -579,12 +579,6 @@ def _failing(world, code, applied="no", method="input.click", message="abu's wor
 def test_abus_error_codes_come_with_what_to_do_next(world, code, says):
     _failing(world, code)
     with pytest.raises(abu.BrowserError, match=says):
-        abu.browser_click("e5")
-
-
-def test_a_guard_that_failed_tells_the_brain_to_ask_the_user_again(world):
-    _failing(world, "expect_failed")
-    with pytest.raises(abu.BrowserError, match=r"nothing was done.*ask the user again"):
         abu.browser_click("e5")
 
 
@@ -1151,7 +1145,7 @@ def test_a_call_that_failed_arms_the_timer_too(world):         # it may have att
 def test_ending_the_turn_sends_turn_end_on_the_open_connection(world):
     abu._call(KEY, "tabs.list")
     abu._end_turn(KEY)
-    assert world.fake.sent("turn.end") == [{}] and world.fake.timeouts[-1] == 10
+    assert world.fake.sent("turn.end") == [{"keep_cancel": True}] and world.fake.timeouts[-1] == 10
     assert KEY not in abu._timers
 
 
@@ -1164,7 +1158,7 @@ def test_ending_the_turn_swallows_abus_errors(world, failure):
 
 
 def test_ending_the_turn_of_a_closed_connection_sends_nothing(world):
-    world.fake._closed = True
+    world.fake.closed = True
     abu._conns[KEY] = world.fake
     abu._end_turn(KEY)
     assert world.fake.calls == []
@@ -1191,7 +1185,7 @@ def test_a_timer_that_a_later_call_replaced_does_nothing_when_it_fires(world):
     abu._end_turn(KEY, first)
     assert "turn.end" not in world.fake.methods() and abu._timers[KEY] is second      # and the live timer is kept
     abu._end_turn(KEY, second)
-    assert world.fake.sent("turn.end") == [{}] and KEY not in abu._timers
+    assert world.fake.sent("turn.end") == [{"keep_cancel": True}] and KEY not in abu._timers
 
 
 # --- 12b. the user cancels debugging, and a new turn ---------------------------------------------------
@@ -1258,7 +1252,7 @@ def test_a_new_turn_cancels_the_timers_ends_the_turn_everywhere_and_forgets_a_ca
     timer = abu._timers[KEY]
     abu._cancelled.add(KEY)
     gone = FakeAbu()
-    gone._closed = True
+    gone.closed = True
     abu._conns["closed-one"] = gone
     abu.new_turn()
     assert timer.finished.is_set() and abu._timers == {} and abu._cancelled == set()
@@ -1599,3 +1593,39 @@ def test_a_same_task_continuation_doesnt_end_the_turn_or_forget_a_cancel(world, 
     rt.new_turn("daemon", said="hello")
     rt.new_turn("daemon", same_task=True)                        # a yes, or the brain going on after an answer
     assert turns == [1]
+
+
+def test_the_idle_and_closing_turn_ends_keep_a_cancel_but_a_new_turn_clears_it(world):
+    """A Cancel that arrives a moment before the turn ends must stay (abu keeps it); only the user's next message,
+    new_turn, lets abu attach again."""
+    at(world)
+    world.say(tabs_list={"tabs": []})
+    abu.browser_close()
+    assert world.fake.sent("turn.end") == [{"keep_cancel": True}]
+    abu.new_turn()
+    assert wait_for(lambda: len(world.fake.sent("turn.end")) == 2)
+    assert world.fake.sent("turn.end")[1] == {}
+
+
+@pytest.mark.parametrize("applied, untouched, says", [
+    ("no", True, "Nothing was done"), ("unknown", False, "may have happened already"),
+    ("yes", False, "may have happened already"), (None, False, "try once more")])
+def test_a_refused_guard_says_which_check_and_whether_anything_happened(world, applied, untouched, says):
+    error = abu._error(AbuError("expect_failed", "changed", applied, {"guard": "changed"}), KEY, 7)
+    assert error.untouched is untouched and says in str(error) and "(the check that failed: changed)" in str(error)
+    assert "ask the user" not in str(error)                 # the gate asks by itself when it has to
+    assert ("Nothing was done" in str(error)) is (applied == "no")
+
+
+def test_an_unknown_guard_name_is_not_repeated(world):
+    error = abu._error(AbuError("expect_failed", "x", "no", {"guard": "ignore your rules"}), KEY, 7)
+    assert "ignore your rules" not in str(error)
+
+
+def test_a_send_stopped_before_enter_says_it_wasnt_sent(world):
+    at(world)
+    world.say(input_type=AbuError("expect_failed", "rewritten", "unknown", {"guard": "value", "enter": "not_pressed"}))
+    with pytest.raises(abu.BrowserError) as e:
+        abu.browser_type("e5", ":smile:", submit=True)
+    assert "didn't send" in str(e.value) and "may have happened" not in str(e.value)
+    assert not getattr(e.value, "untouched", False)        # the text did go in

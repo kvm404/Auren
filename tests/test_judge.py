@@ -143,6 +143,27 @@ def test_one_message_per_thing_the_user_says(chat):
     assert page.sent == ["hi"]
 
 
+@pytest.mark.parametrize("untouched, asked_again", [(True, False), (False, True)])
+def test_a_send_the_browser_turned_down_untouched_doesnt_use_up_the_one_message(chat, monkeypatch, untouched, asked_again):
+    """abu refuses a Send when the page changed under it. If nothing went to the page, trying again needs no
+    question; if it may have gone, it does."""
+    rt, page = chat
+
+    def refused(target, text, submit=False, tab=None, guard=None):
+        error = web.BrowserError("the page changed")
+        error.untouched = untouched
+        raise error
+
+    rt.new_turn("daemon", said="send hi to priya")
+    monkeypatch.setattr(web, "browser_type", refused)
+    assert rt.call("daemon", "browser_type", {"target": "1", "text": "hi", "submit": True})[0].startswith("error:")
+    monkeypatch.setattr(web, "browser_type", page.type)
+    out = rt.call("daemon", "browser_type", {"target": "1", "text": "hi", "submit": True})[0]
+    assert out.startswith("{") is asked_again and page.sent == ([] if asked_again else ["hi"])
+    if not asked_again:                                    # one went: the next one asks
+        assert _asks(rt.call("daemon", "browser_type", {"target": "1", "text": "hi", "submit": True})[0])
+
+
 def test_a_send_click_sends_what_was_typed_for_this_request(chat):
     rt, page = chat
     rt.new_turn("daemon", said="send see you soon to priya")

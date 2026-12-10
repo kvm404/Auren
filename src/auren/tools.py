@@ -435,7 +435,21 @@ def _gate(kinds: set[str], question: str, run: Callable, check: Callable[[], Non
         if s.turn != turn or rt.confirmations.epoch(c.session) != epoch:
             return "error: the request changed while this was being checked: don't do it"
         log.info("safety: the user's words ask for it: %s", question)
-        out = _run(run)
+        refused = []
+
+        def go():
+            try:
+                return run()
+            except web.BrowserError as e:
+                if getattr(e, "untouched", False):
+                    refused.append(e)
+                raise
+
+        out = _run(go)
+        if refused:             # the browser turned it down before any input went: the one message isn't used up
+            with rt._lock:
+                if s.allowed == turn:
+                    s.allowed = 0
         if verdict == "search" and searched and not out.startswith("error:"):
             searched()
         return out

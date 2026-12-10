@@ -137,7 +137,7 @@ def _host(key: str) -> abu_client.Host:
 
 def _conn(h: abu_client.Host) -> abu_client.Connection:
     c = _conns.get(h.key)
-    if c is not None and c.host.socket == h.socket and c.host.pid == h.pid and not c._closed:
+    if c is not None and c.host.socket == h.socket and c.host.pid == h.pid and not c.closed:
         return c
     if c is not None:
         c.close()
@@ -209,9 +209,9 @@ def _end_turn(key: str, timer: threading.Timer | None = None) -> None:
     if _watch_cancel(key):
         return
     c = _conns.get(key)
-    if c is not None and not c._closed:
+    if c is not None and not c.closed:
         with contextlib.suppress(abu_client.AbuError):
-            c.call("turn.end", timeout=10)
+            c.call("turn.end", timeout=10, keep_cancel=True)       # a Cancel that just came stays
 
 
 def new_turn() -> None:
@@ -223,7 +223,7 @@ def new_turn() -> None:
     for t in timers:
         t.cancel()
     for key, c in tuple(_conns.items()):
-        if c._closed:
+        if c.closed:
             continue
         while True:                              # a Cancel from before is old news
             try:
@@ -239,12 +239,13 @@ def _reset(c: abu_client.Connection) -> None:
         c.call("turn.end", timeout=10)
 
 
+_GUARDS = ("url", "title", "name", "field", "value", "same_form", "changed")      # abu's names for `expect` checks
 _HINTS = {
     "stale_ref": "that item changed or went away: read the page again",
     "not_hit": "something covers that item (a popup or a banner?): read the page again, or use screen control",
     "not_focused": "the focus isn't in that field any more: read the page again",
-    "expect_failed": "the page, the item or the message box changed right before it was used, so nothing was "
-                     "done: read the page again and ask the user again",
+    "expect_failed": "the page, the item or the message box changed right before it was used: read the page again "
+                     "and try once more",
     "dialog_open": "the page shows a dialog (alert, confirm or 'Leave site?'): ask the user to answer it, or use "
                    "screen control",
     "blocked_site": "abu's site list blocks this page (~/.config/abu/config.toml)",
@@ -266,10 +267,19 @@ def _error(e: abu_client.AbuError, key: str, tab) -> BrowserError:
         return BrowserError("another agent is working in that tab: leave it to them")
     if e.code == "user_cancelled":
         _cancelled.add(key)
+    if (e.data or {}).get("enter") == "not_pressed":        # input.type: the text went in, no Enter reached the page
+        return BrowserError("typed, but didn't send: the page changed it right before Enter. Read the box, and send "
+                            "it only if it still says the right thing")
     msg = _HINTS.get(e.code, f"browser: {e.message}")
+    if e.code == "expect_failed" and (guard := (e.data or {}).get("guard")) in _GUARDS:
+        msg += f" (the check that failed: {guard})"
     if e.applied in ("yes", "unknown"):
         msg += ". It may have happened already: read the page before trying again"
-    return BrowserError(msg)
+    elif e.applied == "no":
+        msg += ". Nothing was done"
+    error = BrowserError(msg)
+    error.untouched = e.applied == "no"          # abu's word that no input went to the page
+    return error
 
 
 # --- tabs -----------------------------------------------------------------------------------------
@@ -654,7 +664,7 @@ def browser_close(keep_current: bool = False) -> str:
     _state["tab"] = None
     if not _watch_cancel(key):
         with contextlib.suppress(BrowserError):
-            _call(key, "turn.end")      # the browser's "started debugging" bar goes
+            _call(key, "turn.end", keep_cancel=True)      # the browser's "started debugging" bar goes
     out = "Closed:\n" + _fmt(closed, key) if closed else "No tabs to close that auren opened."
     if kept:
         out += "\nKept open (the current tab, the user's now):\n" + _fmt([kept], key)
