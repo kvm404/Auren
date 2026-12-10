@@ -147,7 +147,7 @@ def agents() -> list[Agent]:
     live = _cli_agents()
     if _app().installed():
         live += _app().agents()
-    named = {(j.backend, j.pane_id): j.name for j in _load_jobs().values()}
+    named = {(j.backend, j.pane_id): j.name for j in jobs()}
     for a in live:
         a.name = a.name or named.get((a.backend, a.pane_id))
     return live
@@ -263,6 +263,15 @@ def jobs() -> list[Job]:
         live["app"] = _app().live()
     alive = {k: j for k, j in all_jobs.items()
              if live.get(j.backend) is None or (j.pane_id if j.backend == "app" else j.tab_id) in live[j.backend]}
+    if live.get("app") is not None:
+        # A new core (another HC_SESSION, its state reset) gives out the same addresses: a terminal is the job's
+        # only if it carries the job's label. Where that can't be checked, the job is kept.
+        for k, j in list(alive.items()):
+            try:
+                if j.backend == "app" and not _app().owned(j.pane_id, j.name):
+                    del alive[k]
+            except HerdrError:
+                pass
     if alive.keys() != all_jobs.keys():
         _save_jobs(alive)
     return list(alive.values())

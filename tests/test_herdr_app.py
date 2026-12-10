@@ -23,6 +23,7 @@ class FakeApp:
         self.sent: list[tuple] = []
         self.labels: dict[str, dict] = {}            # address -> its labels
         self.foreground: dict[str, list[str]] = {}    # address -> its foreground program per get (the last repeats)
+        self.now_in: dict[str, str] = {}              # address -> the folder its program is in now (else where it started)
 
     def screen(self, address: str) -> str:
         shots = self.screens.get(address, [""])
@@ -40,7 +41,8 @@ class FakeApp:
             state, turn = shots.pop(0) if len(shots) > 1 else shots[0]
             fg = self.foreground.get(args[1], ["claude"])
             return {"state": "live", "turn": turn, "status": {"state": state} if state else None,
-                    "foreground": {"name": fg.pop(0) if len(fg) > 1 else fg[0]}, "labels": self.labels.get(args[1], {})}
+                    "cwd": self.terms.get(args[1], {}).get("cwd", ""), "labels": self.labels.get(args[1], {}),
+                    "foreground": {"name": fg.pop(0) if len(fg) > 1 else fg[0], "cwd": self.now_in.get(args[1])}}
         if cmd == "label":
             key, _, value = args[2].partition("=")
             self.labels.setdefault(args[1], {})[key] = value
@@ -138,6 +140,7 @@ def test_agents_are_the_terminals_running_one(app, monkeypatch):
         "t7": {"address": "t7", "agent": "codex", "cwd": "/p/x"},                          # no status yet, no tab
     }
     herdr._save_jobs({"notes": herdr.Job("notes", "", "t7", "/p/x", "codex", backend="app")})
+    app.labels["t7"] = {"auren.job": "notes"}
     live = {a.pane_id: a for a in herdr.agents()}
     assert set(live) == {"t4b", "t4q", "t7"}
     assert (live["t4b"].kind, live["t4b"].workspace, live["t4b"].tab) == ("claude", "auren", "2")
@@ -273,6 +276,7 @@ def test_jobs_are_forgotten_when_their_terminal_is_gone(app, monkeypatch):
     herdr._save_jobs({"a": herdr.Job("a", "tb1", "t5", "/", backend="app"),
                       "b": herdr.Job("b", "tb2", "t6", "/", backend="app")})
     app.terms = {"t6": {"address": "t6", "agent": "bash"}}
+    app.labels["t6"] = {"auren.job": "b"}
     assert [j.name for j in herdr.jobs()] == ["b"]
     monkeypatch.setattr(herdr_app, "running", lambda: False)          # the core is down: nothing is forgotten
     herdr._save_jobs({"a": herdr.Job("a", "tb1", "t5", "/", backend="app")})
@@ -380,8 +384,9 @@ def test_an_agent_opens_in_the_users_space_and_its_folder(app, monkeypatch, tmp_
     app.spaces = [{"id": "spU", "name": "auren-browser-use", "folder": "/home/u/Projects/auren", "machine": None,
                    "tabs": [{"terminals": [{"terminal": "t1"}, {"terminal": "t2"}]}, {"terminals": [{"terminal": "t3"}]}]}]
     app.terms = {"t1": {"address": "t1", "agent": "bash", "cwd": str(tmp_path)},
-                 "t2": {"address": "t2", "agent": "bash", "cwd": str(tmp_path)},
+                 "t2": {"address": "t2", "agent": "bash", "cwd": "/home/u"},          # started at home, then cd'd
                  "t3": {"address": "t3", "agent": "claude-code", "cwd": "/home/u/Projects/auren"}}
+    app.now_in["t2"] = str(tmp_path)
     app.statuses["t6"] = [("idle", 0)]
     out = herdr.start_agent("claude", name="x", space="Auren-Browser-Use", resume=True)
     new = app.did("tab.new")
@@ -463,3 +468,13 @@ def test_the_bypass_note_says_whether_the_task_still_has_to_be_sent(monkeypatch)
     assert "starts once" in herdr._asks_to_bypass("t5", "app")["note"]
     monkeypatch.setattr(herdr, "_read", lambda pane, lines, backend: "❯ ")
     assert herdr._asks_to_bypass("t5", "app") == {}
+
+
+def test_a_new_core_reusing_a_jobs_address_doesnt_get_its_name(app):
+    herdr._save_jobs({"fix-api": herdr.Job("fix-api", "", "t7", "/p", "claude", backend="app")})
+    app.terms = {"t7": {"address": "t7", "agent": "claude-code", "cwd": "/p", "status": "idle"}}    # not Auren's
+    assert [a.name for a in herdr.agents()] == [None]
+    assert herdr.jobs() == [] and herdr._load_jobs() == {}
+    with pytest.raises(HerdrError, match="not_ours"):
+        herdr.close_job("fix-api")
+    assert not any(c[:2] in (("hc", "kill"), ("hc", "rm")) for c in app.calls)

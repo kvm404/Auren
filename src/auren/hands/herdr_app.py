@@ -330,6 +330,15 @@ def _remember_space(space: str) -> None:
     SPACE_FILE.write_text(json.dumps({"space": space}))
 
 
+def _cwd(address: str) -> str:
+    """The folder a terminal is in now (its shell's or program's), not the one it started in."""
+    try:
+        t = get(address)
+    except HerdrError:
+        return ""
+    return (t.get("foreground") or {}).get("cwd") or t.get("cwd") or ""
+
+
 def find_space(name: str) -> dict:
     """The user's space called `name` (case ignored), on this machine: its id, name and folder. The window
     opens for it, as it does for a new agent."""
@@ -340,8 +349,7 @@ def find_space(name: str) -> dict:
         if (s.get("name") or "").lower() == name.strip().lower():
             # Its own folder is only where it was made: its terminals' folder is the project it's for (on a
             # tie, the shorter one: the project, not a folder inside it)
-            cwd = {t["address"]: t.get("cwd") for t in terminals()}
-            used = [c for tab in s.get("tabs", []) for t in tab.get("terminals", []) if (c := cwd.get(t["terminal"]))]
+            used = [c for tab in s.get("tabs", []) for t in tab.get("terminals", []) if (c := _cwd(t["terminal"]))]
             return s | {"folder": max(used, key=lambda c: (used.count(c), -len(c))) if used else s.get("folder", "")}
     raise HerdrError("space_not_found", f"no space called {name!r}; spaces: "
                                         + ", ".join(s.get("name") or "?" for s in spaces))
