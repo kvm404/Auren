@@ -506,3 +506,10 @@ def test_a_space_whose_folders_cant_be_read_starts_nothing(app, monkeypatch):
     with pytest.raises(HerdrError, match="timeout"):
         herdr.start_agent("claude", space="klasp")
     assert app.did("tab.new") is None
+
+
+def test_jobs_kept_while_the_core_cant_list_name_nothing(app, monkeypatch):
+    herdr._save_jobs({"fix-api": herdr.Job("fix-api", "", "t7", "/p", "claude", backend="app")})
+    app.terms = {"t7": {"address": "t7", "agent": "claude-code", "cwd": "/unrelated", "status": "idle"}}
+    monkeypatch.setattr(herdr_app, "live", lambda: None)              # the listing for jobs fails meanwhile
+    assert [a.name for a in herdr.agents()] == [None] and "fix-api" in herdr._load_jobs()

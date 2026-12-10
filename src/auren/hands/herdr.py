@@ -271,7 +271,9 @@ def _checked_jobs() -> tuple[list[Job], set[str]]:
     alive = {k: j for k, j in all_jobs.items()
              if live.get(j.backend) is None or (j.pane_id if j.backend == "app" else j.tab_id) in live[j.backend]}
     unsure: set[str] = set()
-    if live.get("app") is not None:
+    if live.get("app") is None:                # couldn't be listed: kept, but not checked as theirs either
+        unsure = {k for k, j in alive.items() if j.backend == "app"}
+    else:
         # A new core (another HC_SESSION, its state reset) gives out the same addresses: a terminal is the job's
         # only if it carries the job's label. Where that can't be checked, the job is kept to check again.
         for k, j in list(alive.items()):
