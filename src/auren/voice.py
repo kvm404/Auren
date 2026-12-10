@@ -201,14 +201,18 @@ class Voice:
         self.rate = int(self.tts.sample_rate)
         self._player: subprocess.Popen | None = None
         self._stop = threading.Event()
+        self.played = False                 # the last speak() fed the player some audio
         self._lock = threading.Lock()
         self.on_level, self.on_sentence = on_level, on_sentence
         self._timeline: list[tuple[float, float, list[float], str]] = []   # (start, end, envelope, sentence)
 
-    def speak(self, text: str) -> bool:
-        """Blocking. Returns False if it was interrupted."""
+    def speak(self, text: str, cancel: threading.Event | None = None) -> bool:
+        """Blocking. Returns False if it was interrupted. cancel: this utterance's own stop flag (`stop()`
+        sets it too); one already set when this starts means nothing is played. Without one, a fresh flag is
+        used. Afterwards `played` says whether any of its audio reached the player."""
         with self._lock:
-            self._stop.clear()
+            self._stop = cancel if cancel is not None else threading.Event()
+            self.played = False
             if MAC:
                 from .mac.audio import Player
                 self._player = Player(self.rate)
@@ -263,6 +267,7 @@ class Voice:
                 self._timeline.append((start, start + len(audio) / self.rate, env, sentence))
                 self._player.stdin.write(audio.tobytes())
                 self._player.stdin.flush()
+                self.played = True
 
     def _follow(self) -> None:
         """While speaking: report the sentence being heard and its loudness, 20 times a second."""

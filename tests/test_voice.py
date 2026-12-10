@@ -35,11 +35,14 @@ class _Quiet(daemon.Daemon):
     def __init__(self):
         self.settings = {"voice": True, "brain": "auto", "voiceName": "Everly", "safety": "ask", **tuning()}
         self.tools = Runtime(Path("/nonexistent/tools.sock"))       # never started
+        self._memory_applied = True                                 # on, as a config.toml without it says
         self.voice = None
         self.listening = None
         self.profile = None
         self.vocab = []
         self.refreshed = 0
+        self.busy = daemon.Busy(self._between)
+        self._waiting_for_busy = set()
 
     def _refresh_state(self):
         self.refreshed += 1
@@ -207,7 +210,7 @@ def test_state_goes_back_to_claude_when_codex_handover_ends(tmp_path, monkeypatc
     async def run():
         d = daemon.Daemon.__new__(daemon.Daemon)
         d.settings, d.voice, d.speak_enabled = {"voice": True, "voiceName": "Everly", **tuning()}, None, False
-        d.tools, d.loop = SimpleNamespace(level="ask"), asyncio.get_running_loop()
+        d.tools, d.loop = SimpleNamespace(chosen="ask", blindfold=False), asyncio.get_running_loop()
         d.brain = Handover()
         d.brain.primary, d.brain.backup = SimpleNamespace(effort="low"), SimpleNamespace(model="m", effort="low")
         d.set_state("idle")
@@ -316,7 +319,8 @@ def test_an_interrupted_reply_goes_back_to_idle():
     from types import SimpleNamespace
 
     states = []
-    d = SimpleNamespace(voice_on=True, voice=SimpleNamespace(speak=lambda text: False), state="idle")
+    d = SimpleNamespace(voice_on=True, voice=SimpleNamespace(speak=lambda text, cancel=None: False), state="idle",
+                        tools=SimpleNamespace(blindfold=False))
     d.set_state = lambda state, detail="", **k: setattr(d, "state", state) or states.append((state, detail))
     d.idle = lambda detail="": d.set_state("idle", detail)
     asyncio.run(daemon.Daemon.say(d, "Hello."))
@@ -346,17 +350,15 @@ def test_reload_applies_what_changed_in_config(tmp_path, monkeypatch):
 
     _config_in(tmp_path, monkeypatch)
     monkeypatch.setattr(daemon, "vocabulary", lambda profile: [])
-    efforts = []
-
-    async def set_claude(self, effort=None, model=None):
-        efforts.append((effort, model))
-
-    monkeypatch.setattr(daemon.Daemon, "_set_claude", set_claude)
+    efforts, shown = [], []
+    monkeypatch.setattr(daemon.Daemon, "set_state", lambda self, state, detail="", **k: shown.append(state))
+    monkeypatch.setattr(daemon.Daemon, "_history", lambda self, record: None)
 
     async def run():
         d = _Quiet()
         d.settings = settings.load()
         d.brain, d.voice = _FakeBrain(), _FakeVoice()
+        d.brain.set_claude = lambda effort=None, model=None: efforts.append((effort, model))
         assert await d.command("reload") == "no changes"
         for path, value in (("voice.name", "Trevor"), ("voice.speed", "1.2"), ("voice.enabled", "false"),
                             ("brain.mode", "codex"), ("brain.effort", "high"),
@@ -368,7 +370,8 @@ def test_reload_applies_what_changed_in_config(tmp_path, monkeypatch):
 
     d = asyncio.run(run())
     assert d.voice.name == "Trevor" and d.voice.tuned["speed"] == 1.2 and d.voice.stopped
-    assert d.brain.mode == "codex" and efforts == [("high", "sonnet")]
+    assert d.brain.mode == "codex" and efforts == [("high", "sonnet")]       # in the reload, not after it
+    assert shown == ["thinking", "idle"]
     assert d.brain.codex == ("gpt-6-luna", "medium")
     assert d.refreshed == 1
 

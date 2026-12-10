@@ -49,11 +49,6 @@ enum class LinkKind { UNPAIRED, CONNECTING, CONNECTED, UNREACHABLE, SERVER_OFF, 
 /** [via] is the live path while connected: "Wi-Fi" or "Tailscale". */
 data class Link(val kind: LinkKind, val why: String = "", val via: String = "")
 
-enum class Who { YOU, AUREN, NOTE }
-
-/** One line of this session's conversation with Auren (phone turns only; the desk has its own). */
-data class Line(val id: String, val who: Who, val text: String, val waiting: Boolean = false)
-
 data class Talk(val id: String, val handsFree: Boolean, val heard: Boolean = false)
 
 /**
@@ -96,6 +91,37 @@ object Remote {
     val state: StateFlow<AurenState> = _state
     private val _lines = MutableStateFlow<List<Line>>(emptyList())
     val lines: StateFlow<List<Line>> = _lines
+    private val _pc = MutableStateFlow<Pc?>(null)
+    val pcFlow: StateFlow<Pc?> = _pc
+    private val _caps = MutableStateFlow<Set<String>>(emptySet())
+    val caps: StateFlow<Set<String>> = _caps
+    private val _screenOffer = MutableStateFlow<Incoming.ScreenOffer?>(null)
+    /** Auren offered to show the PC's screen (share_screen): Home opens the viewer, then [clearScreenOffer]. */
+    val screenOffer: StateFlow<Incoming.ScreenOffer?> = _screenOffer
+    private val _desk = MutableStateFlow<DeskSnapshot?>(null)
+    val desk: StateFlow<DeskSnapshot?> = _desk
+    private val _deskLoading = MutableStateFlow(false)
+    val deskLoading: StateFlow<Boolean> = _deskLoading
+    private val _liveSteps = MutableStateFlow<List<ActivityStep>>(emptyList())
+    val liveSteps: StateFlow<List<ActivityStep>> = _liveSteps
+    private val _draft = MutableStateFlow("")
+    val draft: StateFlow<String> = _draft
+    private val _recentAsks = MutableStateFlow<List<String>>(emptyList())
+    val recentAsks: StateFlow<List<String>> = _recentAsks
+
+    private class ChatOp(val gen: Int, val state: ChatState?)
+    private val chatSaves = Channel<ChatOp>(Channel.CONFLATED)
+    private val diskLock = Any()
+    @Volatile private var diskGen = 0
+    private var sessionId = ""
+    private var deskRequest: String? = null
+    private var historyRequest: String? = null
+    private val memoryRequests = mutableSetOf<String>()
+    private var stepsTurn: String? = null
+    private var stepsSeq = -1
+    private val silentTurns = mutableSetOf<String>()
+    private val confirmedInProgress = mutableSetOf<String>()
+    private var resumeTimeout: Job? = null
     private val _inbox = MutableStateFlow<List<InboxItem>>(emptyList())
     val inbox: StateFlow<List<InboxItem>> = _inbox
     private val _unread = MutableStateFlow(0)
@@ -134,7 +160,7 @@ object Remote {
     @Volatile private var gen = 0                   // bumped on pair/unpair: the old PC's connection is dropped
     private var loop: Job? = null
     private val wake = Channel<Unit>(Channel.CONFLATED)
-    private class Snapshot(val owner: String, val last: Long, val items: List<InboxItem>)
+    private class Snapshot(val gen: Int, val owner: String, val last: Long, val items: List<InboxItem>?)
     private val saves = Channel<Snapshot>(Channel.CONFLATED)
     @Volatile private var inboxLast = 0L             // the newest inbox id the PC has sent; saved with the items
     private val users = Users(scope, GRACE_MS, onLast = ::leftScreen, onIdle = ::idle)
@@ -157,7 +183,18 @@ object Remote {
         _readAloud.value = store.readAloud
         speaker = Speaker(application)
         if (store.readAloud) speaker.prepare()
-        val saved = store.inbox.load(store.pc?.owner.orEmpty())
+        _pc.value = store.pc
+        val owner = _pc.value?.owner.orEmpty()
+        val chat = store.chat.load(owner)
+        _lines.value = chat.lines
+        _draft.value = chat.draft
+        _recentAsks.value = chat.recentAsks
+        sessionId = chat.sessionId
+        chat.lines.filter { it.who == Who.YOU && it.delivery == Delivery.SENDING && it.id in chat.pending }.forEach { line ->
+            pending[line.id] = chat.pending.getValue(line.id) to line.at
+        }
+        silentTurns.addAll(chat.lines.filter { it.waiting || it.delivery == Delivery.UNKNOWN }.map { it.id })
+        val saved = store.inbox.load(owner)
         inboxLast = saved.last
         _inbox.value = saved.items.sortedByDescending { it.id }
         _unread.value = _inbox.value.count { it.id > store.inboxSeen }
@@ -169,7 +206,32 @@ object Remote {
         })
         // One writer, always the newest state: an older save can't land after a newer one. Each save is taken
         // whole on the main thread, so items, cursor and pairing always belong together.
-        scope.launch(Dispatchers.IO) { for (x in saves) store.inbox.save(x.owner, x.last, x.items) }
+        scope.launch(Dispatchers.IO) {
+            for (x in saves) {
+                synchronized(diskLock) {
+                    if (x.items == null) {
+                        store.inbox.clear()
+                    } else if (x.gen == diskGen) {
+                        store.inbox.save(x.owner, x.last, x.items)
+                    }
+                }
+            }
+        }
+        scope.launch(Dispatchers.IO) {
+            for (op in chatSaves) {
+                try {
+                    synchronized(diskLock) {
+                        if (op.state == null) {
+                            store.chat.clear()
+                        } else if (op.gen == diskGen) {
+                            store.chat.save(op.state)
+                        }
+                    }
+                } catch (_: IOException) {
+                    _notices.tryEmit("Couldn't save chat on this phone")
+                }
+            }
+        }
         // Conversation mode: whenever what it waits on changes, decide again; once the turn is over, pause, look
         // again, and open the next listen. A new change during the pause starts the decision over.
         scope.launch {
@@ -196,12 +258,66 @@ object Remote {
         users.release()
     }
 
+    private var keepers = 0
+
+    /**
+     * Stay connected with no screen showing: phone control is on, so the PC can use the phone from the desk, or an
+     * alert's answer waits for its ack. Separate from the screens, so the microphone and the screen stream still
+     * stop when the last screen leaves. Main thread only.
+     */
+    fun keep() {
+        keepers++
+        if (loop?.isActive != true) loop = scope.launch { run() }
+        else wake.trySend(Unit)
+    }
+
+    fun unkeep() {
+        if (keepers == 0) return
+        keepers--
+        if (keepers == 0 && users.count == 0) idle()
+    }
+
+    /** Tell the PC whether it can use this phone now (after a hello, and whenever the service toggles). */
+    fun controlChanged() {
+        send(Outgoing.controlReady(HandsService.instance != null))
+    }
+
+    private var keyRequest: String? = null
+
+    /** The approval key's public half, on every connect while the phone has one (protocol-v2 §1). */
+    private fun registerKey() {
+        scope.launch {
+            val key = withContext(Dispatchers.IO) { ApprovalKey.publicKey(app) } ?: return@launch
+            if (!connected) return@launch
+            val id = newId()
+            keyRequest = id
+            send(Outgoing.keyRegister(id, key))
+        }
+    }
+
+    /** The PC's answer to [registerKey]: true when [id] was it. A refusal (another key is registered) is said once. */
+    private fun keyAck(id: String, status: String): Boolean {
+        if (id.isEmpty() || id != keyRequest) return false
+        keyRequest = null
+        if (status != "ok") _notices.tryEmit("Approvals from this phone: " + status.removePrefix("error: "))
+        return true
+    }
+
+    private fun control(m: Incoming.Control) {
+        scope.launch {
+            val out = HandsService.instance?.run(m.body)
+                ?: JSONObject().put("ok", false).put("error", "phone control is off on the phone")
+            send(Outgoing.controlResult(m.id, out))
+        }
+    }
+
     /**
      * The last screen closed: the microphone stops now, and the PC stops listening. A tile tap still waiting
      * for the link is dropped too, so a later hello can't start recording nobody asked for then.
      */
     private fun leftScreen() {
         talkWhenConnected = false
+        ScreenStream.stop()
         endConversation(null)
         if (_talk.value == null) return
         stopMic()
@@ -210,6 +326,7 @@ object Remote {
 
     /** Nobody came back: close the connection. */
     private fun idle() {
+        if (keepers > 0) return             // phone control keeps the link for the PC
         loop?.cancel()
         loop = null
         close()
@@ -229,12 +346,12 @@ object Remote {
         var backoff = 1_000L
         while (scope.isActive) {
             val pc = store.pc
-            if (pc == null) {
-                _link.value = Link(LinkKind.UNPAIRED)
+            if (_link.value.kind == LinkKind.REVOKED) {
                 wake.receive()
                 continue
             }
-            if (_link.value.kind == LinkKind.REVOKED) {
+            if (pc == null) {
+                _link.value = Link(LinkKind.UNPAIRED)
                 wake.receive()
                 continue
             }
@@ -309,6 +426,7 @@ object Remote {
             }
         } finally {
             if (ws === socket) {
+                clearLinkRequests()
                 connected = false
                 ws = null
                 host = null
@@ -323,9 +441,9 @@ object Remote {
     private fun lost(why: String) = Link(if (why.startsWith(REFUSED)) LinkKind.SERVER_OFF else LinkKind.UNREACHABLE, why)
 
     private fun revoked(): Link {
-        endConversation(null)                   // the screen says this phone was unpaired
-        stopMic()
-        return Link(LinkKind.REVOKED)
+        reset(wipeDisk = true)
+        savePc(null)
+        return Link(LinkKind.REVOKED).also { _link.value = it }
     }
 
     private fun describe(t: Throwable): String {
@@ -335,6 +453,7 @@ object Remote {
     }
 
     private fun close() {
+        clearLinkRequests()
         ws?.close(1000, null)
         ws = null
         host = null
@@ -349,7 +468,11 @@ object Remote {
         host = to
         _link.value = Link(LinkKind.CONNECTED, via = pathOf(to))
         val hosts = mergeHosts(pc.hosts, m.addrs, to)     // a new LAN IP, say
-        if (hosts != pc.hosts || pc.last != to) store.pc = pc.copy(hosts = hosts, last = to)
+        val updated = pc.copy(hosts = hosts, last = to, name = m.pc.ifBlank { pc.name })
+        if (updated != pc) savePc(updated)
+        _caps.value = m.caps
+        val firstSession = sessionId.isEmpty()
+        observeSession(m.sessionId.ifBlank { m.state.sessionId })
         _pendingVoice.value = null          // a pick sent on the old link: the PC's state says what took
         voiceSetId = null
         clearBrainRequests()
@@ -364,11 +487,22 @@ object Remote {
         // below like the rest, so its reply (or "lost") still comes back and its line stops waiting.
         val now = System.currentTimeMillis()
         val stale = pending.filterValues { now - it.second > STALE_MS }.keys.toList()
-        stale.forEach { pending.remove(it) }
+        if (stale.isNotEmpty()) {
+            stale.forEach { pending.remove(it) }
+            saveChat()
+        }
         pending.values.forEach { send(it.first) }
         // What the PC took but hadn't answered when the link dropped: its reply, or "lost", comes back.
         val waiting = _lines.value.filter { it.waiting && it.id !in pending }.map { it.id } + stale + listOfNotNull(voiceTurn)
-        if (waiting.isNotEmpty()) send(Outgoing.resume(waiting.distinct()))
+        if (waiting.isNotEmpty()) {
+            val ids = waiting.toSet()
+            send(Outgoing.resume(ids.toList()))
+            scheduleResumeTimeout(ids)
+        }
+        if ("desk" in m.caps) refreshDesk()
+        if (firstSession && _lines.value.isEmpty()) syncHistory()
+        controlChanged()
+        registerKey()
         if (talkWhenConnected) {
             talkWhenConnected = false
             startConversation()
@@ -379,14 +513,19 @@ object Remote {
         when (m) {
             is Incoming.Hello -> Unit
             is Incoming.State -> setState(m.state)
-            is Incoming.Lost -> {
-                pending.remove(m.id)
-                if (_lines.value.any { it.id == m.id && it.waiting } || voiceTurn == m.id) {
-                    addLine(Line("lost-${m.id}", Who.NOTE, "The reply to that was lost. Ask again if you still need it."))
+            is Incoming.TurnActivity -> {
+                if (m.id == voiceTurn || _lines.value.any { it.id == m.id && it.waiting }) {
+                    confirmedInProgress.add(m.id)
+                    if (stepsTurn != m.id || m.seq > stepsSeq) recordStep(m.id, m.step, m.seq)
                 }
-                if (voiceTurn == m.id) voiceTurn = null
-                done(m.id)
             }
+            is Incoming.DeskSnapshotMsg -> if (m.id == deskRequest) {
+                _desk.value = m.snapshot
+                deskRequest = null
+                _deskLoading.value = false
+            }
+            is Incoming.HistoryPage -> acceptHistory(m)
+            is Incoming.Lost -> unknown(m.id)
             is Incoming.Ended -> {
                 pending.remove(m.id)
                 // The newest listen's turn ended with no reply: it heard nothing (no words came back), or it was
@@ -399,18 +538,42 @@ object Remote {
             }
             is Incoming.Reply -> {
                 if (voiceTurn == m.id) voiceTurn = null
-                if (m.id in dropped) return         // asked before a fresh start: not shown, not read
-                done(m.id)
+                val replyId = "r-${m.id}"
+                if (m.id in dropped || _lines.value.any { it.id == replyId }) return
+                pending.remove(m.id)
+                val line = _lines.value.find { it.id == m.id }
+                val steps = if (m.id == stepsTurn) _liveSteps.value else line?.steps.orEmpty()
+                clearSteps(m.id)
                 val text = m.text.ifBlank { "Done." }
-                addLine(Line("r-${m.id}-${m.at}", Who.AUREN, text))
-                if (_readAloud.value) {
-                    speaker.speak(text, Voices.forState(_state.value.voiceName).name)
+                val at = if (m.at > 0) (m.at * 1000).toLong() else System.currentTimeMillis()
+                val reply = Line(replyId, Who.AUREN, text, at = at, steps = steps)
+                _lines.value = (_lines.value.map {
+                    if (it.id == m.id) it.copy(waiting = false, delivery = Delivery.ANSWERED, steps = emptyList()) else it
+                } + reply).takeLast(ChatDisk.LINES)
+                saveChat()
+                val silent = silentTurns.remove(m.id)
+                if (_readAloud.value && !silent) {
+                    speakLine(text)
                     expectSpeech()
                 }
             }
             is Incoming.Inbox -> addInbox(m.item)
             is Incoming.Ack -> {
-                pending.remove(m.id)
+                if (FocusEngine.onAck(m.id, m.status)) return
+                if (Alerts.onAck(app, m.id, m.status)) return
+                if (keyAck(m.id, m.status)) return
+                val removed = pending.remove(m.id) != null
+                if (m.status == "in progress") {
+                    confirmedInProgress.add(m.id)
+                    scheduleResumeTimeout(setOf(m.id))
+                }
+                if (removed) saveChat()
+                if (memoryRequests.remove(m.id)) {
+                    if (!m.ok) say(m.status.removePrefix("error: "))
+                    refreshDesk()
+                    return
+                }
+                if (m.ok || m.status == "in progress") markWaiting(m.id)
                 if (m.id == voiceSetId) {
                     voiceSetId = null
                     if (!m.ok) {
@@ -468,7 +631,18 @@ object Remote {
                 else _notices.tryEmit(why)
             }
             is Incoming.Error -> {
+                if (FocusEngine.onAck(m.id, "error: " + m.error)) return
+                if (Alerts.onAck(app, m.id, "error: " + m.error)) return
+                if (keyAck(m.id, "error: " + m.error)) return
                 // A PC too old to know forget or setting answers with an error: nothing stays pending.
+                if (m.id == deskRequest) {
+                    deskRequest = null
+                    _deskLoading.value = false
+                }
+                if (m.id == historyRequest) historyRequest = null
+                memoryRequests.remove(m.id)
+                pending.remove(m.id)
+                done(m.id)
                 if (m.id == forgetId) forgetId = null
                 settingIds.remove(m.id)?.let { name ->
                     if (name !in settingIds.values) _pendingSettings.value = _pendingSettings.value - name
@@ -476,11 +650,48 @@ object Remote {
                 if (_conversation.value && m.id.isNotEmpty() && m.id == lastListen) endConversation(m.error)
                 else _notices.tryEmit(m.error)
             }
+            is Incoming.ScreenOffer -> {
+                _screenOffer.value = m
+                if (m.action != "start") ScreenStream.stop()
+            }
+            is Incoming.Control -> control(m)
+            is Incoming.FocusUpdate -> FocusEngine.update(m.state)
+            is Incoming.PhoneReq -> scope.launch {
+                val out = try {
+                    PhoneOps.run(app, m.op, m.args)
+                } catch (e: Exception) {
+                    JSONObject().put("ok", false).put("error", e.message ?: "that didn't work on the phone")
+                }
+                // Measured as sent: a reply over the limit the PC reads would close the link instead of answering.
+                val text = Outgoing.phoneRes(m.id, out).takeIf { it.toByteArray(Charsets.UTF_8).size <= PhoneOps.MAX_RES }
+                    ?: Outgoing.phoneRes(m.id, JSONObject().put("ok", false).put("error", "the reply is too big to send"))
+                send(text)
+            }
+            is Incoming.Alert -> Alerts.show(app, m.alert)
+            is Incoming.AlertClear -> Alerts.clear(app, m.id)
             is Incoming.Revoked, is Incoming.Pong -> Unit
         }
     }
 
+    fun clearScreenOffer() {
+        _screenOffer.value = null
+    }
+
+    /**
+     * Opens /v1/screen to watch the PC's screen: the open connection's address, or the first one to try, over
+     * the same pinned certificate and token as /v1/ws. null when unpaired.
+     */
+    fun screenSocket(monitor: String?, maxSize: Int, listener: WebSocketListener): WebSocket? {
+        val pc = store.pc ?: return null
+        val (to, net) = routes(pc).firstOrNull() ?: return null
+        val url = StringBuilder("${pc.ws(to)}/v1/screen?maxSize=$maxSize")
+        if (!monitor.isNullOrEmpty()) url.append("&monitor=").append(java.net.URLEncoder.encode(monitor, "UTF-8"))
+        val req = Request.Builder().url(url.toString()).header("Authorization", "Bearer ${pc.token}").build()
+        return client(pc.fp, net).newWebSocket(req, listener)
+    }
+
     private fun setState(s: AurenState) {
+        observeSession(s.sessionId)
         val before = _state.value
         _state.value = s
         if (Voices.byName(s.voiceName) == Voices.byName(_pendingVoice.value)) _pendingVoice.value = null
@@ -491,7 +702,19 @@ object Remote {
         if (voice != null && s.origin == "phone" && s.transcript.isNotBlank() && before.state == "listening" &&
             s.state in setOf("thinking", "working")) {
             voiceTurn = null
-            addLine(Line(voice, Who.YOU, s.transcript, waiting = true))
+            addLine(Line(voice, Who.YOU, s.transcript, waiting = true, delivery = Delivery.WAITING,
+                steps = if (stepsTurn == voice) _liveSteps.value else emptyList()))
+        }
+        if (s.origin == "phone" && s.state in setOf("listening", "thinking", "working", "waiting")) {
+            _lines.value.filter { it.waiting }.forEach { confirmedInProgress.add(it.id) }
+        }
+        if ("activity" !in _caps.value && s.origin == "phone" && s.tool.isNotBlank() && s.state == "working" &&
+            (before.tool != s.tool || before.state != s.state || stepsTurn == null)) {
+            val id = voiceTurn ?: _lines.value.firstOrNull { it.waiting }?.id
+            if (id != null) {
+                val seq = if (stepsTurn == id) stepsSeq + 1 else 0
+                recordStep(id, ActivityStep(newId(), "start", s.tool, s.tool, s.since), seq)
+            }
         }
         if (_conversation.value) {
             // Backups for the turn's end message: the PC's own word that the listen heard nothing, or failed.
@@ -516,14 +739,21 @@ object Remote {
 
     private fun send(text: String): Boolean = connected && ws?.send(text) == true
 
+    /** For Focus Lock, phone ops and alerts: false when the PC isn't reachable now. */
+    fun sendRaw(text: String): Boolean = send(text)
+
+    val isConnected get() = connected
+
     fun ask(text: String) {
         val t = text.trim()
-        if (t.isEmpty()) return
+        if (t.isEmpty() || _pc.value == null) return
         val id = newId()
         val msg = Outgoing.ask(id, t)
         speaker.stop()
         pending[id] = msg to System.currentTimeMillis()
-        addLine(Line(id, Who.YOU, t, waiting = true))
+        _recentAsks.value = (listOf(t) + _recentAsks.value.filterNot { it == t }).take(ChatDisk.ASKS)
+        if (_draft.value.trim() == t) _draft.value = ""
+        addLine(Line(id, Who.YOU, t, waiting = true, delivery = Delivery.SENDING))
         if (!send(msg)) _notices.tryEmit("Sends when the PC is back")
     }
 
@@ -651,8 +881,105 @@ object Remote {
 
     // --- the conversation and the inbox ---------------------------------------------------------------
 
+    private fun savePc(pc: Pc?) {
+        store.pc = pc
+        _pc.value = pc
+    }
+
+    private fun saveChat() {
+        val owner = _pc.value?.owner ?: return
+        val savedPending = pending.mapValues { it.value.first }
+        chatSaves.trySend(ChatOp(diskGen, ChatState(owner, sessionId, _lines.value, _draft.value, _recentAsks.value, savedPending)))
+    }
+
     private fun addLine(line: Line) {
-        _lines.value = (_lines.value.filterNot { it.id == line.id } + line).takeLast(60)
+        _lines.value = (_lines.value.filterNot { it.id == line.id } + line).takeLast(ChatDisk.LINES)
+        saveChat()
+    }
+
+    fun setDraft(text: String) {
+        if (_draft.value == text) return
+        _draft.value = text
+        saveChat()
+    }
+
+    fun askAgain(lineId: String) {
+        val line = _lines.value.find { it.id == lineId && it.who == Who.YOU && it.delivery == Delivery.UNKNOWN } ?: return
+        _lines.value = _lines.value.map { if (it.id == lineId) it.copy(delivery = Delivery.NONE) else it }
+        saveChat()
+        ask(line.text)
+    }
+
+    fun speakLine(text: String) {
+        if (text.isNotBlank()) speaker.speak(text, Voices.forState(_state.value.voiceName).name)
+    }
+
+    private fun observeSession(id: String) {
+        if (id.isEmpty() || id == sessionId) return
+        val rotated = sessionId.isNotEmpty()
+        sessionId = id
+        if (rotated) freshStart(preserveOffline = true) else saveChat()
+    }
+
+    private fun scheduleResumeTimeout(ids: Set<String>) {
+        resumeTimeout?.cancel()
+        resumeTimeout = scope.launch {
+            while (true) {
+                val open = _lines.value.filter { it.waiting && (it.id in ids || it.id in confirmedInProgress) }
+                if (open.isEmpty()) break
+                val now = System.currentTimeMillis()
+                val nextLine = open.minBy { line ->
+                    if (line.id in confirmedInProgress) now + IN_PROGRESS_EXTEND_MS
+                    else maxOf(now + 10_000, line.at.coerceAtMost(now) + STALE_MS)
+                }
+                val target = if (nextLine.id in confirmedInProgress) {
+                    confirmedInProgress.remove(nextLine.id)
+                    now + IN_PROGRESS_EXTEND_MS
+                } else {
+                    maxOf(now + 10_000, nextLine.at.coerceAtMost(now) + STALE_MS)
+                }
+                delay((target - System.currentTimeMillis()).coerceAtLeast(0))
+                if (nextLine.id !in confirmedInProgress && _lines.value.any { it.id == nextLine.id && it.waiting }) {
+                    unknown(nextLine.id)
+                }
+            }
+        }
+    }
+
+    private fun recordStep(id: String, step: ActivityStep, seq: Int) {
+        val line = _lines.value.find { it.id == id }
+        val steps = if (stepsTurn == id) _liveSteps.value else line?.steps.orEmpty()
+        val existing = steps.indexOfFirst { it.stepId == step.stepId }
+        val updated = if (existing < 0) steps + step else steps.toMutableList().apply { set(existing, step) }
+        stepsTurn = id
+        stepsSeq = seq
+        _liveSteps.value = updated
+        if (line != null) {
+            _lines.value = _lines.value.map { if (it.id == id) it.copy(steps = updated) else it }
+            saveChat()
+        }
+    }
+
+    private fun clearSteps(id: String? = null) {
+        if (id != null && stepsTurn != id) return
+        stepsTurn = null
+        stepsSeq = -1
+        _liveSteps.value = emptyList()
+    }
+
+    private fun unknown(id: String) {
+        pending.remove(id)
+        if (voiceTurn == id) {
+            voiceTurn = null
+            if (_lines.value.none { it.id == id }) say("The PC no longer has that voice turn")
+        }
+        done(id, Delivery.UNKNOWN)
+    }
+
+    private fun markWaiting(id: String) {
+        if (_lines.value.none { it.id == id && it.waiting && it.delivery != Delivery.WAITING }) return
+        _lines.value = _lines.value.map { if (it.id == id) it.copy(delivery = Delivery.WAITING) else it }
+        saveChat()
     }
 
     /**
@@ -661,22 +988,100 @@ object Remote {
      * shown or read when it comes, and an ask not acked yet isn't sent again. Reading aloud stops. A listen
      * still open stays: its words are the new conversation's first turn.
      */
-    private fun freshStart() {
+    fun freshStart(preserveOffline: Boolean = false) {
         val talking = _talk.value != null
-        val drop = _lines.value.filter { it.waiting }.map { it.id } + listOfNotNull(voiceTurn.takeIf { !talking })
+        val keepPendingIds = if (preserveOffline) pending.keys.toSet() else emptySet()
+        val drop = _lines.value.filter { it.who == Who.YOU && it.id !in keepPendingIds }.map { it.id } +
+            (if (preserveOffline) emptySet() else pending.keys) + listOfNotNull(voiceTurn.takeIf { !talking })
         drop.forEach {
             pending.remove(it)
             dropped.add(it)
         }
-        while (dropped.size > 32) dropped.remove(dropped.first())
+        while (dropped.size > ChatDisk.LINES * 2) dropped.remove(dropped.first())
         if (!talking) voiceTurn = null
-        _lines.value = emptyList()
+        clearSteps()
+        silentTurns.clear()
+        confirmedInProgress.clear()
+        historyRequest = null
+        resumeTimeout?.cancel()
+        _lines.value = if (preserveOffline) _lines.value.filter { it.id in keepPendingIds } else emptyList()
+        if (!preserveOffline) _draft.value = ""
+        saveChat()
         clearSpeech()
         speaker.stop()
     }
 
-    private fun done(id: String) {
-        _lines.value = _lines.value.map { if (it.id == id && it.waiting) it.copy(waiting = false) else it }
+    private fun done(id: String, delivery: Delivery = Delivery.NONE) {
+        clearSteps(id)
+        if (_lines.value.none { it.id == id && it.waiting }) return
+        _lines.value = _lines.value.map { if (it.id == id) it.copy(waiting = false, delivery = delivery) else it }
+        saveChat()
+    }
+
+    fun refreshDesk() {
+        if ("desk" !in _caps.value) return
+        val id = newId()
+        if (send(Outgoing.deskGet(id))) {
+            deskRequest = id
+            _deskLoading.value = true
+        }
+    }
+
+    fun pinFact(factId: String, on: Boolean) = changeMemory { Outgoing.memoryPin(it, factId, on) }
+    fun deleteFact(factId: String) = changeMemory { Outgoing.memoryDelete(it, factId) }
+    fun toggleMemory(key: String, on: Boolean) = changeMemory { Outgoing.memoryToggle(it, key, on) }
+
+    private fun changeMemory(message: (String) -> String) {
+        val id = newId()
+        if ("memory" in _caps.value && send(message(id))) memoryRequests.add(id)
+        else say("Memory controls are unavailable")
+    }
+
+    fun runRoutine(routineId: String, title: String) {
+        val id = newId()
+        val msg = Outgoing.routineRun(id, routineId)
+        if ("routines" !in _caps.value) {
+            say("Routines are unavailable")
+            return
+        }
+        pending[id] = msg to System.currentTimeMillis()
+        addLine(Line(id, Who.YOU, "Run ${title.ifBlank { routineId }}", waiting = true, delivery = Delivery.SENDING))
+        if (!send(msg)) _notices.tryEmit("Sends when the PC is back")
+    }
+
+    fun syncHistory() {
+        if ("history" !in _caps.value || _lines.value.isNotEmpty() || historyRequest != null) return
+        val id = newId()
+        if (send(Outgoing.historyGet(id))) historyRequest = id
+    }
+
+    private fun acceptHistory(page: Incoming.HistoryPage) {
+        if (page.id != historyRequest) return
+        historyRequest = null
+        if (_lines.value.isNotEmpty() || (sessionId.isNotEmpty() && page.sessionId != sessionId)) return
+        _lines.value = page.items.distinctBy { it.id }.sortedBy { it.at }.flatMap { entry ->
+            val at = (entry.at * 1000).toLong()
+            buildList {
+                if (entry.transcript.isNotBlank()) add(Line(entry.id, Who.YOU, entry.transcript, at = at,
+                    delivery = if (entry.reply.isBlank()) Delivery.NONE else Delivery.ANSWERED))
+                if (entry.reply.isNotBlank()) {
+                    val steps = entry.tools.mapIndexed { i, tool -> ActivityStep(i.toString(), "done", tool, tool) }
+                    add(Line("r-${entry.id}", Who.AUREN, entry.reply, at = at, steps = steps))
+                }
+            }
+        }.takeLast(ChatDisk.LINES)
+        saveChat()
+    }
+
+    private fun clearLinkRequests() {
+        FocusEngine.linkLost()
+        _caps.value = emptySet()
+        _deskLoading.value = false
+        deskRequest = null
+        historyRequest = null
+        memoryRequests.clear()
+        confirmedInProgress.clear()
+        resumeTimeout?.cancel()
     }
 
     private fun addInbox(item: InboxItem) {
@@ -689,7 +1094,15 @@ object Remote {
     }
 
     private fun saveInbox() {
-        saves.trySend(Snapshot(store.pc?.owner.orEmpty(), inboxLast, _inbox.value))
+        saves.trySend(Snapshot(diskGen, store.pc?.owner.orEmpty(), inboxLast, _inbox.value))
+    }
+
+    fun syncInbox(): Boolean = send(Outgoing.sync(inboxLast))
+
+    fun removeInboxItem(id: Long) {
+        _inbox.value = _inbox.value.filterNot { it.id == id }
+        _unread.value = _inbox.value.count { it.id > store.inboxSeen }
+        saveInbox()
     }
 
     fun inboxSeen() {
@@ -699,10 +1112,14 @@ object Remote {
 
     /** Clear the list on this phone. The cursor stays: the PC doesn't send these again. */
     fun clearInbox() {
+        val owner = store.pc?.owner.orEmpty()
         _inbox.value = emptyList()
         _unread.value = 0
         saveInbox()
-        scope.launch(Dispatchers.IO) { File(app.cacheDir, "inbox").deleteRecursively() }
+        if (owner.isNotEmpty()) {
+            val dir = inboxCacheDir(owner)
+            scope.launch(Dispatchers.IO) { dir.deleteRecursively() }
+        }
     }
 
     fun setReadAloud(on: Boolean) {
@@ -777,8 +1194,8 @@ object Remote {
                     val pc = Pc((addrs + h).distinct(), p.port, o.getString("token"), dev.optString("id"),
                         o.optString("pc", p.pc), p.fp, last = h)
                     withContext(Dispatchers.Main) {
-                        reset()
-                        store.pc = pc
+                        reset(wipeDisk = true)
+                        savePc(pc)
                         _link.value = Link(LinkKind.CONNECTING)
                         wake.trySend(Unit)
                     }
@@ -799,8 +1216,8 @@ object Remote {
 
     /** Forget the PC on this phone. (`auren phone revoke` on the PC is what stops the token working.) */
     fun unpair() {
-        store.pc = null
-        reset()
+        reset(wipeDisk = true)
+        savePc(null)
         _link.value = Link(LinkKind.UNPAIRED)
         wake.trySend(Unit)
     }
@@ -809,8 +1226,12 @@ object Remote {
      * Everything that belonged to the PC this phone was paired with: its connection, unsent asks, the
      * conversation, its state, its inbox and the inbox cursor. A new pairing starts clean.
      */
-    private fun reset() {
+    private fun reset(wipeDisk: Boolean = false) {
+        val oldOwner = store.pc?.owner.orEmpty()
         gen++
+        clearLinkRequests()
+        ScreenStream.stop()
+        _screenOffer.value = null
         ws?.cancel()
         ws = null
         host = null
@@ -827,11 +1248,29 @@ object Remote {
         pending.clear()
         voiceTurn = null
         talkWhenConnected = false
+        clearSteps()
+        silentTurns.clear()
+        sessionId = ""
         _lines.value = emptyList()
+        _draft.value = ""
+        _recentAsks.value = emptyList()
+        _desk.value = null
         _state.value = AurenState()
         inboxLast = 0
         store.inboxSeen = 0
-        clearInbox()
+        _inbox.value = emptyList()
+        _unread.value = 0
+        if (wipeDisk) {
+            synchronized(diskLock) {
+                diskGen++
+                store.chat.clear()
+                store.inbox.clear()
+            }
+            if (oldOwner.isNotEmpty()) inboxCacheDir(oldOwner).deleteRecursively()
+        } else {
+            saveChat()
+            saveInbox()
+        }
     }
 
     /** The addresses to try for a request, each with the network to use: the live connection's first, then the usual order. */
@@ -850,12 +1289,17 @@ object Remote {
      */
     suspend fun share(id: String, kind: String, action: String, text: String, note: String, data: String? = null,
                       mime: String? = null): String = withContext(Dispatchers.Main) {
+        val g = gen
         val asking = action == "ask"
         if (asking && _lines.value.none { it.id == id }) addLine(Line(id, Who.YOU, listOf(note,
-            if (kind == "image") "(an image)" else text).filter { it.isNotBlank() }.joinToString("\n"), waiting = true))
+            if (kind == "image") "(an image)" else text).filter { it.isNotBlank() }.joinToString("\n"), waiting = true, delivery = Delivery.SENDING))
         val p = post(id, kind, action, text, note, data, mime)
-        if (asking && p.answered && p.status != "ok" && p.status != "in progress") {
-            _lines.value = _lines.value.filterNot { it.id == id }
+        if (asking && g == gen && p.answered) {
+            if (p.status == "ok" || p.status == "in progress") markWaiting(id)
+            else {
+                _lines.value = _lines.value.filterNot { it.id == id }
+                saveChat()
+            }
         }
         p.status
     }
@@ -891,11 +1335,14 @@ object Remote {
      * An inbox item's file, downloaded once into the cache. Files are kept per pairing (item ids restart with
      * another PC), and one still coming when the phone is paired again is thrown away, not cached.
      */
+    private fun inboxCacheDir(owner: String) =
+        File(app.cacheDir, "inbox/${owner.replace(Regex("[^\\w.-]"), "_")}")
+
     suspend fun download(item: InboxItem): File? = withContext(Dispatchers.IO) {
         val g = gen
         val pc = store.pc ?: return@withContext null
         val f = item.file ?: return@withContext null
-        val dir = File(app.cacheDir, "inbox/${pc.owner.replace(Regex("[^\\w.-]"), "_")}").apply { mkdirs() }
+        val dir = inboxCacheDir(pc.owner).apply { mkdirs() }
         val out = File(dir, "${item.id}-${f.name.replace(Regex("[^\\w.-]"), "_")}")
         if (out.exists() && out.length() == f.size) return@withContext out
         for ((h, net) in routes(pc)) {
@@ -956,5 +1403,6 @@ object Remote {
     private const val GRACE_MS = 4_000L                // a quick app switch keeps the link
     private const val SPEECH_START_MS = 8_000L        // Android's voice starting up; Phonon starts at once
     private const val STALE_MS = 2 * 60_000L          // an ask older than this isn't resent: it would surprise
+    private const val IN_PROGRESS_EXTEND_MS = 3 * 60_000L
     private val QUIET = setOf("not listening", "cancelled", "nothing is waiting for an answer", "in progress")
 }

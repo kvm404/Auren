@@ -7,40 +7,30 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.foundation.selection.selectable
-import androidx.compose.foundation.selection.selectableGroup
-import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Check
-import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.DropdownMenuItem
-import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.ExposedDropdownMenuAnchorType
-import androidx.compose.material3.ExposedDropdownMenuBox
-import androidx.compose.material3.ExposedDropdownMenuDefaults
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.OutlinedTextFieldDefaults
-import androidx.compose.material3.SegmentedButton
-import androidx.compose.material3.SegmentedButtonDefaults
-import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -48,120 +38,230 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
-import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontFamily
-import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import app.auren.phone.LinkKind
-import app.auren.phone.codexName
-import app.auren.phone.pathOf
 import app.auren.phone.Release
 import app.auren.phone.Remote
 import app.auren.phone.UpdateStatus
 import app.auren.phone.Updates
-import app.auren.phone.VoiceStatus
-import app.auren.phone.Voices
-import androidx.compose.ui.semantics.Role
+import app.auren.phone.pathOf
 
 @Composable
 fun SettingsScreen(onBack: () -> Unit, onUnpaired: () -> Unit) {
     val link by Remote.link.collectAsStateWithLifecycle()
     val readAloud by Remote.readAloud.collectAsStateWithLifecycle()
-    var confirm by remember { mutableStateOf(false) }
-    val pc = Remote.store.pc
+    val pc by Remote.pcFlow.collectAsStateWithLifecycle()
+    val st by Remote.state.collectAsStateWithLifecycle()
+    val haptics = LocalHapticFeedback.current
+    var showUnpairDialog by remember { mutableStateOf(false) }
+    val connected = link.kind == LinkKind.CONNECTED
 
-    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 16.dp)) {
-        Row(Modifier.fillMaxWidth().padding(vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-            Caps("Settings", Au.Gold, size = 13)
-            Box(Modifier.weight(1f))
-            QuietButton("Back", onClick = onBack)
+    Column(Modifier.fillMaxSize()) {
+        Column(Modifier.fillMaxWidth().background(Au.Glass)) {
+            Row(
+                Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 4.dp, vertical = 6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                IconButton(onClick = onBack) {
+                    Icon(Icons.AutoMirrored.Filled.ArrowBack, "Back", tint = Au.Text)
+                }
+                Text("Settings", color = Au.Text, fontSize = 16.5.sp, fontWeight = FontWeight.Medium, modifier = Modifier.padding(start = 4.dp))
+            }
+            HorizontalDivider(thickness = 0.5.dp, color = Au.Edge)
         }
 
-        Section("PC")
-        Card {
-            Text(pc?.name ?: "Not paired", color = Au.Text, fontSize = 16.sp)
-            if (pc != null) {
-                Text(pc.hosts.joinToString("  ") { "$it (${pathOf(it)})" } + "  port ${pc.port}", color = Au.Dim, fontFamily = FontFamily.Monospace, fontSize = 13.sp,
-                    modifier = Modifier.padding(top = 2.dp))
-                Text(
-                    when (link.kind) {
-                        LinkKind.CONNECTED -> "Connected over ${link.via}"
+        Column(
+            Modifier
+                .fillMaxSize()
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 16.dp),
+        ) {
+            Section("PC Connection")
+            GlassCard {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(pc?.name ?: "Not paired", color = Au.Text, fontSize = 16.sp, fontWeight = FontWeight.Medium,
+                        modifier = Modifier.weight(1f))
+                    StatusPill(
+                        label = when (link.kind) {
+                            LinkKind.CONNECTED -> link.via
+                            LinkKind.CONNECTING -> "connecting"
+                            else -> "offline"
+                        },
+                        dotColor = when (link.kind) {
+                            LinkKind.CONNECTED -> Au.Green
+                            LinkKind.CONNECTING -> Au.Holo
+                            else -> Au.Red
+                        },
+                        fill = Au.Raised,
+                    )
+                }
+                if (pc != null) {
+                    val p = pc!!
+                    Text(
+                        p.hosts.joinToString("  ") { "$it (${pathOf(it)})" } + " · port ${p.port}",
+                        color = Au.Dim,
+                        fontFamily = FontFamily.Monospace,
+                        fontSize = 12.5.sp,
+                        modifier = Modifier.padding(top = 6.dp),
+                    )
+                    val note = when (link.kind) {
+                        LinkKind.CONNECTED -> "TLS certificate pinned · active"
                         LinkKind.CONNECTING -> "Connecting…"
-                        LinkKind.SERVER_OFF -> "The PC is up; Auren isn't serving"
-                        LinkKind.UNREACHABLE -> "Can't reach the PC"
-                        LinkKind.REVOKED -> "This phone's key was revoked"
-                        LinkKind.UNPAIRED -> "Not paired"
-                    } + if (link.why.isNotBlank() && link.kind != LinkKind.CONNECTED) " (${link.why})" else "",
-                    color = Au.Faint, fontSize = 12.sp, modifier = Modifier.padding(top = 6.dp),
+                        LinkKind.SERVER_OFF -> "The PC is reachable; Auren isn't serving."
+                        LinkKind.UNREACHABLE -> "Can't reach the PC."
+                        LinkKind.REVOKED -> "This phone's key was revoked on the PC."
+                        LinkKind.UNPAIRED -> "Not paired."
+                    } + if (link.why.isNotBlank() && link.kind != LinkKind.CONNECTED) " (${link.why})" else ""
+                    Text(note, color = Au.Muted, fontSize = 12.sp, modifier = Modifier.padding(top = 6.dp))
+                }
+            }
+
+            Section("Replies")
+            GlassCard {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f).padding(end = 12.dp)) {
+                        Text("Read replies aloud", color = Au.Text, fontSize = 15.sp, fontWeight = FontWeight.Medium)
+                        Text(
+                            "With this phone's voice. The PC stays quiet for phone requests either way.",
+                            color = Au.Dim,
+                            fontSize = 13.sp,
+                            lineHeight = 18.sp,
+                            modifier = Modifier.padding(top = 2.dp),
+                        )
+                    }
+                    Switch(
+                        checked = readAloud,
+                        onCheckedChange = {
+                            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            Remote.setReadAloud(it)
+                        },
+                        colors = auSwitchColors(),
+                    )
+                }
+            }
+
+            Section("Voice")
+            VoicePickerCard(readAloud)
+
+            Section("Brain")
+            BrainPickerCard(connected)
+            Spacer(Modifier.height(8.dp))
+            GlassCard {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        "Start a fresh conversation on the PC.",
+                        color = Au.Dim,
+                        fontSize = 13.sp,
+                        lineHeight = 18.sp,
+                        modifier = Modifier.weight(1f),
+                    )
+                    QuietButton("Fresh", Modifier.padding(start = 8.dp), enabled = connected, minHeight = 38.dp) {
+                        Remote.forget()
+                    }
+                }
+            }
+
+            Section("Quick settings & Safety")
+            GlassCard {
+                Text("Add the Auren Quick Settings tile", color = Au.Text, fontSize = 15.sp, fontWeight = FontWeight.Medium)
+                Text(
+                    "Pull down Quick Settings, tap the pencil, and drag Auren in to start hands-free voice anywhere.",
+                    color = Au.Dim,
+                    fontSize = 13.sp,
+                    lineHeight = 18.sp,
+                    modifier = Modifier.padding(top = 2.dp),
+                )
+                Spacer(Modifier.height(12.dp))
+                Text(
+                    "Safety level on PC: ${if (st.blindfold) "never (Blindfold)" else st.safety.ifBlank { "—" }}",
+                    color = Au.Text,
+                    fontSize = 14.sp,
+                    fontWeight = FontWeight.Medium,
+                )
+                Text(
+                    "Requests from this phone obey the PC's safety level and cannot lower it. Approvals can be answered on either device.",
+                    color = Au.Muted,
+                    fontSize = 12.5.sp,
+                    lineHeight = 17.sp,
+                    modifier = Modifier.padding(top = 2.dp),
                 )
             }
-        }
 
-        Section("Replies")
-        Card {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Column(Modifier.weight(1f)) {
-                    Text("Read replies aloud", color = Au.Text, fontSize = 15.sp)
-                    Text("With this phone's voice. The PC stays quiet for phone requests either way.", color = Au.Dim,
-                        fontSize = 13.sp, lineHeight = 18.sp, modifier = Modifier.padding(top = 2.dp))
+            Section("Phone control")
+            HandsCard()
+
+            Section("Setup")
+            SetupCard()
+
+            Section("Updates")
+            UpdateCard()
+
+            if (pc != null) {
+                Section("Danger zone")
+                GlassCard(borderTop = Au.Red.copy(alpha = 0.45f), borderBottom = Au.Red.copy(alpha = 0.2f)) {
+                    Text(
+                        "Forget this PC on this phone. To revoke its key on the PC too, run `auren phone revoke` there.",
+                        color = Au.Dim,
+                        fontSize = 13.sp,
+                        lineHeight = 18.sp,
+                    )
+                    OutlinedButton(
+                        onClick = { showUnpairDialog = true },
+                        modifier = Modifier.padding(top = 12.dp),
+                        border = BorderStroke(1.dp, Au.Red.copy(alpha = 0.65f)),
+                    ) {
+                        Text("Unpair PC", color = Au.Red)
+                    }
                 }
-                Switch(readAloud, { Remote.setReadAloud(it) }, colors = SwitchDefaults.colors(
-                    checkedThumbColor = Au.Ink, checkedTrackColor = Au.Gold, uncheckedTrackColor = Au.Raised,
-                    uncheckedBorderColor = Au.Edge, uncheckedThumbColor = Au.Dim))
             }
+
+            Spacer(Modifier.height(28.dp))
         }
+    }
 
-        Section("Voice")
-        VoiceCard(readAloud)
-
-        Section("Brain")
-        BrainCard(link.kind == LinkKind.CONNECTED)
-
-        Section("Quick settings")
-        Card {
-            Text("Add the Auren tile", color = Au.Text, fontSize = 15.sp)
-            Text("Pull down quick settings, tap the pencil, and drag Auren in. The tile starts a hands-free conversation.",
-                color = Au.Dim, fontSize = 13.sp, lineHeight = 18.sp, modifier = Modifier.padding(top = 2.dp))
-        }
-
-        Section("Safety")
-        Card {
-            Text("Requests from this phone run at the PC's safety level. When Auren needs a yes, you can answer here or at the desk.",
-                color = Au.Dim, fontSize = 13.sp, lineHeight = 18.sp)
-        }
-
-        Section("Updates")
-        UpdateCard()
-
-        if (pc != null) {
-            Section("Unpair")
-            Card {
-                Text("Forget this PC on the phone. To stop the key working on the PC as well, run auren phone revoke there.",
-                    color = Au.Dim, fontSize = 13.sp, lineHeight = 18.sp)
-                OutlinedButton(
-                    onClick = { if (confirm) { Remote.unpair(); onUnpaired() } else confirm = true },
-                    modifier = Modifier.padding(top = 10.dp),
-                    border = androidx.compose.foundation.BorderStroke(1.dp, Au.Red.copy(alpha = 0.6f)),
-                ) { Text(if (confirm) "Tap again to unpair" else "Unpair", color = Au.Red) }
-            }
-        }
-        Box(Modifier.height(24.dp))
+    if (showUnpairDialog) {
+        AlertDialog(
+            onDismissRequest = { showUnpairDialog = false },
+            containerColor = Au.Overlay,
+            title = { Text("Unpair ${pc?.name ?: "PC"}?", color = Au.Text) },
+            text = {
+                Text(
+                    "This clears saved chat, inbox items, and pairing credentials from this phone.",
+                    color = Au.Dim,
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    showUnpairDialog = false
+                    Remote.unpair()
+                    onUnpaired()
+                }) {
+                    Caps("Unpair", Au.Red, size = 11)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showUnpairDialog = false }) {
+                    Caps("Cancel", Au.Dim, size = 11)
+                }
+            },
+        )
     }
 }
 
-/**
- * This app's version and its update from GitHub: check, download, install. Installing needs Android's
- * "install unknown apps" for Auren, asked for the first time Update is tapped.
- */
 @Composable
 private fun UpdateCard() {
     val status by Updates.status.collectAsStateWithLifecycle()
-    val ctx = androidx.compose.ui.platform.LocalContext.current
+    val ctx = LocalContext.current
     val version = remember { Updates.version }
-    // Android's settings answer nothing: whether it's allowed now is all that counts.
     val allow = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) {
         if (!Updates.canInstall()) return@rememberLauncherForActivityResult
         val r = Updates.status.value.release
@@ -176,8 +276,8 @@ private fun UpdateCard() {
     fun mb(n: Long) = "%.0f".format(n / 1e6)
     val note = Modifier.padding(top = 4.dp)
 
-    Card {
-        Text("Auren remote $version", color = Au.Text, fontSize = 15.sp)
+    GlassCard {
+        Text("Auren remote $version", color = Au.Text, fontSize = 15.sp, fontWeight = FontWeight.Medium)
         when (val s = status) {
             UpdateStatus.Unknown, UpdateStatus.Current, UpdateStatus.Checking -> {
                 Row(note, verticalAlignment = Alignment.CenterVertically) {
@@ -185,46 +285,76 @@ private fun UpdateCard() {
                         when (s) {
                             UpdateStatus.Checking -> "Checking GitHub for a newer version…"
                             UpdateStatus.Current -> "Up to date."
-                            else -> "Updates come from Auren's releases on GitHub."
+                            else -> "Updates come from Auren's GitHub releases."
                         },
-                        color = Au.Dim, fontSize = 13.sp, lineHeight = 18.sp, modifier = Modifier.weight(1f),
+                        color = Au.Dim,
+                        fontSize = 13.sp,
+                        lineHeight = 18.sp,
+                        modifier = Modifier.weight(1f),
                     )
-                    QuietButton(if (s == UpdateStatus.Current) "Check again" else "Check", Modifier.padding(start = 8.dp),
-                        enabled = s != UpdateStatus.Checking) { Updates.check() }
+                    QuietButton(
+                        if (s == UpdateStatus.Current) "Check again" else "Check",
+                        Modifier.padding(start = 8.dp),
+                        enabled = s != UpdateStatus.Checking,
+                        minHeight = 38.dp,
+                    ) { Updates.check() }
                 }
             }
             is UpdateStatus.Available -> {
                 Text("Auren ${s.release.version} is out.", color = Au.Gold, fontSize = 13.sp, modifier = note)
-                Text("Update downloads it from GitHub" + (if (s.release.size > 0) " (${mb(s.release.size)} MB)" else "") +
-                    " and installs it over this one; the pairing stays. Auren closes while it installs.",
-                    color = Au.Dim, fontSize = 13.sp, lineHeight = 18.sp, modifier = note)
-                Row(Modifier.padding(top = 10.dp)) {
-                    GoldButton("Update") { update(s.release) }
-                    if (s.release.page.isNotEmpty()) QuietButton("What's new", Modifier.padding(start = 8.dp)) {
-                        runCatching { ctx.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(s.release.page))) }
+                Text(
+                    "Downloads from GitHub" + (if (s.release.size > 0) " (${mb(s.release.size)} MB)" else "") +
+                        " and installs over this build while keeping your pairing.",
+                    color = Au.Dim,
+                    fontSize = 13.sp,
+                    lineHeight = 18.sp,
+                    modifier = note,
+                )
+                Row(Modifier.padding(top = 10.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    GoldButton("Update", minHeight = 38.dp) { update(s.release) }
+                    if (s.release.page.isNotEmpty()) {
+                        QuietButton("What's new", minHeight = 38.dp) {
+                            runCatching { ctx.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(s.release.page))) }
+                        }
                     }
                 }
             }
             is UpdateStatus.Downloading -> {
                 LinearProgressIndicator(
                     progress = { if (s.release.size > 0) s.done.toFloat() / s.release.size else 0f },
-                    modifier = Modifier.fillMaxWidth().padding(top = 10.dp), color = Au.Gold, trackColor = Au.Raised,
+                    modifier = Modifier.fillMaxWidth().padding(top = 10.dp),
+                    color = Au.Gold,
+                    trackColor = Au.Raised,
                     drawStopIndicator = {},
                 )
-                Text("Downloading Auren ${s.release.version}" +
-                    (if (s.release.size > 0) ", ${mb(s.done)} of ${mb(s.release.size)} MB" else "") + "…",
-                    color = Au.Faint, fontSize = 12.sp, modifier = Modifier.padding(top = 6.dp))
-                QuietButton("Cancel", Modifier.padding(top = 10.dp)) { Updates.cancel() }
+                Text(
+                    "Downloading Auren ${s.release.version}" +
+                        (if (s.release.size > 0) ", ${mb(s.done)} of ${mb(s.release.size)} MB" else "") + "…",
+                    color = Au.Muted,
+                    fontSize = 12.sp,
+                    modifier = Modifier.padding(top = 6.dp),
+                )
+                QuietButton("Cancel", Modifier.padding(top = 10.dp), minHeight = 38.dp) { Updates.cancel() }
             }
             is UpdateStatus.Installing -> {
-                Text("Installing Auren ${s.release.version}. Android asks you to confirm, then Auren closes: open it again after.",
-                    color = Au.Dim, fontSize = 13.sp, lineHeight = 18.sp, modifier = note)
-                QuietButton("Try again", Modifier.padding(top = 10.dp)) { update(s.release) }
+                Text(
+                    "Installing Auren ${s.release.version}. Confirm Android's prompt, then reopen Auren.",
+                    color = Au.Dim,
+                    fontSize = 13.sp,
+                    lineHeight = 18.sp,
+                    modifier = note,
+                )
+                QuietButton("Try again", Modifier.padding(top = 10.dp), minHeight = 38.dp) { update(s.release) }
             }
             is UpdateStatus.Failed -> Row(note, verticalAlignment = Alignment.CenterVertically) {
-                Text((if (s.release == null) "Couldn't check for updates: " else "Couldn't update: ") + s.why + ".",
-                    color = Au.Faint, fontSize = 12.sp, lineHeight = 16.sp, modifier = Modifier.weight(1f))
-                QuietButton("Retry", Modifier.padding(start = 8.dp)) {
+                Text(
+                    (if (s.release == null) "Couldn't check for updates: " else "Couldn't update: ") + s.why + ".",
+                    color = Au.Muted,
+                    fontSize = 12.sp,
+                    lineHeight = 16.sp,
+                    modifier = Modifier.weight(1f),
+                )
+                QuietButton("Retry", Modifier.padding(start = 8.dp), minHeight = 38.dp) {
                     val r = s.release
                     if (r != null) update(r) else Updates.check()
                 }
@@ -233,245 +363,110 @@ private fun UpdateCard() {
     }
 }
 
-/** The four voices, one setting shared with the PC, and how the phone's copy of the voice is doing. */
-@Composable
-private fun VoiceCard(readAloud: Boolean) {
-    val st by Remote.state.collectAsStateWithLifecycle()
-    val pending by Remote.pendingVoice.collectAsStateWithLifecycle()
-    val status by Remote.speaker.status.collectAsStateWithLifecycle()
-    val chosen = Voices.shown(st.voiceName, pending)
-    Card {
-        Text("Auren speaks in this voice at the desk and on this phone.", color = Au.Dim, fontSize = 13.sp,
-            lineHeight = 18.sp, modifier = Modifier.padding(bottom = 8.dp))
-        Column(Modifier.selectableGroup()) {
-            Voices.ALL.forEach { v ->
-                val on = v == chosen
-                Row(
-                    Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp)).background(if (on) Au.Raised else Au.Glass)
-                        .selectable(selected = on, role = Role.RadioButton) { Remote.setVoice(v.name) }
-                        .padding(horizontal = 10.dp, vertical = 10.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Box(Modifier.size(10.dp).clip(CircleShape).background(if (on) Au.Gold else Au.Edge))
-                    Column(Modifier.weight(1f).padding(start = 12.dp)) {
-                        Text(v.name, color = if (on) Au.Text else Au.Dim, fontSize = 15.sp)
-                        Text(v.blurb, color = Au.Faint, fontSize = 12.sp)
-                    }
-                    if (on && pending != null) Caps("Switching", Au.Faint, size = 10)
-                }
-            }
-        }
-        VoiceStatusLine(status, readAloud)
-    }
-}
-
-private class Pick(val value: String, val label: String, val tip: String)
-
-// The bar panel's wording (omarchy-plugin/Panel.qml), so the desk and the phone describe the same choices alike.
-private val CLAUDE_EFFORTS = listOf(
-    Pick("low", "Low", "Fastest; fine for most requests (the default)"),
-    Pick("medium", "Medium", "A bit more care, a bit slower"),
-    Pick("high", "High", "Harder requests; noticeably slower"),
-    Pick("xhigh", "XHigh", "Much slower; uses more of the Claude allowance"),
-    Pick("max", "Max", "Slowest and most expensive"),
-)
-private val CODEX_EFFORTS = listOf(
-    Pick("minimal", "Minimal", "Fastest; barely thinks"),
-    Pick("low", "Low", "Quick; fine for most requests (the default)"),
-    Pick("medium", "Medium", "A bit more care, a bit slower"),
-    Pick("high", "High", "Harder requests; noticeably slower"),
-    Pick("xhigh", "XHigh", "Much slower; uses more of the ChatGPT allowance"),
-)
-
 /**
- * Who answers and how hard it thinks, like the bar panel's Brain page. The values are the PC's: a pick shows
- * as switching until the PC's state carries it.
+ * Phone control: Auren on the PC uses this phone through Android's accessibility service. Android turns it
+ * on (Accessibility, Auren phone control); a sideloaded app first needs "Allow restricted settings".
  */
 @Composable
-private fun BrainCard(connected: Boolean) {
-    val st by Remote.state.collectAsStateWithLifecycle()
-    val pending by Remote.pendingSettings.collectAsStateWithLifecycle()
-    Card {
-        if (st.mode.isEmpty()) {
-            // An older PC doesn't send these (or this phone hasn't heard from the PC yet).
-            Text(if (connected) "Update Auren on the PC to choose who answers from this phone."
-                else "Connect to the PC to choose who answers.",
-                color = Au.Dim, fontSize = 13.sp, lineHeight = 18.sp)
-        } else {
-            val name = codexName(st.codexModel)
-            val modes = listOf(
-                Pick("auto", "Auto", "Claude Haiku; Codex when Claude's limit is hit"),
-                Pick("claude", "Claude", "Claude Haiku only"),
-                Pick("codex", "Codex", (if (name.isNotEmpty()) "$name via Codex" else "Codex") + " (saves Claude's allowance)"),
-            )
-            // Codex's own levels while it answers, as on the panel; which one is the PC's call, not a pending pick.
-            val codex = st.codexAnswers
-            val effortName = if (codex) "codex-effort" else "effort"
-            val effort = if (codex) st.codexEffort else st.effort
-            val now = when {
-                st.mode == "codex" -> if (name.isNotEmpty()) "Codex ($name)" else "Codex"
-                st.mode == "claude" -> "Claude Haiku only"
-                st.brain == "codex" -> "Codex for now (Claude's limit)"
-                else -> "Claude Haiku"
-            } + if (effort.isNotEmpty()) ", $effort effort" else ""
-
-            val mode = pending["brain"] ?: st.mode
-            Title("Who answers", pending["brain"] != null)
-            Segments(modes, mode, connected) { Remote.setSetting("brain", it) }
-            Text(modes.firstOrNull { it.value == mode }?.tip.orEmpty(), color = Au.Dim, fontSize = 12.sp, lineHeight = 16.sp,
-                maxLines = 2, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 6.dp))
-            Text("Now: $now", color = Au.Faint, fontSize = 12.sp, lineHeight = 16.sp, modifier = Modifier.padding(top = 2.dp))
-
-            Title(if (codex) "Codex effort" else "Claude effort", pending[effortName] != null, Modifier.padding(top = 16.dp))
-            Dropdown(if (codex) CODEX_EFFORTS else CLAUDE_EFFORTS, pending[effortName] ?: effort, connected) {
-                Remote.setSetting(effortName, it)
-            }
-            Text(
-                when {
-                    st.mode == "codex" -> "Codex only: Claude isn't used. Higher thinks harder but answers slower."
-                    codex -> "Codex answers until Claude's limit resets. Higher thinks harder but answers slower."
-                    else -> "Higher thinks harder but answers slower. Changing it starts a fresh conversation."
-                },
-                color = Au.Faint, fontSize = 12.sp, lineHeight = 16.sp, modifier = Modifier.padding(top = 6.dp),
-            )
-        }
-        // Also on Home's top bar; here it sits by the settings that start fresh too.
-        Row(Modifier.padding(top = 14.dp), verticalAlignment = Alignment.CenterVertically) {
-            Text("Start a fresh conversation on the PC.", color = Au.Dim, fontSize = 13.sp, lineHeight = 18.sp,
+private fun HandsCard() {
+    val ctx = androidx.compose.ui.platform.LocalContext.current
+    val on by app.auren.phone.HandsService.on.collectAsStateWithLifecycle()
+    GlassCard {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text("Let Auren use this phone", color = Au.Text, fontSize = 15.sp, fontWeight = FontWeight.Medium,
                 modifier = Modifier.weight(1f))
-            QuietButton("Fresh", Modifier.padding(start = 8.dp), enabled = connected) { Remote.forget() }
+            Text(if (on) "On" else "Off", color = if (on) Au.Text else Au.Muted, fontSize = 13.sp)
         }
-    }
-}
-
-/** A Brain setting's name, with "Switching…" beside it while a pick waits for the PC's state to carry it. */
-@Composable
-private fun Title(text: String, switching: Boolean, modifier: Modifier = Modifier) {
-    Row(modifier.fillMaxWidth().padding(bottom = 8.dp).height(16.dp), verticalAlignment = Alignment.CenterVertically) {
-        Caps(text, Au.Faint, Modifier.weight(1f), size = 10)
-        if (switching) {
-            CircularProgressIndicator(Modifier.size(10.dp), color = Au.Gold, strokeWidth = 1.5.dp, trackColor = Au.Edge)
-            Caps("Switching…", Au.Dim, Modifier.padding(start = 6.dp), size = 9)
-        }
-    }
-}
-
-/** One of a few, side by side (Material's segmented buttons). Disabled while not connected: the values live on the PC. */
-@Composable
-private fun Segments(options: List<Pick>, chosen: String, enabled: Boolean, onPick: (String) -> Unit) {
-    val colors = SegmentedButtonDefaults.colors(
-        activeContainerColor = Au.Gold.copy(alpha = 0.16f), activeContentColor = Au.Gold, activeBorderColor = Au.Gold.copy(alpha = 0.7f),
-        inactiveContainerColor = Au.Glass, inactiveContentColor = Au.Dim, inactiveBorderColor = Au.Edge,
-        disabledActiveContainerColor = Au.Raised, disabledActiveContentColor = Au.Dim, disabledActiveBorderColor = Au.Edge,
-        disabledInactiveContainerColor = Au.Glass, disabledInactiveContentColor = Au.Faint, disabledInactiveBorderColor = Au.Edge,
-    )
-    SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
-        options.forEachIndexed { i, p ->
-            SegmentedButton(
-                selected = p.value == chosen,
-                onClick = { onPick(p.value) },
-                shape = SegmentedButtonDefaults.itemShape(index = i, count = options.size),
-                enabled = enabled,
-                colors = colors,
-                icon = {},                      // no check mark: the fill says which, and the labels keep their room
-                label = { Text(p.label, fontSize = 14.sp, maxLines = 1) },
+        Text(
+            "Ask Auren to open an app, read the screen, tap, type or scroll. Risky taps and sends follow the PC's " +
+                "safety level. While it's on, the app stays connected to the PC.",
+            color = Au.Dim, fontSize = 13.sp, lineHeight = 18.sp, modifier = Modifier.padding(top = 2.dp),
+        )
+        OutlinedButton(
+            onClick = {
+                ctx.startActivity(android.content.Intent(android.provider.Settings.ACTION_ACCESSIBILITY_SETTINGS)
+                    .addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK))
+            },
+            modifier = Modifier.padding(top = 10.dp),
+        ) { Text(if (on) "Turn off in Accessibility" else "Turn on in Accessibility", color = Au.Text) }
+        if (!on) {
+            Text(
+                "Find Auren phone control under Downloaded apps. If Android greys it out, open App info for Auren, " +
+                    "tap ⋮, choose Allow restricted settings, and try again.",
+                color = Au.Muted, fontSize = 12.sp, lineHeight = 16.sp, modifier = Modifier.padding(top = 8.dp),
             )
         }
     }
 }
 
 /**
- * One of a longer list, as a menu under a read-only field showing the current one (Material's exposed
- * dropdown); each level's tip is under its name in the menu. Disabled while not connected.
+ * What the phone features need, each with its state and the system screen that turns it on (focus-copy.md
+ * section 12). Android doesn't say whether restricted settings are allowed, so that row is a hint.
  */
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun Dropdown(options: List<Pick>, chosen: String, enabled: Boolean, onPick: (String) -> Unit) {
-    var open by remember { mutableStateOf(false) }
-    val shown = open && enabled
-    ExposedDropdownMenuBox(expanded = shown, onExpandedChange = { if (enabled) open = it }) {
-        OutlinedTextField(
-            value = options.firstOrNull { it.value == chosen }?.label ?: chosen.ifEmpty { "—" },
-            onValueChange = {},
-            readOnly = true,
-            enabled = enabled,
-            singleLine = true,
-            textStyle = TextStyle(fontSize = 15.sp),
-            trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(expanded = shown) },
-            shape = RoundedCornerShape(12.dp),
-            colors = OutlinedTextFieldDefaults.colors(
-                focusedTextColor = Au.Text, unfocusedTextColor = Au.Text, disabledTextColor = Au.Dim,
-                focusedContainerColor = Au.Glass, unfocusedContainerColor = Au.Glass, disabledContainerColor = Au.Glass,
-                focusedBorderColor = Au.Gold.copy(alpha = 0.7f), unfocusedBorderColor = Au.Edge, disabledBorderColor = Au.Edge,
-                focusedTrailingIconColor = Au.Gold, unfocusedTrailingIconColor = Au.Dim, disabledTrailingIconColor = Au.Faint,
-                cursorColor = Au.Gold,
-            ),
-            modifier = Modifier.menuAnchor(ExposedDropdownMenuAnchorType.PrimaryNotEditable, enabled).fillMaxWidth(),
-        )
-        ExposedDropdownMenu(
-            expanded = shown,
-            onDismissRequest = { open = false },
-            containerColor = Au.Raised,
-            border = BorderStroke(1.dp, Au.Edge),
-        ) {
-            options.forEach { p ->
-                val on = p.value == chosen
-                DropdownMenuItem(
-                    text = {
-                        Column {
-                            Text(p.label, color = if (on) Au.Gold else Au.Text, fontSize = 15.sp)
-                            Text(p.tip, color = Au.Dim, fontSize = 12.sp, lineHeight = 16.sp)
-                        }
-                    },
-                    onClick = {
-                        open = false
-                        onPick(p.value)
-                    },
-                    trailingIcon = { if (on) Icon(Icons.Filled.Check, null, tint = Au.Gold) },
-                    contentPadding = ExposedDropdownMenuDefaults.ItemContentPadding,
-                )
+private fun SetupCard() {
+    val ctx = androidx.compose.ui.platform.LocalContext.current
+    val control by app.auren.phone.HandsService.on.collectAsStateWithLifecycle()
+    var resumed by remember { mutableStateOf(0) }
+    androidx.lifecycle.compose.LifecycleEventEffect(androidx.lifecycle.Lifecycle.Event.ON_RESUME) { resumed++ }
+    val listening by app.auren.phone.NotesService.on.collectAsStateWithLifecycle()
+    val notes = remember(resumed, listening) { listening || app.auren.phone.NotesService.allowed(ctx) }
+    val photoPermission = if (android.os.Build.VERSION.SDK_INT >= 33) android.Manifest.permission.READ_MEDIA_IMAGES
+        else android.Manifest.permission.READ_EXTERNAL_STORAGE
+    fun hasPhotos() = ctx.checkSelfPermission(photoPermission) == android.content.pm.PackageManager.PERMISSION_GRANTED
+    var photos by remember(resumed) { mutableStateOf(hasPhotos()) }
+    var asked by remember { mutableStateOf(false) }
+    val askPhotos = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { photos = it; asked = true }
+    fun open(action: String, data: Uri? = null) {
+        try {
+            ctx.startActivity(Intent(action, data).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+        } catch (_: Exception) {
+            ctx.startActivity(Intent(Settings.ACTION_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+        }
+    }
+    val appInfo = Uri.parse("package:${ctx.packageName}")
+    GlassCard {
+        SetupRow("Phone control", control,
+            "Turn on Phone control in Accessibility so Auren can lock apps and tap on screen.") {
+            open(Settings.ACTION_ACCESSIBILITY_SETTINGS)
+        }
+        SetupRow("Notification access", notes,
+            "Allow notification access so Auren can read incoming alerts and send replies.") {
+            open(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS)
+        }
+        if (android.os.Build.VERSION.SDK_INT >= 33 && (!control || !notes)) {
+            SetupRow("Restricted settings", null,
+                "Open App info for Auren, tap the top-right menu, and choose Allow restricted settings.", "Open App info") {
+                open(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, appInfo)
             }
         }
+        SetupRow("Photos", photos, "Allow Photos so Auren can send your latest photo to your PC for notes.",
+            if (asked && !photos) "Open App info" else "Allow") {
+            if (asked && !photos) open(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, appInfo) else askPhotos.launch(photoPermission)
+        }
+        SetupRow("Screen mirror", null,
+            "Turn on Wireless debugging in Developer options and enter the pairing code to mirror your screen.",
+            "Open Developer options", last = true) {
+            open(Settings.ACTION_APPLICATION_DEVELOPMENT_SETTINGS)
+        }
     }
 }
 
+/** One setup step: [on] null when Android can't tell (shown as a hint). */
 @Composable
-private fun VoiceStatusLine(status: VoiceStatus, readAloud: Boolean) {
-    val small = Modifier.padding(top = 10.dp)
-    fun mb(n: Long) = "%.0f".format(n / 1e6)
-    when (status) {
-        is VoiceStatus.Ready -> Text("Ready on this phone.", color = Au.Faint, fontSize = 12.sp, modifier = small)
-        is VoiceStatus.Loading -> Text("Loading the voice…", color = Au.Faint, fontSize = 12.sp, modifier = small)
-        is VoiceStatus.Downloading -> Column(small) {
-            LinearProgressIndicator(
-                progress = { if (status.total > 0) status.done.toFloat() / status.total else 0f },
-                modifier = Modifier.fillMaxWidth(), color = Au.Gold, trackColor = Au.Raised, drawStopIndicator = {},
-            )
-            Text("Downloading the voice, ${mb(status.done)} of ${mb(status.total)} MB. Until then, replies use the phone's own voice.",
-                color = Au.Faint, fontSize = 12.sp, lineHeight = 16.sp, modifier = Modifier.padding(top = 6.dp))
+private fun SetupRow(title: String, on: Boolean?, about: String, button: String = "Turn on", last: Boolean = false, onOpen: () -> Unit) {
+    Column(Modifier.fillMaxWidth().padding(bottom = if (last) 0.dp else 14.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(title, color = Au.Text, fontSize = 15.sp, fontWeight = FontWeight.Medium, modifier = Modifier.weight(1f))
+            when (on) {
+                true -> Text("On", color = Au.Green, fontSize = 13.sp)
+                false -> Text("Off", color = Au.Muted, fontSize = 13.sp)
+                null -> Text("Info", color = Au.Muted, fontSize = 13.sp)
+            }
         }
-        is VoiceStatus.Missing -> Row(small, verticalAlignment = Alignment.CenterVertically) {
-            Text(
-                if (readAloud) "Getting the voice ready…"
-                else "To read replies in it, this phone downloads the voice once (${mb(Voices.FILES.sumOf { it.size })} MB).",
-                color = Au.Faint, fontSize = 12.sp, lineHeight = 16.sp, modifier = Modifier.weight(1f),
-            )
-            if (!readAloud) QuietButton("Download", Modifier.padding(start = 8.dp)) { Remote.speaker.prepare() }
+        Text(about, color = Au.Dim, fontSize = 13.sp, lineHeight = 18.sp, modifier = Modifier.padding(top = 2.dp))
+        if (on != true) {
+            OutlinedButton(onClick = onOpen, modifier = Modifier.padding(top = 8.dp)) { Text(button, color = Au.Text) }
         }
-        is VoiceStatus.Failed -> Row(small, verticalAlignment = Alignment.CenterVertically) {
-            Text("Couldn't get the voice (${status.why}). Until then, replies use the phone's own voice.",
-                color = Au.Faint, fontSize = 12.sp, lineHeight = 16.sp, modifier = Modifier.weight(1f))
-            QuietButton("Retry", Modifier.padding(start = 8.dp)) { Remote.speaker.prepare() }
-        }
-        is VoiceStatus.Unsupported -> Text("On this phone, replies use the phone's own voice: ${status.why}.",
-            color = Au.Faint, fontSize = 12.sp, lineHeight = 16.sp, modifier = small)
     }
-}
-
-@Composable
-private fun Card(content: @Composable () -> Unit) {
-    Column(
-        Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(Au.Glass)
-            .border(1.dp, Au.Edge, RoundedCornerShape(14.dp)).padding(14.dp),
-    ) { content() }
 }

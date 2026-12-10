@@ -45,7 +45,11 @@ INTEGRATIONS = {
     "screen": Integration("screen", "mouse control",
                           frozenset({"click_at", "drag_at", "scroll_at", "excalidraw_draw", "excalidraw_read",
                                      "spotify_play"})),
-    "phone": Integration("phone", "phone remote", frozenset({"send_to_phone"}), key="phone.enabled"),
+    "phone": Integration("phone", "phone remote", frozenset({"send_to_phone", "share_screen", "phone_screen", "phone_tap",
+                                                             "phone_type", "phone_scroll", "phone_key", "phone_open_app",
+                                                             "phone_apps", "phone_notifications", "phone_reply", "phone_dismiss", "find_phone",
+                                                             "phone_clipboard_set", "phone_clipboard_get", "phone_photo_to_notes",
+                                                             "save_note", "phone_mirror", "phone_look"}), key="phone.enabled"),
 }
 
 

@@ -513,3 +513,38 @@ def test_jobs_kept_while_the_core_cant_list_name_nothing(app, monkeypatch):
     app.terms = {"t7": {"address": "t7", "agent": "claude-code", "cwd": "/unrelated", "status": "idle"}}
     monkeypatch.setattr(herdr_app, "live", lambda: None)              # the listing for jobs fails meanwhile
     assert [a.name for a in herdr.agents()] == [None] and "fix-api" in herdr._load_jobs()
+
+
+# --- told when it finishes (proactive/events.py) ----------------------------------------------------------
+
+def test_finished_app_agents_are_told_without_a_herdr_server(app, monkeypatch):
+    from auren.proactive import events
+    def no_server(*args, **kw):
+        raise HerdrError("server_not_running", "no herdr server")
+    monkeypatch.setattr(herdr, "herdr", no_server)
+    app.terms = {"t5": {"address": "t5", "agent": "claude-code", "status": "done"}, "t6": {"address": "t6", "agent": "bash"}}
+    assert events.agent_statuses() == {"t5": "done", "t6": "unknown"}
+    app.screens["t5"] = ["❯ fix it\n● fixed"]
+    assert events.pane_text("t5") == "❯ fix it\n● fixed"
+
+
+def test_with_herdr_only_no_answer_is_still_no_answer(monkeypatch):
+    from auren.proactive import events
+    def no_server(*args, **kw):
+        raise HerdrError("server_not_running", "no herdr server")
+    monkeypatch.setattr(herdr, "herdr", no_server)
+    with pytest.raises(HerdrError):                    # conftest: the Herdr app isn't installed
+        events.agent_statuses()
+
+
+def test_a_task_on_the_command_line_is_told_when_no_reply_came_back(app, monkeypatch, tmp_path):
+    monkeypatch.setattr("auren.integrations.agent_installed", lambda kind: True)
+    app.statuses["t5"] = [("working", 0)]
+    herdr.start_agent("claude", str(tmp_path), name="bg", task="fix it")
+    assert herdr._load_jobs()["bg"].asked > 0
+    herdr_app.SPACE_FILE.unlink()
+    app.spaces = []
+    app.statuses["t5"] = [("working", 0), ("idle", 1)]
+    app.screens["t5"] = ["❯ say pong\n● pong\n❯ "]
+    herdr.start_agent("claude", str(tmp_path), name="fg", task="say pong", wait=True, timeout_s=30)
+    assert herdr._load_jobs()["fg"].asked == 0                     # its reply was in the answer already
