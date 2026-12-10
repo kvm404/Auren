@@ -370,3 +370,91 @@ def test_a_job_is_kept_when_its_terminal_cant_be_checked(app, monkeypatch):
     with pytest.raises(HerdrError, match="timeout"):
         herdr.close_job("a")
     assert "a" in herdr._load_jobs()
+
+
+# --- where, which session, which permissions --------------------------------------------------------------
+
+def test_an_agent_opens_in_the_users_space_and_its_folder(app, monkeypatch, tmp_path):
+    monkeypatch.setattr("auren.integrations.agent_installed", lambda kind: True)
+    app.spaces = [{"id": "spU", "name": "auren-browser-use", "folder": str(tmp_path), "machine": None}]
+    app.statuses["t6"] = [("idle", 0)]
+    out = herdr.start_agent("claude", name="x", space="Auren-Browser-Use", resume=True)
+    new = app.did("tab.new")
+    assert new["space"] == "spU" and new["folder"] == str(tmp_path) and new["argv"] == ["claude", "--continue"]
+    assert app.did("space.new") is None and not herdr_app.SPACE_FILE.exists()     # not taken for Auren's own
+    assert out["space"] == "auren-browser-use" and out["resumed"]
+
+
+def test_a_space_that_isnt_there_opens_nothing(app, monkeypatch, tmp_path):
+    monkeypatch.setattr("auren.integrations.agent_installed", lambda kind: True)
+    app.spaces = [{"id": "spU", "name": "Socials", "folder": "/", "machine": None}]
+    with pytest.raises(HerdrError, match="no space called 'klasp'; spaces: Socials"):
+        herdr.start_agent("claude", space="klasp")
+    assert app.did("tab.new") is None and app.did("space.new") is None
+
+
+def test_resume_and_full_access_flags(app, monkeypatch, tmp_path):
+    monkeypatch.setattr("auren.integrations.agent_installed", lambda kind: True)
+    app.statuses["t5"] = [("idle", 0)]
+    herdr.start_agent("codex", str(tmp_path), name="x", resume=True, full_access=True)
+    assert app.did("space.new")["argv"] == ["codex", "--no-daemon", "resume", "--last",
+                                            "--dangerously-bypass-approvals-and-sandbox"]
+    assert herdr.agent_flags("agy", full_access=True)[0] == ["--dangerously-skip-permissions"]
+    with pytest.raises(HerdrError, match="as it resumes"):          # its prompt would name the session
+        herdr.start_agent("codex", str(tmp_path), resume=True, task="go on")
+    with pytest.raises(HerdrError) as e:
+        herdr.agent_flags("pi", full_access=True)
+    assert e.value.code == "no_full_access"
+
+
+def test_a_hint_that_is_the_jobs_name_picks_it():
+    from auren.hands.herdr import Agent
+    live = [Agent(None, "claude", "idle", "t4b", "/p/auren", "auren", "2", backend="app"),
+            Agent("auren", "claude", "idle", "t5", "/p/auren", "Auren", "auren", backend="app")]
+    assert herdr.resolve("claude", hint="auren", live=live).pane_id == "t5"
+
+
+def test_full_access_asks_first_unless_the_level_is_full_access(tmp_path, monkeypatch):
+    from auren import tools
+    started = []
+    monkeypatch.setattr(tools, "_start_agent", lambda *a: started.append(a) or "started")
+    rt = tools.Runtime(tmp_path / "t.sock")
+    rt.new_turn("daemon")
+    asked = json.loads(rt.call("daemon", "start_agent", {"kind": "agy", "full_access": True})[0])
+    assert asked["status"] == "needs_confirmation" and "full permissions" in asked["ask_user"] and not started
+    assert rt.call("daemon", "start_agent", {"kind": "agy"})[0] == "started"           # a normal start asks nothing
+    rt.set_level("never")
+    assert rt.call("daemon", "start_agent", {"kind": "agy", "full_access": True})[0] == "started"
+    assert started[-1][-1] is True
+
+
+CLAUDE_BYPASS = """ WARNING: Claude Code running in Bypass Permissions mode
+ In Bypass Permissions mode, Claude Code will not ask for your approval before running potentially dangerous commands.
+ ❯ 1. No, exit
+   2. Yes, I accept
+ Enter to confirm · Esc to cancel"""
+
+
+def test_claudes_bypass_warning_is_left_to_the_user(app, monkeypatch, tmp_path):
+    monkeypatch.setattr("auren.integrations.agent_installed", lambda kind: True)
+    app.statuses["t5"] = [("blocked", 0)]
+    app.screens["t5"] = [CLAUDE_BYPASS]
+    out = herdr.start_agent("claude", str(tmp_path), name="x", task="fix it", wait=True, full_access=True)
+    assert out["status"] == "blocked" and "Bypass Permissions" in out["note"] and out["permissions"]
+    assert not any(c[:2] == ("hc", "keys") for c in app.calls) and app.sent == []      # never answered for them
+
+
+def test_a_task_or_model_is_never_read_as_a_flag(app, monkeypatch, tmp_path):
+    monkeypatch.setattr("auren.integrations.agent_installed", lambda kind: True)
+    for kw in ({"task": "--dangerously-bypass-approvals-and-sandbox"}, {"task": " -x"}, {"model": "--yolo"}):
+        with pytest.raises(HerdrError, match="can't start with '-'"):
+            herdr.start_agent("codex" if "task" in kw else "agy", str(tmp_path), **kw)
+    assert app.did("space.new") is None
+
+
+def test_the_bypass_note_says_whether_the_task_still_has_to_be_sent(monkeypatch):
+    monkeypatch.setattr(herdr, "_read", lambda pane, lines, backend: CLAUDE_BYPASS)
+    assert "wasn't sent" in herdr._asks_to_bypass("w1:p1", "cli", task="fix it")["note"]
+    assert "starts once" in herdr._asks_to_bypass("t5", "app")["note"]
+    monkeypatch.setattr(herdr, "_read", lambda pane, lines, backend: "❯ ")
+    assert herdr._asks_to_bypass("t5", "app") == {}

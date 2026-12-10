@@ -676,18 +676,36 @@ def prompt_agent(agent: str, text: str, hint: str = "", wait: bool = True, timeo
 
 
 @tool()
-def start_agent(kind: str = "", folder: str = "~", name: str = "", task: str = "",
-                wait: bool = False, timeout_s: int = 180, model: str = "", effort: str = "") -> str:
+def start_agent(kind: str = "", folder: str = "", name: str = "", task: str = "", wait: bool = False,
+                timeout_s: int = 180, model: str = "", effort: str = "", space: str = "", resume: bool = False,
+                full_access: bool = False) -> str:
     """Start a new coding agent (leave kind empty for the user's default agent, or name one: claude, codex,
-    opencode, agy, grok...) in its own tab of auren's herdr workspace (or the Herdr app's Auren space), in a folder, optionally with a first task. name: a short job name for the task
-    (like "lecture-notes"). model and effort: only when the user names them, as they said them (model
-    "opus 5.5", "sonnet", "gpt 6.1 sol"; effort low, medium, high, xhigh, max); the result says what the
-    agent was started with. The folder is trusted for the agent, so it starts without asking. The user's view switches to the new tab so they can watch (the result's
-    `view` says whether they can see it; don't claim it's showing otherwise). For big jobs keep
-    wait=False and tell the user it's running."""
+    opencode, agy, grok...) in its own tab of auren's herdr workspace (or the Herdr app's Auren space), in a
+    folder, optionally with a first task. name: a short job name for the task (like "lecture-notes").
+    space: only when the user names one of their own spaces or herdr workspaces ("in my socials space"): the
+    new tab opens there, and folder defaults to that space's folder (else home). resume: only when they ask
+    to continue its last session or conversation in that folder. full_access: only when they ask for full
+    permissions, yolo or skipping permissions (their alias for it, like agyy, means this); it asks the user
+    to confirm itself, so just call it. model and effort: only when the user names them, as they said them
+    (model "opus 5.5", "sonnet", "gpt 6.1 sol"; effort low, medium, high, xhigh, max); the result says what
+    the agent was started with. The folder is trusted for the agent, so it starts without asking. The user's
+    view switches to the new tab so they can watch (the result's `view` says whether they can see it; don't
+    claim it's showing otherwise). For big jobs keep wait=False and tell the user it's running."""
+    if full_access:
+        what = kind or "the agent"
+        return _gate({safety.SYSTEM}, f"Start {what} with full permissions? It won't ask before running commands "
+                                      "or changing files.",
+                     lambda: _start_agent(kind, folder, name, task, wait, timeout_s, model, effort, space, resume,
+                                          True))
+    return _start_agent(kind, folder, name, task, wait, timeout_s, model, effort, space, resume, False)
+
+
+def _start_agent(kind: str, folder: str, name: str, task: str, wait: bool, timeout_s: int, model: str,
+                 effort: str, space: str, resume: bool, full_access: bool) -> str:
     if not active("herdr"):
-        return _run(desktop.start_in_terminal, kind, folder, task, model, effort)
-    out = _run(herdr.start_agent, kind, folder, name, task, wait, timeout_s, show=True, model=model, effort=effort)
+        return _run(desktop.start_in_terminal, kind, folder, task, model, effort, resume, full_access)
+    out = _run(herdr.start_agent, kind, folder, name, task, wait, timeout_s, show=True, model=model, effort=effort,
+               space=space, resume=resume, full_access=full_access)
     if out.startswith("error:"):
         return out
     d = json.loads(out)

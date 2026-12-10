@@ -31,7 +31,7 @@ def test_without_herdr_start_agent_opens_a_terminal(tmp_path, missing, monkeypat
     monkeypatch.setattr(desktop, "start_in_terminal", lambda *a: f"opened {a}")
     rt = tools.Runtime(tmp_path / "t.sock")
     out = rt.call("daemon", "start_agent", {"kind": "claude", "folder": "~/Downloads", "task": "say hi"})[0]
-    assert out == "opened ('claude', '~/Downloads', 'say hi', '', '')"
+    assert out == "opened ('claude', '~/Downloads', 'say hi', '', '', False, False)"
 
 
 def test_default_agent(monkeypatch, tmp_path):

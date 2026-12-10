@@ -330,13 +330,30 @@ def _remember_space(space: str) -> None:
     SPACE_FILE.write_text(json.dumps({"space": space}))
 
 
-def new_tab(label: str, cwd: str, argv: list[str] | None = None, show_window: bool = False) -> tuple[str, str]:
-    """A tab named `label` in Auren's space, running argv (else a shell) in cwd: (tab id, terminal address).
-    With the window closed: show_window opens it; else the shell runs in the background ("" for the tab)."""
+def find_space(name: str) -> dict:
+    """The user's space called `name` (case ignored), on this machine: its id, name and folder. The window
+    opens for it, as it does for a new agent."""
+    if not (window_open() or open_window()):
+        raise HerdrError("no_window", "the Herdr app's window wouldn't open")
+    spaces = [s for s in window("ls").get("spaces", []) if not s.get("machine")]
+    for s in spaces:
+        if (s.get("name") or "").lower() == name.strip().lower():
+            return s
+    raise HerdrError("space_not_found", f"no space called {name!r}; spaces: "
+                                        + ", ".join(s.get("name") or "?" for s in spaces))
+
+
+def new_tab(label: str, cwd: str, argv: list[str] | None = None, show_window: bool = False,
+            space: str = "") -> tuple[str, str]:
+    """A tab named `label` in Auren's space (or the user's space with that id), running argv (else a shell) in
+    cwd: (tab id, terminal address). With the window closed: show_window opens it; else the shell runs in
+    the background ("" for the tab)."""
     if window_open() or (show_window and open_window()):
-        known = _known_space()
+        known = space or _known_space()
         spaces = {s["id"] for s in window("ls").get("spaces", []) if not s.get("machine")}
         args = {"folder": cwd, "focus": False, **({"argv": argv} if argv else {})}
+        if space and space not in spaces:
+            raise HerdrError("space_not_found", f"the space {space} isn't open any more")
         if known in spaces:
             r = do("tab.new", space=known, name=label, **args)
         else:

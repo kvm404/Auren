@@ -214,9 +214,10 @@ def terminal_run(command: str, folder: str | Path = "~", title: str = "") -> str
 TASK_FLAG = {"opencode": "--prompt", "agy": "--prompt-interactive", "gemini": "-i", "qwen": "-i"}
 
 
-def start_in_terminal(kind: str, folder: str, task: str = "", model: str = "", effort: str = "") -> str:
+def start_in_terminal(kind: str, folder: str, task: str = "", model: str = "", effort: str = "",
+                      resume: bool = False, full_access: bool = False) -> str:
     """Without herdr: start a coding agent in a new terminal window, with its first task (and the model and
-    effort asked for), in a folder it trusts already."""
+    effort asked for, its last session, full permissions), in a folder it trusts already."""
     from ..integrations import AGENT_COMMANDS, agent_installed, default_agent
     from .herdr import KINDS, HerdrError, agent_flags, trust_folder
     asked = (kind or default_agent()).strip().lower()
@@ -226,11 +227,11 @@ def start_in_terminal(kind: str, folder: str, task: str = "", model: str = "", e
     if not agent_installed(kind):
         raise DesktopError(f"{kind} isn't installed")
     command = AGENT_COMMANDS.get(kind, kind)
-    path = Path(folder).expanduser()
+    path = Path(folder or "~").expanduser()
     if not path.is_dir():
         raise DesktopError(f"{path} isn't a folder")
     try:
-        flags, chosen = agent_flags(kind, model, effort)
+        flags, chosen = agent_flags(kind, model, effort, resume, full_access, task)
     except HerdrError as e:
         raise DesktopError(str(e)) from None
     trust_folder(kind, str(path))
