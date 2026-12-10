@@ -89,6 +89,14 @@ def _switch(v: Any) -> str | bool:
         raise ValueError("auto, true or false") from None
 
 
+def _browser_use(v: Any) -> str:
+    """obu, or abu (auren-browser-use, being tried by the team; Linux only for now)."""
+    use = _choice("obu", "abu")(v)
+    if use == "abu" and sys.platform != "linux":
+        raise ValueError("obu (abu works on Linux only for now)")
+    return use
+
+
 def _name(v: Any) -> str:
     if not re.fullmatch(r"[A-Za-z0-9][\w .+-]{0,40}", str(v)):
         raise ValueError("auto or a name")
@@ -130,6 +138,7 @@ class Key:
     default: Any
     check: Callable[[Any], Any]
     help: str
+    hidden: bool = False    # not written into a new config.toml or listed unless set: for the team's trials
 
 
 # Ranges and defaults come from voice.TUNING (decision 0001).
@@ -175,6 +184,8 @@ KEYS = [
         "Browser for the browser tools: auto (a connected one, preferring your default browser), or chrome, chromium, brave, helium, edge, vivaldi"),
     Key("browser.profile", "browser.profile", "auto", _name,
         "Browser profile for the browser tools: auto (a connected one with the extension, preferring the last one used), or its name or folder (Default, Profile 1, ...)"),
+    Key("browser.use", "browser.use", "obu", _browser_use,
+        "What the browser tools run on: obu (Open Browser Use) or abu (auren-browser-use, Linux only)", hidden=True),
     Key("browser.sockets", "browser.sockets", {}, _paths_by_name,
         "Extra folders where Open Browser Use hosts listen, by browser (auren finds /tmp/open-browser-use* and the ones your host scripts name by itself)"),
     Key("projects.folders", "projects.folders", [], _folders,
@@ -290,6 +301,8 @@ def _template(values: dict) -> tomlkit.TOMLDocument:
     doc.add(tomlkit.nl())
     tables: dict[str, Any] = {}
     for k in KEYS:
+        if k.hidden and values.get(k.flat, k.default) == k.default:
+            continue
         section, _, name = k.path.rpartition(".")
         target = doc
         if section:
@@ -533,6 +546,8 @@ def _show() -> int:
     print(f"\033[2m{CONFIG_FILE}\033[0m")
     for k in KEYS:
         v = values[k.flat]
+        if k.hidden and v == k.default:
+            continue
         shown = v if isinstance(v, (int, float)) and not isinstance(v, bool) else json.dumps(v)
         print(f"  {k.path} = {shown}" + ("" if v != k.default else "  \033[2m(default)\033[0m"))
     for p in problems:

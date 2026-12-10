@@ -41,8 +41,27 @@ def test_a_new_config_has_every_setting_with_its_help(cfg):
     assert settings.load() == settings.defaults()
     text = (cfg / "config.toml").read_text()
     for k in settings.KEYS:
-        assert k.help in text
+        assert (k.help in text) != k.hidden
     assert settings.read(text) == (settings.defaults(), [])
+
+
+def test_browser_use_is_hidden_until_it_is_set(cfg, monkeypatch):
+    monkeypatch.setattr(settings.sys, "platform", "linux")
+    assert settings.defaults()["browser.use"] == "obu"
+    settings.load()
+    assert "abu" not in (cfg / "config.toml").read_text()         # a new config.toml doesn't mention it
+    assert settings.set_value("browser.use", "abu") == "abu"
+    assert settings.load()["browser.use"] == "abu"
+    assert 'use = "abu"' in (cfg / "config.toml").read_text()
+    with pytest.raises(ValueError, match="browser.use should be obu or abu"):
+        settings.set_value("browser.use", "playwright")
+    assert settings.read('[browser]\nuse = "abu"\n')[1] == []        # known, not "unknown setting"
+
+
+def test_abu_is_refused_off_linux(cfg, monkeypatch):
+    monkeypatch.setattr(settings.sys, "platform", "darwin")
+    values, problems = settings.read('[browser]\nuse = "abu"\n')
+    assert values["browser.use"] == "obu" and "browser.use" in problems[0]
 
 
 def test_settings_json_is_moved_in_once(cfg):

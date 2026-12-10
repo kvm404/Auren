@@ -568,8 +568,9 @@ def browser_read(tab: int | None = None) -> str:
     return _format(_eval(b, t, _READ_JS))
 
 
-def browser_click(target: str, tab: int | None = None, expect_download: bool = False) -> str:
-    """Click item number `target` from the last read (or the first item whose text matches `target`)."""
+def browser_click(target: str, tab: int | None = None, expect_download: bool = False, guard: dict | None = None) -> str:
+    """Click item number `target` from the last read (or the first item whose text matches `target`). `guard`
+    is abu's (hands/abu.py checks it in the browser); here tools.py re-checks before it calls this."""
     b, t = _current(), _tab(tab)
     _front(b, t)
     before = _download_snapshot(b) if expect_download else None
@@ -783,7 +784,7 @@ def _type_real(b: Link, t: int, target: str, text: str, prep: dict) -> dict | No
     return None if got["r"] == "no" else got
 
 
-def browser_type(target: str, text: str, submit: bool = False, tab: int | None = None) -> str:
+def browser_type(target: str, text: str, submit: bool = False, tab: int | None = None, guard: dict | None = None) -> str:
     b, t = _current(), _tab(tab)
     _front(b, t)                      # real input needs the tab laid out, so in front
     prep = _box(b, t, """(target) => { const el = box(target);

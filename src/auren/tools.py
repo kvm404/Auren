@@ -43,8 +43,7 @@ from typing import Any
 
 from . import integrations, safety
 from .brain.judge import Judge
-from .hands import browser as web
-from .hands import desktop, excalidraw, herdr, screen, shell, spotify
+from .hands import desktop, excalidraw, herdr, screen, shell, spotify, web
 from .integrations import active, hidden_tools
 from .profile import Profile
 
@@ -812,16 +811,17 @@ def _same_chat(before: dict) -> Callable[[], None]:
     return check
 
 
-def _sent_by(label: str, here: dict, button: str | None) -> tuple[str, Callable[[], None] | None]:
+def _sent_by(label: str, here: dict, button: str | None) -> tuple[str, Callable[[], None] | None, dict]:
     """A Send click at Auto: the message the brain typed on this page for what the user just said,
-    described for the judge, and a check that the box still holds it. ("", None) when that isn't known, or
+    described for the judge, a check that the box still holds it, and the same as a guard for the click
+    itself (abu checks it in the browser, right before pressing). ("", None, {}) when that isn't known, or
     the button may send another box: then it asks the user."""
     c = _call.get()
     s = c.runtime._session(c.session)
     t = s.typed
     if c.runtime.level != "free" or not safety.SEND_MESSAGE.fullmatch(label) or t is None \
             or t.turn != s.turn or _where(t.page) != _where(here) or not button:
-        return "", None
+        return "", None, {}
 
     def check() -> None:
         try:
@@ -837,8 +837,9 @@ def _sent_by(label: str, here: dict, button: str | None) -> tuple[str, Callable[
     try:
         check()
     except PermissionError:
-        return "", None
-    return _message(t.text, t.label, here, f"by clicking “{label}”"), check
+        return "", None, {}
+    return (_message(t.text, t.label, here, f"by clicking “{label}”"), check,
+            {"field": t.field, "value": t.text, "same_form": True})
 
 
 @tool(repeatable=True, lock=BROWSER)
@@ -869,7 +870,7 @@ def browser_click(target: str, expect_download: bool = False) -> str:
         return f"error: {e}"
     if label and web.RISKY_CLICK.search(label):
         kind = safety.click_kind(label)
-        message, holds = _sent_by(label, here, pinned) if kind == safety.SEND else ("", None)
+        message, holds, box = _sent_by(label, here, pinned) if kind == safety.SEND else ("", None, {})
 
         def check() -> None:
             _same_page(here)()
@@ -878,9 +879,11 @@ def browser_click(target: str, expect_download: bool = False) -> str:
             if holds:
                 holds()
         return _gate({kind}, f"Click “{label}”? That could buy, send, post or delete something.",
-                     lambda: safety.untrusted(web.browser_click(pinned, None, expect_download), "web page"), check,
-                     message=message, same=_same_chat(here))
-    return _web(_run(web.browser_click, target, None, expect_download))
+                     lambda: safety.untrusted(web.browser_click(pinned, None, expect_download,
+                                                                {"url": here["url"], "name": label, **box}), "web page"),
+                     check, message=message, same=_same_chat(here))
+    # What was checked not to be risky is what is clicked: abu refuses if the item's name is another by then.
+    return _web(_run(web.browser_click, target, None, expect_download, {"name": label} if label is not None else None))
 
 
 @tool(lock=BROWSER)
@@ -912,7 +915,8 @@ def browser_type(target: str, text: str, submit: bool = False) -> str:
                                           "again and ask the user again")
             short = text if len(text) <= 60 else text[:57] + "…"
             return _gate({safety.SEND}, f"Type “{short}” into “{f['label'] or 'the field'}” and press Enter? That could send or post it.",
-                         lambda: safety.untrusted(web.browser_type(pinned, text, True), "web page"), check,
+                         lambda: safety.untrusted(web.browser_type(pinned, text, True, None,
+                                                                   {"url": here["url"], "name": f["label"]}), "web page"), check,
                          message=_message(text, f["label"], here, "by pressing Enter"), same=_same_chat(here))
     out = _web(_run(web.browser_type, target, text, submit))
     if not out.startswith("error:"):
@@ -975,6 +979,9 @@ def browser_setup(browser: str = "") -> str:
     Call it when a browser tool says Open Browser Use isn't set up and the task needs the browser, or when the
     user asks for browser tools. Just call it: don't ask in words first."""
     from .hands import browsers, obu
+    if web.using_abu():
+        return ("browser.use is abu: set it up from a terminal, not from here. Tell the user to run `abu` (or "
+                "`abu setup <browser>`) and load abu's extension in the profile, then `abu doctor` to check")
     try:
         kind = obu.setup_choice(browser or None)
     except browsers.UnknownBrowser as e:

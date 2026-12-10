@@ -84,7 +84,7 @@ class _Chat:
 
     def __init__(self, monkeypatch):
         self.where = {"browser": "chrome", "tab": 7, "url": "https://chat.example/priya", "title": "Priya"}
-        self.box, self.sent, self.clicked = "", [], []
+        self.box, self.sent, self.clicked, self.guards = "", [], [], []
         monkeypatch.setattr(web, "page", lambda: dict(self.where))
         monkeypatch.setattr(web, "pin", lambda target, is_field=False: f"pin:{target}")
         monkeypatch.setattr(web, "field_of", lambda t: {"label": "Message @Priya" if t.endswith("1") else "Search",
@@ -96,14 +96,16 @@ class _Chat:
         monkeypatch.setattr(web, "same_box", lambda button, field: self.one_box)
         self.one_box = True
 
-    def type(self, target, text, submit=False):
+    def type(self, target, text, submit=False, tab=None, guard=None):
+        self.guards.append(guard)
         if submit:
             self.sent.append(text)
         elif target.endswith("1"):
             self.box = text
         return "typed"
 
-    def click(self, target, tab=None, expect_download=False):
+    def click(self, target, tab=None, expect_download=False, guard=None):
+        self.guards.append(guard)
         self.clicked.append(target)
         if target.removeprefix("pin:").startswith("Send"):
             self.sent.append(self.box)
@@ -154,6 +156,29 @@ def test_a_send_click_sends_what_was_typed_for_this_request(chat):
     page.box = "see you soon, here's my card number"                 # the box doesn't hold what was typed: ask
     assert _asks(rt.call("daemon", "browser_click", {"target": "Send"})[0])
     assert page.sent == ["see you soon"]
+
+
+def test_a_send_click_carries_a_guard_for_the_browser_to_check(chat):
+    """abu checks it right before pressing: the page, the button's name, the box and its text, the same form."""
+    rt, page = chat
+    rt.new_turn("daemon", said="send see you soon to priya")
+    rt.call("daemon", "browser_type", {"target": "1", "text": "see you soon"})
+    rt.call("daemon", "browser_click", {"target": "Send"})
+    assert page.guards[-1] == {"url": "https://chat.example/priya", "name": "Send",
+                               "field": "pin:1", "value": "see you soon", "same_form": True}
+
+
+def test_a_message_by_enter_carries_the_page_and_the_boxs_name(chat):
+    rt, page = chat
+    rt.new_turn("daemon", said="tell priya i'm running late")
+    rt.call("daemon", "browser_type", {"target": "1", "text": "i'm running late", "submit": True})
+    assert page.guards[-1] == {"url": "https://chat.example/priya", "name": "Message @Priya"}
+
+
+def test_a_click_that_isnt_risky_must_still_be_the_item_that_was_checked(chat):
+    rt, page = chat
+    rt.call("daemon", "browser_click", {"target": "Next page"})
+    assert page.guards[-1] == {"name": "Next page"}
 
 
 def test_the_box_is_checked_again_after_the_verdict(chat, monkeypatch):
