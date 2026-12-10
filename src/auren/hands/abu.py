@@ -51,6 +51,7 @@ _opened: set[tuple[str, int]] = set()                       # (host key, tab) of
 _timers: dict[str, threading.Timer] = {}
 _timer_lock = threading.Lock()
 _cancelled: set[str] = set()                                # hosts where the user pressed Cancel on the debugging bar
+_partial: set[tuple[str, int]] = set()                      # tabs whose last read was cut by abu: not the whole page
 _ROLE = re.compile(r"^\s*- (\w+)")
 # abu's interactive roles (extension/src/snapshot.ts)
 _CONTROLS = {"button", "link", "textbox", "searchbox", "checkbox", "radio", "combobox", "listbox", "option", "menuitem",
@@ -118,7 +119,8 @@ def _choose(name: str | None = None, start: bool = True) -> abu_client.Host:
     deadline = time.monotonic() + CONNECT_WAIT
     while time.monotonic() < deadline:
         time.sleep(1)
-        hosts = [h for h in abu_client.connections() if h.browser == kind.key and (prof is None or h.profile_dir == prof.dir)]
+        hosts = [h for h in abu_client.connections()
+                 if h.browser == kind.key and h.default_data_dir and (prof is None or h.profile_dir == prof.dir)]
         if hosts:
             time.sleep(1.5)                      # let a fresh browser finish restoring its windows
             return hosts[0]
@@ -213,21 +215,28 @@ def _end_turn(key: str, timer: threading.Timer | None = None) -> None:
 
 
 def new_turn() -> None:
-    """The user said something new: let go of the tabs, and a Cancel from the debugging bar is over."""
+    """The user said something new: let go of the tabs, and a Cancel from the debugging bar is over. Each
+    profile is reset on its own thread, so one that is slow doesn't hold up the others."""
     with _timer_lock:
         timers = list(_timers.values())
         _timers.clear()
     for t in timers:
         t.cancel()
-    _cancelled.clear()
-    conns = [c for c in _conns.values() if not c._closed]
+    for key, c in tuple(_conns.items()):
+        if c._closed:
+            continue
+        while True:                              # a Cancel from before is old news
+            try:
+                c.events.get_nowait()
+            except queue.Empty:
+                break
+        _cancelled.discard(key)
+        threading.Thread(target=_reset, args=(c,), daemon=True).start()
 
-    def end() -> None:
-        for c in conns:
-            with contextlib.suppress(abu_client.AbuError):
-                c.call("turn.end", timeout=10)
-    if conns:
-        threading.Thread(target=end, daemon=True).start()
+
+def _reset(c: abu_client.Connection) -> None:
+    with contextlib.suppress(abu_client.AbuError):
+        c.call("turn.end", timeout=10)
 
 
 _HINTS = {
@@ -328,14 +337,19 @@ def _pick(key: str, which, tabs: list[dict]) -> dict:
 # --- reading ------------------------------------------------------------------------------------
 
 def _observed(r: dict) -> str:
-    """What an action changed on the page (all of it: abu compares the whole page, not just what was shown)."""
+    """What an action changed on the page (all of it: abu compares the whole page, not just what was shown). A
+    page that an action went to is shown as a read shows it, not whole."""
     o = r.get("observation") or {}
     text = (o.get("text") or "").strip()
     if o.get("kind") == "none" or not text:
         return "(nothing on the page changed)"
     unsettled = "" if o.get("settled", True) else " (still changing)"
     if o.get("kind") == "full":
-        return f"The page now{unsettled}:\n{text}"
+        shown, more = _shown(text)
+        return f"The page now{unsettled}:\n" + "\n".join([shown, *more])
+    if len(text) > MAX_CHARS:
+        cut = text.rfind("\n", 0, MAX_CHARS)
+        text = text[:cut if cut > 0 else MAX_CHARS] + "\n… (more changes than fit: read the page)"
     return f"What changed on the page{unsettled} (- before, + now):\n{text}"
 
 
@@ -369,7 +383,10 @@ def browser_read(tab: int | None = None) -> str:
     if more:
         lines += ["… (the page is longer: its other controls follow, the last ones that fit)", *more]
     if r.get("truncated"):
+        _partial.add((key, t))
         lines.append("… (the page is too long to read to the end)")
+    else:
+        _partial.discard((key, t))
     return "\n".join(lines)
 
 
@@ -556,6 +573,8 @@ def browser_scroll(direction: str = "down", tab: int | None = None) -> str:
         return f"the page didn't scroll {direction} (already at the {'top' if direction == 'up' else 'end'}?)"
     seen = _observed(r)
     if seen.startswith("(nothing"):
+        if (key, t) in _partial:
+            return f"scrolled {direction}. Nothing new in what auren reads, but the page is longer than it can read"
         return f"scrolled {direction}. The outline auren reads has no new items: it already holds the whole page"
     return f"scrolled {direction}\n\n{seen}"
 
@@ -648,10 +667,17 @@ def browser_close(keep_current: bool = False) -> str:
 
 # --- the profile's own files: bookmarks and downloads ----------------------------------------------------
 
+def _profile_in_use(browser: str) -> _Where:
+    """The profile auren's current tab is in (when no other browser is named), else the one _choose picks."""
+    if not browser and _state["key"]:
+        return _Where(_host(_state["key"]))
+    return _Where(_choose(browser or None, start=False))
+
+
 def bookmarks(query: str = "", browser: str = "") -> str:
     """Bookmarks of the profile abu is connected to (those of Open Browser Use's choice when none is)."""
     try:
-        where = _Where(_choose(browser or None, start=False))
+        where = _profile_in_use(browser)
     except BrowserError:
         return obu_browser.bookmarks(query, browser)
     words = query.lower().split()
@@ -666,7 +692,7 @@ def recent_downloads(browser: str = "", minutes: int = 30) -> str:
     """Files in the download folder of the profile abu is connected to (abu itself reports only downloads that
     started while auren held a tab)."""
     try:
-        where = _Where(_choose(browser or None, start=False))
+        where = _profile_in_use(browser)
     except BrowserError:
         return obu_browser.recent_downloads(browser, minutes)
     folder = obu_browser.download_dir(where)

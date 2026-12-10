@@ -163,8 +163,9 @@ class Runtime:
         said: what the user said, which the judge reads (empty for text the user didn't say)."""
         s = self._session(sid)
         s.turn, s.cancelled = s.turn + 1, False
-        with contextlib.suppress(Exception):      # abu lets go of the tabs; never fails a turn
-            web.new_turn()
+        if not same_task:                         # abu lets go of the tabs (a yes or an answer goes on with the task)
+            with contextlib.suppress(Exception):  # never fails a turn
+                web.new_turn()
         if said.strip():
             self._heard(s, "user", said)
             s.spoke = s.turn

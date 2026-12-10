@@ -109,6 +109,7 @@ def world(tmp_path, monkeypatch):
     monkeypatch.setattr(abu, "_state", {"tab": None, "key": None})
     monkeypatch.setattr(abu, "_opened", set())
     monkeypatch.setattr(abu, "_cancelled", set())
+    monkeypatch.setattr(abu, "_partial", set())
     monkeypatch.setattr(abu, "_conns", {})
     monkeypatch.setattr(abu, "_timers", {})
     monkeypatch.setattr(abu, "TURN_QUIET", 3600.0)
@@ -1511,3 +1512,90 @@ def test_a_new_turn_never_fails_because_of_abu(rt, monkeypatch):
         raise RuntimeError("abu is down")
     monkeypatch.setattr(abu, "new_turn", boom)
     rt.new_turn("daemon", said="hello")
+
+
+# --- 15. round two of the review ---------------------------------------------------------------------------
+
+def test_a_click_that_goes_to_a_big_page_shows_it_as_a_read_does_not_whole(world):
+    at(world)
+    big = "\n".join(f'- paragraph "{i} ' + "x" * 40 + '"' for i in range(2000)) + '\n- textbox "Reply" [ref=e9]'
+    world.say(page_inspect={"name": "Next"}, input_click={"delivered": True, "observation": {"kind": "full", "text": big}})
+    out = abu.browser_click("e3")
+    assert len(out) < abu.MAX_CHARS + abu.EXTRA_CHARS + 400
+    assert out.startswith("clicked") and '- textbox "Reply" [ref=e9]' in out            # the box at the end is listed
+
+
+def test_changes_longer_than_a_read_are_cut_with_a_note(world):
+    at(world)
+    diff = "\n".join(f"+ line {i} " + "y" * 40 for i in range(2000))
+    world.say(page_inspect={"name": "Next"}, input_click={"delivered": True, "observation": {"kind": "diff", "text": diff}})
+    out = abu.browser_click("e3")
+    assert len(out) < abu.MAX_CHARS + 400 and out.endswith("… (more changes than fit: read the page)")
+
+
+def test_scrolling_after_a_read_abu_cut_doesnt_say_the_outline_holds_the_whole_page(world):
+    at(world)
+    world.say(page_snapshot={"snapshot": "- text", "truncated": True}, input_scroll={"moved": True, "observation": {"kind": "none"}})
+    abu.browser_read()
+    out = abu.browser_scroll()
+    assert "longer than it can read" in out and "whole page" not in out
+    world.say(page_snapshot={"snapshot": "- text"})
+    abu.browser_read()                                           # read whole now
+    assert "whole page" in abu.browser_scroll()
+
+
+def test_bookmarks_come_from_the_profile_the_current_tab_is_in(world, tmp_path):
+    a = host(profile_dir="Default", profile_name="Me", home=tmp_path / "a")
+    b = host(profile_dir="Profile 1", profile_name="School", home=tmp_path / "b")
+    (tmp_path / "a" / "Default").mkdir(parents=True)
+    (tmp_path / "b" / "Profile 1").mkdir(parents=True)
+    for h, name in ((a, "Personal"), (b, "Timetable")):
+        marks = {"roots": {"bookmark_bar": {"type": "folder", "name": "Bar", "children": [
+            {"type": "url", "name": name, "url": f"https://{name.lower()}.test/"}]}}}
+        (tmp_path / h.user_data_dir.rsplit("/", 1)[1] / h.profile_dir / "Bookmarks").write_text(json.dumps(marks))
+    world.hosts = [a, b]
+    at(world, 7, key=b.key)
+    out = abu.bookmarks("")
+    assert "Timetable" in out and "Personal" not in out
+
+
+def test_a_host_with_its_own_data_folder_doesnt_count_when_auren_started_the_browser(world, monkeypatch):
+    world.hosts = []
+    world.default = BRAVE
+    world.appears = host(own=False)                              # a Brave run with its own --user-data-dir
+    monkeypatch.setattr(abu, "CONNECT_WAIT", 0.05)
+    with pytest.raises(abu.BrowserError, match="Brave, but abu didn't connect"):
+        abu._choose()
+
+
+def test_a_new_turn_forgets_an_old_cancel_that_was_still_queued(world):
+    abu._call(KEY, "tabs.list")
+    world.fake.events.put({"event": "debugger.detached", "params": {"tab": 7, "reason": "canceled_by_user"}})
+    abu.new_turn()
+    assert abu._cancelled == set() and world.fake.events.empty()
+    assert wait_for(lambda: world.fake.sent("turn.end"))
+    abu._call(KEY, "tabs.list")
+    assert abu._watch_cancel(KEY) is False                       # it doesn't come back
+
+
+def test_one_profile_that_is_slow_to_reset_doesnt_hold_up_another(world):
+    import threading
+    release = threading.Event()
+    slow, quick = FakeAbu(), FakeAbu()
+    slow.script["turn.end"] = lambda **p: release.wait(5) or {}
+    abu._conns.update({"slow": slow, "quick": quick})
+    abu.new_turn()
+    try:
+        assert wait_for(lambda: quick.sent("turn.end"))          # while the other is still stuck
+    finally:
+        release.set()
+    assert wait_for(lambda: slow.sent("turn.end"))
+
+
+def test_a_same_task_continuation_doesnt_end_the_turn_or_forget_a_cancel(world, monkeypatch, tmp_path):
+    turns = []
+    monkeypatch.setattr(web, "new_turn", lambda: turns.append(1))
+    rt = tools.Runtime(tmp_path / "t.sock")
+    rt.new_turn("daemon", said="hello")
+    rt.new_turn("daemon", same_task=True)                        # a yes, or the brain going on after an answer
+    assert turns == [1]
