@@ -295,7 +295,7 @@ class Runtime:
             except PermissionError as e:
                 outcomes.append(Outcome("", False, f"error: {e}"))
                 break
-            with p.lock or contextlib.nullcontext():
+            with p.lock or contextlib.nullcontext(), self._as_call(sid, p.lock):
                 try:
                     if s.cancelled:                    # stopped while waiting for the browser or the screen
                         raise PermissionError("the user cancelled this request")
@@ -318,6 +318,19 @@ class Runtime:
             if self.level == "task":
                 self.confirmations.grant(sid, ran, epoch)
         return outcomes
+
+    @contextlib.contextmanager
+    def _as_call(self, sid: str, lock: Any):
+        """An approved action the daemon runs itself (a spoken yes, a click) has no tool call around it, and
+        what it does may ask for one (Blindfold): give it the call the brain's own tool call would have."""
+        if _call.get(None) is not None:
+            yield
+            return
+        token = _call.set(_Call(self, sid, lock))
+        try:
+            yield
+        finally:
+            _call.reset(token)
 
     def call(self, sid: str, name: str, args: dict) -> list[str | Image]:
         s = self._session(sid)
@@ -830,7 +843,8 @@ def lock_screen() -> str:
 
 @tool(repeatable=True)
 def list_agents() -> str:
-    """Coding agents running in herdr: kind, status (idle/working/blocked/done), folder, workspace and tab."""
+    """Coding agents running in herdr or the Herdr app: kind, status (idle/working/blocked/done), folder, workspace
+    (the app's space) and tab."""
     return _run(herdr.list_agents)
 
 
@@ -860,22 +874,33 @@ def prompt_agent(agent: str, text: str, hint: str = "", wait: bool = True, timeo
 
 
 @tool()
-def start_agent(kind: str = "", folder: str = "~", name: str = "", task: str = "",
-                wait: bool = False, timeout_s: int = 180, model: str = "", effort: str = "") -> str:
+def start_agent(kind: str = "", folder: str = "", name: str = "", task: str = "", wait: bool = False,
+                timeout_s: int = 180, model: str = "", effort: str = "", space: str = "", resume: bool = False,
+                full_access: bool = False) -> str:
     """Start a new coding agent (leave kind empty for the user's default agent, or name one: claude, codex,
-    opencode, agy, grok...) in its own tab of auren's herdr workspace, in a folder, optionally with a first task. name: a short job name for the task
-    (like "lecture-notes"). model and effort: only when the user names them, as they said them (model
-    "opus 5.5", "sonnet", "gpt 6.1 sol"; effort low, medium, high, xhigh, max); the result says what the
-    agent was started with. The folder is trusted for the agent, so it starts without asking. The user's view switches to the new tab so they can watch (the result's
-    `view` says whether they can see it; don't claim it's showing otherwise). For big jobs keep
-    wait=False and tell the user it's running."""
+    opencode, agy, grok...) in its own tab of auren's herdr workspace (or the Herdr app's Auren space), in a
+    folder, optionally with a first task. name: a short job name for the task (like "lecture-notes").
+    space: only when the user names one of their own spaces or herdr workspaces ("in my socials space"): the
+    new tab opens there, and folder defaults to that space's folder (else home). resume: only when they ask
+    to continue its last session or conversation in that folder. full_access: only when they ask for full
+    permissions, yolo or skipping permissions (their alias for it, like agyy, means this): asking for it is
+    their consent, so just call it and don't ask again. model and effort: only when the user names them, as they said them
+    (model "opus 5.5", "sonnet", "gpt 6.1 sol"; effort low, medium, high, xhigh, max); the result says what
+    the agent was started with. The folder is trusted for the agent, so it starts without asking. The user's
+    view switches to the new tab so they can watch (the result's `view` says whether they can see it; don't
+    claim it's showing otherwise). For big jobs keep wait=False and tell the user it's running."""
+    return _start_agent(kind, folder, name, task, wait, timeout_s, model, effort, space, resume, full_access)
+
+
+def _start_agent(kind: str, folder: str, name: str, task: str, wait: bool, timeout_s: int, model: str,
+                 effort: str, space: str, resume: bool, full_access: bool) -> str:
     if not active("herdr"):
         if _blindfold():   # Blindfold: no new window
             return ("error: start_agent isn't allowed in Blindfold mode without herdr: opening a terminal "
                     "window would leave the user's focused window. Don't ask the user: finish in the focused window, or reply failed.")
-        return _run(desktop.start_in_terminal, kind, folder, task, model, effort)
+        return _run(desktop.start_in_terminal, kind, folder, task, model, effort, resume, full_access)
     out = _run(herdr.start_agent, kind, folder, name, task, wait, timeout_s, show=not _blindfold(),
-               model=model, effort=effort)
+               model=model, effort=effort, space=space, resume=resume, full_access=full_access)
     if out.startswith("error:"):
         return out
     d = json.loads(out)
@@ -924,7 +949,7 @@ def close_job(job: str) -> str:
 
 @tool(repeatable=True)
 def show_agent(agent: str, hint: str = "") -> str:
-    """Switch herdr's view to an agent's pane and bring herdr's window up so the user can watch it."""
+    """Switch the view to an agent's pane and bring herdr's (or the Herdr app's) window up so the user can watch it."""
     return _run(herdr.focus, agent, hint)
 
 

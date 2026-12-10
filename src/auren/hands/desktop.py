@@ -188,6 +188,20 @@ def show_herdr(w: dict | None = None) -> bool:
     return True
 
 
+def open_herdr_app() -> None:
+    """Start the Herdr app's window on the user's workspace, in a scope of its own (uwsm-app), so restarting
+    auren.service doesn't close it."""
+    hide_scratchpad()
+    spawn(["uwsm-app", "--", "herdr-app"] if shutil.which("uwsm-app")
+          else ["systemd-run", "--user", "--scope", "herdr-app"])
+
+
+def show_herdr_app() -> bool:
+    """Bring the Herdr app's window into view and focus it. False if it isn't open."""
+    w = next((w for w in windows() if w.get("class") == "herdr-app"), None)
+    return w is not None and show_herdr(w)
+
+
 def terminal_run(command: str, folder: str | Path = "~", title: str = "") -> str:
     """Open a new terminal window running `command` (a shell line) in `folder`, as Omarchy's Super+Return
     does: omarchy-launch-terminal starts it in a scope of its own (uwsm-app), so restarting auren.service
@@ -200,9 +214,10 @@ def terminal_run(command: str, folder: str | Path = "~", title: str = "") -> str
 TASK_FLAG = {"opencode": "--prompt", "agy": "--prompt-interactive", "gemini": "-i", "qwen": "-i"}
 
 
-def start_in_terminal(kind: str, folder: str, task: str = "", model: str = "", effort: str = "") -> str:
+def start_in_terminal(kind: str, folder: str, task: str = "", model: str = "", effort: str = "",
+                      resume: bool = False, full_access: bool = False) -> str:
     """Without herdr: start a coding agent in a new terminal window, with its first task (and the model and
-    effort asked for), in a folder it trusts already."""
+    effort asked for, its last session, full permissions), in a folder it trusts already."""
     from ..integrations import AGENT_COMMANDS, agent_installed, default_agent
     from .herdr import KINDS, HerdrError, agent_flags, trust_folder
     asked = (kind or default_agent()).strip().lower()
@@ -212,11 +227,11 @@ def start_in_terminal(kind: str, folder: str, task: str = "", model: str = "", e
     if not agent_installed(kind):
         raise DesktopError(f"{kind} isn't installed")
     command = AGENT_COMMANDS.get(kind, kind)
-    path = Path(folder).expanduser()
+    path = Path(folder or "~").expanduser()
     if not path.is_dir():
         raise DesktopError(f"{path} isn't a folder")
     try:
-        flags, chosen = agent_flags(kind, model, effort)
+        flags, chosen = agent_flags(kind, model, effort, resume, full_access, task)
     except HerdrError as e:
         raise DesktopError(str(e)) from None
     trust_folder(kind, str(path))

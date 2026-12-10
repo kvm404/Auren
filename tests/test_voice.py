@@ -132,6 +132,27 @@ def test_codex_effort_command_saves_without_a_fresh_start(tmp_path, monkeypatch)
     assert _saved(tmp_path)["brain.codex_effort"] == "high" and d.refreshed == 1
 
 
+def test_herdr_command_saves_where_new_agents_go(tmp_path, monkeypatch):
+    import asyncio
+    import json
+    from types import SimpleNamespace
+
+    _config_in(tmp_path, monkeypatch)
+    monkeypatch.setattr(daemon, "RUNTIME_DIR", tmp_path)
+    monkeypatch.setattr(daemon, "STATE_FILE", tmp_path / "state.json")
+    monkeypatch.setattr(daemon, "installed_backends", lambda: ["app", "cli"])
+    d = _Quiet()
+    assert asyncio.run(d.command("herdr tmux")) == "usage: herdr auto|app|cli"
+    assert asyncio.run(d.command("herdr app")) == "herdr app"
+    assert _saved(tmp_path)["herdr"] == "app" and d.refreshed == 1
+    d.brain = _FakeBrain()
+    d.brain.primary = SimpleNamespace(effort="low")
+    d.brain.backup = SimpleNamespace(model="gpt-6.1-sol", effort="low")
+    d.set_state("idle")
+    state = json.loads((tmp_path / "state.json").read_text())
+    assert state["herdr"] == "app" and state["herdrs"] == ["app", "cli"]
+
+
 def test_settings_ignore_an_unknown_effort(tmp_path, monkeypatch):
     _config_in(tmp_path, monkeypatch)
     (tmp_path / "config.toml").write_text('[brain]\neffort = "ludicrous"\n')

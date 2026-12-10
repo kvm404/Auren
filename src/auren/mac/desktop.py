@@ -25,7 +25,8 @@ from ..hands.desktop import APP_WORDS, DesktopError, find_app, find_window, sh, 
 from ..profile import Profile
 from . import windows as macwin
 
-__all__ = ["monitors", "hide_scratchpad", "herdr_is_open", "herdr_window", "open_herdr", "show_herdr", "windows",
+__all__ = ["monitors", "hide_scratchpad", "herdr_is_open", "herdr_window", "open_herdr", "show_herdr", "open_herdr_app",
+           "show_herdr_app", "windows",
            "focus_window", "move_window", "switch_workspace", "close_window", "launch_app", "open_url", "open_path",
            "screenshot", "volume", "brightness", "media", "notify", "reminder", "TOGGLES", "toggle", "lock_screen",
            "system_info", "osascript", "terminal_run", "APP_WORDS"]
@@ -175,6 +176,16 @@ def show_herdr(w: dict | None = None) -> bool:
     if w is None:
         return False
     macwin.focus(w)
+    return True
+
+
+def open_herdr_app() -> None:
+    """The Herdr app's own installer puts Herdr.app in ~/Applications; `open -a` finds it there too."""
+    spawn(["open", "-a", "Herdr"])
+
+
+def show_herdr_app() -> bool:
+    open_herdr_app()          # brings a running app to the front
     return True
 
 

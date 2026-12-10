@@ -449,7 +449,7 @@ TERMINALS = frozenset({
     "alacritty", "kitty", "foot", "footclient", "com.mitchellh.ghostty", "ghostty", "org.wezfurlong.wezterm",
     "wezterm", "org.kde.konsole", "konsole", "org.gnome.terminal", "gnome-terminal-server", "org.gnome.console",
     "kgx", "com.gexperts.tilix", "tilix", "terminator", "xfce4-terminal", "xterm", "uxterm", "urxvt", "st",
-    "st-256color", "rio", "com.raggesilver.blackbox",
+    "st-256color", "rio", "com.raggesilver.blackbox", "herdr-app",
 })
 
 

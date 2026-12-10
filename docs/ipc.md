@@ -46,6 +46,8 @@ Always present:
 | `safety` | Approval level: `ask`, `task`, `free` or `never` ([safety.md](safety.md#approval-levels)); the saved one, even while Blindfold forces `never` |
 | `autosend`, `autosendAfter` | Auto-send on, and its delay in seconds ([daemon.md](daemon.md)) |
 | `origin` | Who owns the turn now: `desk`, `phone`, or `null` when nobody does ([phone.md](phone.md#how-a-phone-turn-works)) |
+| `herdr` | Where new coding agents and commands go: `auto`, `app` (the Herdr app) or `cli` (herdr) ([hands.md](hands.md#the-herdr-app)) |
+| `herdrs` | Which of them are installed: `app`, `cli`, both or neither. The panel offers the `herdr` choice only when both are |
 | `blindfold` | Blindfold mode on ([blindfold.md](blindfold.md)) |
 | `blindfoldResult`, `blindfoldReason` | Blindfold: `"ok"`, `"failed"` (why in `blindfoldReason`, also the `detail`) or `null` (none yet, or a request is running) |
 | `proactivePaused` | `null`, or "proactive paused: <probe> failing" while a quiet check has failed without a break for 30 minutes ([daemon.md](daemon.md)) |
@@ -88,6 +90,7 @@ while Auren thinks or works stops the answer as always; `cancel` stops it at any
 | `effort low\|medium\|high\|xhigh\|max` | Claude's effort (fresh conversation) |
 | `codex-effort minimal\|low\|medium\|high\|xhigh` | Codex's effort (from its next answer) |
 | `safety ask\|task\|free\|never` | How much Auren asks before risky actions (saved in `config.toml`) |
+| `herdr auto\|app\|cli` | Where new coding agents and commands go, when both the Herdr app and herdr are installed (saved in `config.toml`) |
 | `autosend on\|off\|toggle` / `autosend after N` | Send by itself when you stop talking, and after how many seconds (1 to 15; saved in `config.toml`) |
 | `blindfold on\|off\|toggle` | Blindfold mode, only for the blindfold test: silent, nothing asks, only the focused window ([blindfold.md](blindfold.md); saved in `config.toml`) |
 | `yes` / `no` | Answer the question(s) it is waiting on (the bubble's and the panel's buttons send these; bind them to keys if you like). The reply says how many were approved or dropped, or that nothing is waiting |
@@ -109,7 +112,7 @@ For every `memory` command but `on|off`, a reply starting `error:` is a failure 
 
 | Path | Writer | Content |
 |---|---|---|
-| `~/.config/auren/config.toml` | user, `auren config`, daemon | Settings: `[voice]` (on, name, tuning), `[listen]` (auto-send), `[brain]` (mode, effort), `[safety]` (level), `[blindfold]` (enabled), `[phone]` (enabled, port, lan). The daemon rewrites only the values it changes, keeping comments. Replaces `settings.json`, which is moved in once and kept as `settings.json.bak` |
+| `~/.config/auren/config.toml` | user, `auren config`, daemon | Settings: `[voice]` (on, name, tuning), `[listen]` (auto-send), `[brain]` (mode, effort), `[safety]` (level), `[blindfold]` (enabled), `[herdr]` (use), `[phone]` (enabled, port, lan). The daemon rewrites only the values it changes, keeping comments. Replaces `settings.json`, which is moved in once and kept as `settings.json.bak` |
 | `~/.config/auren/mascot.json` | bar plugin, the Mac's Auren window and menu (read by the mascot) | Mascot preferences |
 | `~/.config/auren/secrets.env` | user | API keys (mode 600) |
 | `~/.config/auren/routines/*.md` | user | Saved workflows for the brain |

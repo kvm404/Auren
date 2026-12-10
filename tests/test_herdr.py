@@ -61,6 +61,32 @@ def test_reply_after_codex():
     assert reply == "• AUREN-OK"
 
 
+RULE = "─" * 120
+CLAUDE_SCREEN = f"""❯ Reply with just the word: ping
+● ping
+✻ Cooked for 1s · done 2:59 PM
+❯ List three fruits as a markdown bullet list, nothing else.
+● - Apple
+  - Banana
+  - Cherry
+✻ Sautéed for 1s · done 3:11 PM
+
+
+
+{" " * 100}● high · /effort
+{RULE}
+❯
+{RULE}
+  Haiku 5.5 high   ·   proj   ·   ctx 120k/1m   ·   5h 19% ~4h:26   ·   7d 25% ~5d:05h
+  ⏵⏵ auto mode on (shift+tab to cycle) · ← 1 agent
+"""
+
+
+def test_reply_after_claude_code_stops_at_its_input_box():
+    reply = reply_after(CLAUDE_SCREEN, "List three fruits as a markdown bullet list, nothing else.")
+    assert reply == "● - Apple\n  - Banana\n  - Cherry"
+
+
 def test_slug_is_a_valid_unique_agent_name():
     assert _slug("Lecture notes: DSA!", set()) == "lecture-notes-dsa"
     assert _slug("notes", {"notes"}) == "notes-2"
@@ -129,7 +155,7 @@ def test_start_agent_shows_the_tab_once_the_agent_runs(fake_herdr, monkeypatch, 
     monkeypatch.setattr(herdr, "jobs", lambda: [])
     monkeypatch.setattr(herdr, "_load_jobs", lambda: {})
     monkeypatch.setattr(herdr, "_save_jobs", lambda jobs: None)
-    monkeypatch.setattr(herdr, "_new_tab", lambda label, cwd: ("t9", "w9:p9"))
+    monkeypatch.setattr(herdr, "_new_tab", lambda label, cwd, workspace="": ("t9", "w9:p9"))
     monkeypatch.setattr(herdr, "_wait_for_shell", lambda pane: None)
     monkeypatch.setattr(herdr, "trust_folder", lambda kind, cwd: False)
     monkeypatch.setattr(herdr, "screen", lambda pane, lines=120: "› ")
@@ -251,7 +277,7 @@ def new_tab(fake_herdr, monkeypatch):
     monkeypatch.setattr(herdr, "jobs", lambda: [])
     monkeypatch.setattr(herdr, "_load_jobs", lambda: {})
     monkeypatch.setattr(herdr, "_save_jobs", lambda jobs: None)
-    monkeypatch.setattr(herdr, "_new_tab", lambda label, cwd: ("t9", "w9:p9"))
+    monkeypatch.setattr(herdr, "_new_tab", lambda label, cwd, workspace="": ("t9", "w9:p9"))
     monkeypatch.setattr(herdr, "_wait_for_shell", lambda pane: None)
     monkeypatch.setattr(herdr.time, "sleep", lambda s: None)
     trusted = []
@@ -273,7 +299,7 @@ def test_start_agent_with_model_and_effort_trusts_the_folder(new_tab, monkeypatc
 
 
 def test_a_bad_effort_opens_no_tab(new_tab, monkeypatch, tmp_path):
-    monkeypatch.setattr(herdr, "_new_tab", lambda label, cwd: pytest.fail("opened a tab"))
+    monkeypatch.setattr(herdr, "_new_tab", lambda label, cwd, workspace="": pytest.fail("opened a tab"))
     with pytest.raises(HerdrError):
         herdr.start_agent("claude", str(tmp_path), effort="turbo")
 
@@ -367,3 +393,29 @@ def test_a_server_that_wont_start_is_a_clear_error(no_server):
     with pytest.raises(HerdrError, match="wouldn't start"):
         herdr._auren_workspace("/tmp")
     assert len(no_server["spawned"]) == 1 and no_server["calls"].count(("status", "server")) >= 20
+
+
+def test_an_agent_opens_in_the_users_herdr_workspace(monkeypatch, tmp_path):
+    calls = []
+    def fake(*args, **kwargs):
+        calls.append(args)
+        return {("workspace", "list"): {"workspaces": [{"workspace_id": "w7", "label": "Socials"}]},
+                ("tab", "create"): {"tab": {"tab_id": "w7:t2"}, "root_pane": {"pane_id": "w7:p2"}},
+                ("agent", "list"): {"agents": []},
+                ("pane", "list"): {"panes": [{"pane_id": "w7:p1", "tab_id": "w7:t1", "cwd": str(tmp_path)}]},
+                ("tab", "list"): {"tabs": [{"tab_id": "w7:t1", "workspace_id": "w7"}]}}.get(args[:2], {})
+    monkeypatch.setattr(herdr, "herdr", fake)
+    monkeypatch.setattr(herdr, "backend", lambda: "cli")
+    monkeypatch.setattr(herdr, "_load_jobs", lambda: {})
+    monkeypatch.setattr(herdr, "_save_jobs", lambda jobs: None)
+    monkeypatch.setattr(herdr, "_wait_for_shell", lambda pane: None)
+    monkeypatch.setattr(herdr, "trust_folder", lambda kind, cwd: False)
+    monkeypatch.setattr(herdr, "screen", lambda pane, lines=120: "› ")
+    out = herdr.start_agent("agy", name="s", space="socials", resume=True)
+    tab = next(c for c in calls if c[:2] == ("tab", "create"))
+    assert tab[3] == "w7" and tab[tab.index("--cwd") + 1] == str(tmp_path)          # the workspace's folder
+    assert ("workspace", "create") not in [c[:2] for c in calls]
+    assert next(c for c in calls if c[:2] == ("agent", "start"))[-1] == "--continue"
+    assert out["space"] == "Socials"
+    with pytest.raises(HerdrError, match="workspaces: Socials"):
+        herdr.start_agent("agy", str(tmp_path), space="klasp")

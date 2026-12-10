@@ -15,6 +15,10 @@ Layout rules (see docs/hands.md):
   herdr's view to it and brings herdr's window up, so the user sees it work.
 - No herdr server (Omarchy 4.6 doesn't start one at login) means no agents.
   Starting a job starts one, headless.
+
+The Herdr app (hands/herdr_app.py) is the other place agents run, with the same rules. Agents are found
+in both; new jobs go where herdr.use in config.toml says (auto: the app when its core runs, see
+backend()). A job remembers which one it's in.
 """
 
 from __future__ import annotations
@@ -47,8 +51,12 @@ KINDS = {
 
 # Footer lines agent TUIs draw under the reply (Codex, Claude Code, OpenCode).
 _FOOTER = re.compile(
-    r"^\s*(›\s|>\s*$|─|━|╭|╰|│\s*$|\?\s+for shortcuts|←|⚠\s+\d+h limit|Worked for |"
-    r".*\b(Context \d+% used|esc to interrupt|for shortcuts|bypass permissions|accept edits)\b)")
+    r"^\s*(›\s|[>❯]\s*$|─|━|╭|╰|│\s*$|\?\s+for shortcuts|←|⚠\s+\d+h limit|Worked for |✻ \S+ for \d|"
+    r".*\b(Context \d+% used|esc to interrupt|for shortcuts|bypass permissions|accept edits)\b|"
+    r"\s{40,}\S)")                     # a hint drawn on the right (Claude Code's effort, Codex's limits)
+# Claude Code's input box: a rule above it, its prompt, a rule, then the user's own status line. The reply
+# ends there.
+_INPUT_BOX = re.compile(r"^\s*─{8,}\s*$")
 
 
 class HerdrError(RuntimeError):
@@ -93,18 +101,64 @@ class Agent:
     workspace: str
     tab: str
     focused: bool = False
+    backend: str = "cli"             # "cli": herdr's own server; "app": the Herdr app (pane_id is hc's address)
 
     def describe(self) -> str:
         where = self.cwd.replace(str(Path.home()), "~", 1)
         label = f"`{self.name}`" if self.name else self.pane_id
-        return f"{label} ({self.kind}, {self.status}) in {where} [workspace “{self.workspace}”, tab “{self.tab}”]"
+        place = "Herdr app space" if self.backend == "app" else "workspace"
+        return f"{label} ({self.kind}, {self.status}) in {where} [{place} “{self.workspace}”, tab “{self.tab}”]"
+
+
+def _app():
+    """hands/herdr_app, imported late: it imports this module."""
+    from . import herdr_app
+    return herdr_app
+
+
+def installed_backends() -> list[str]:
+    """Which of the herdr CLI ("cli") and the Herdr app ("app") are on this machine."""
+    return [b for b, here in (("app", _app().installed()), ("cli", bool(shutil.which("herdr")))) if here]
+
+
+def _cli_running() -> bool:
+    try:
+        return bool(json.loads(herdr("status", "server", "--json", raw=True, timeout=5)).get("running"))
+    except (HerdrError, json.JSONDecodeError):
+        return False
+
+
+def backend() -> str:
+    """Where new jobs go: herdr.use (app or cli) if that one is installed; with auto, the one that runs (the
+    app first), else the one installed (the app first)."""
+    from ..settings import current as settings
+    have = installed_backends()
+    want = str(settings()["herdr"])
+    if want in have or len(have) < 2:
+        return want if want in have else (have[0] if have else "cli")
+    if _app().running():
+        return "app"
+    return "cli" if _cli_running() else "app"
 
 
 def agents() -> list[Agent]:
+    """Agents in herdr and in the Herdr app, whichever is running; their names are Auren's job names when
+    Auren started them (hc has no names for tabs the window made)."""
+    live = _cli_agents()
+    if _app().installed():
+        live += _app().agents()
+    kept, unsure = _checked_jobs()
+    named = {(j.backend, j.pane_id): j.name for j in kept if j.name not in unsure}
+    for a in live:
+        a.name = a.name or named.get((a.backend, a.pane_id))
+    return live
+
+
+def _cli_agents() -> list[Agent]:
     try:
         listed = herdr("workspace", "list")["workspaces"]
     except HerdrError as e:
-        if e.code == "server_not_running":
+        if e.code in ("server_not_running", "not_installed"):
             return []
         raise
     ws = {w["workspace_id"]: w.get("label") or w["workspace_id"] for w in listed}
@@ -121,14 +175,15 @@ def resolve(target: str, hint: str = "", live: list[Agent] | None = None) -> Age
     "claude code") and/or a hint (project folder, workspace or tab label)."""
     live = agents() if live is None else live
     t = target.strip().lower()
-    for a in live:
-        if t and (t == (a.name or "") or t == a.pane_id.lower()):
-            return a
+    exact = [a for a in live if t and (t == (a.name or "") or t == a.pane_id.lower())]
+    if len(exact) == 1:
+        return exact[0]
     kind = KINDS.get(t, t if t in KINDS.values() else None)
-    pool = [a for a in live if kind is None or a.kind == kind]
+    pool = exact or [a for a in live if kind is None or a.kind == kind]       # the same name in herdr and the app
     if hint:
-        h = hint.lower()
-        narrowed = [a for a in pool if h in a.cwd.lower() or h in a.workspace.lower() or h in a.tab.lower()
+        h = hint.strip().lower()
+        named = [a for a in pool if a.name and a.name == h]           # the job's own name decides
+        narrowed = named or [a for a in pool if h in a.cwd.lower() or h in a.workspace.lower() or h in a.tab.lower()
                     or h in (a.name or "")]
         pool = narrowed or pool
     if len(pool) == 1:
@@ -144,6 +199,10 @@ def screen(pane_or_agent: str, lines: int = 120) -> str:
                  "--source", "recent-unwrapped", "--lines", str(lines), raw=True)
 
 
+def _read(pane: str, lines: int, backend: str) -> str:
+    return _app().screen(pane, lines) if backend == "app" else screen(pane, lines)
+
+
 def reply_after(text: str, prompt: str) -> str:
     """The agent's answer to `prompt`: what follows the last echo of the prompt,
     without the TUI footer. Falls back to the screen's tail."""
@@ -156,7 +215,9 @@ def reply_after(text: str, prompt: str) -> str:
             break
     else:
         lines = lines[-40:]
-    body = [l for l in lines[start:] if not _FOOTER.match(l)]
+    rest = lines[start:]
+    rest = rest[:next((i for i, l in enumerate(rest) if _INPUT_BOX.match(l)), len(rest))]
+    body = [l for l in rest if not _FOOTER.match(l)]
     while body and not body[-1].strip():
         body.pop()
     while body and not body[0].strip():
@@ -175,6 +236,7 @@ class Job:
     kind: str | None = None          # agent kind, or None for a plain command
     task: str = ""                   # the last task Auren gave it (a follow-up replaces the first)
     started: float = field(default_factory=time.time)
+    backend: str = "cli"             # where it runs (Agent.backend); tab_id is "" for an app job in the background
     asked: float = 0.0               # when Auren last gave it work, whose finish is told once
                                      # (proactive/events.py); what the user types to it themselves leaves it
 
@@ -191,16 +253,40 @@ def _save_jobs(jobs: dict[str, Job]) -> None:
 
 
 def jobs() -> list[Job]:
-    """auren's jobs whose tab still exists (closed tabs are forgotten)."""
+    """auren's jobs whose tab (in the app: terminal) still exists; closed ones are forgotten. Where that
+    can't be known (the server is down), jobs are kept."""
+    return _checked_jobs()[0]
+
+
+def _checked_jobs() -> tuple[list[Job], set[str]]:
+    """jobs(), and the names of those whose terminal couldn't be checked as theirs (kept, but not to be
+    given to a terminal)."""
     all_jobs = _load_jobs()
-    try:
-        live_tabs = {t["tab_id"] for t in herdr("tab", "list")["tabs"]}
-    except HerdrError:
-        return list(all_jobs.values())
-    alive = {k: j for k, j in all_jobs.items() if j.tab_id in live_tabs}
+    live: dict[str, set[str] | None] = {}
+    if any(j.backend == "cli" for j in all_jobs.values()):
+        try:
+            live["cli"] = {t["tab_id"] for t in herdr("tab", "list")["tabs"]}
+        except HerdrError:
+            live["cli"] = None
+    if any(j.backend == "app" for j in all_jobs.values()):
+        live["app"] = _app().live()
+    alive = {k: j for k, j in all_jobs.items()
+             if live.get(j.backend) is None or (j.pane_id if j.backend == "app" else j.tab_id) in live[j.backend]}
+    unsure: set[str] = set()
+    if live.get("app") is None:                # couldn't be listed: kept, but not checked as theirs either
+        unsure = {k for k, j in alive.items() if j.backend == "app"}
+    else:
+        # A new core (another HC_SESSION, its state reset) gives out the same addresses: a terminal is the job's
+        # only if it carries the job's label. Where that can't be checked, the job is kept to check again.
+        for k, j in list(alive.items()):
+            try:
+                if j.backend == "app" and not _app().owned(j.pane_id, j.name):
+                    del alive[k]
+            except HerdrError:
+                unsure.add(k)
     if alive.keys() != all_jobs.keys():
         _save_jobs(alive)
-    return list(alive.values())
+    return list(alive.values()), unsure
 
 
 def _slug(text: str, taken: set[str]) -> str:
@@ -260,8 +346,26 @@ def _auren_workspace(cwd: str) -> str:
     return herdr("workspace", "create", "--label", WORKSPACE_LABEL, "--cwd", cwd, "--no-focus")["workspace"]["workspace_id"]
 
 
-def _new_tab(label: str, cwd: str) -> tuple[str, str]:
-    ws = _auren_workspace(cwd)
+def _find_workspace(name: str) -> dict:
+    """The user's herdr workspace called `name` (case ignored): its id and name."""
+    try:
+        listed = herdr("workspace", "list")["workspaces"]
+    except HerdrError as e:
+        if e.code != "server_not_running":
+            raise
+        listed = []
+    for w in listed:
+        if (w.get("label") or "").lower() == name.strip().lower():
+            # a workspace has no folder of its own: the one most of its panes are in
+            tabs = {t["tab_id"] for t in herdr("tab", "list")["tabs"] if t["workspace_id"] == w["workspace_id"]}
+            used = [p["cwd"] for p in herdr("pane", "list")["panes"] if p["tab_id"] in tabs and p.get("cwd")]
+            return {"id": w["workspace_id"], "name": w["label"], "folder": max(used, key=lambda c: (used.count(c), -len(c))) if used else ""}
+    raise HerdrError("space_not_found", f"no herdr workspace called {name!r}; workspaces: "
+                                        + (", ".join(w.get("label") or "?" for w in listed) or "none"))
+
+
+def _new_tab(label: str, cwd: str, workspace: str = "") -> tuple[str, str]:
+    ws = workspace or _auren_workspace(cwd)
     r = herdr("tab", "create", "--workspace", ws, "--label", label, "--cwd", cwd, "--no-focus")
     return r["tab"]["tab_id"], r["root_pane"]["pane_id"]
 
@@ -281,11 +385,21 @@ def _show(*focus: str) -> str:
         return f"not shown ({str(e)[:80]}); the agent runs in the background"
 
 
-def _wait_for_shell(pane_id: str, timeout: float = 10) -> None:
+def _show_agent(a: Agent) -> str:
+    """_show for an agent, in herdr or in the Herdr app."""
+    if a.backend != "app":
+        return _show("agent", "focus", a.pane_id)
+    try:
+        return _app().show(a.pane_id)
+    except Exception as e:  # noqa: BLE001 - as in _show
+        return f"not shown ({str(e)[:80]}); the agent runs in the background"
+
+
+def _wait_for_shell(pane_id: str, timeout: float = 10, backend: str = "cli") -> None:
     """A new pane's shell needs a moment before it prints a prompt."""
     end = time.time() + timeout
     while time.time() < end:
-        if screen(pane_id, 5).strip():
+        if _read(pane_id, 5, backend).strip():
             return
         time.sleep(0.2)
 
@@ -336,11 +450,40 @@ def codex_model(model: str) -> str:
     return re.sub(r"\s*-?\s+", "-", m)
 
 
-def agent_flags(kind: str, model: str = "", effort: str = "") -> tuple[list[str], dict]:
-    """Command-line flags that start `kind` with that model and effort, and what they set."""
+# Continue the agent's last session in its folder. Codex's is a subcommand: it goes first.
+RESUME = {"claude": ["--continue"], "codex": ["resume", "--last"], "opencode": ["--continue"],
+          "agy": ["--continue"], "grok": ["--continue"], "pi": ["--continue"], "kimi": ["--continue"]}
+# Run without asking before commands and edits (the user's "full permissions").
+FULL_ACCESS = {"claude": ["--dangerously-skip-permissions"], "agy": ["--dangerously-skip-permissions"],
+               "codex": ["--dangerously-bypass-approvals-and-sandbox"], "opencode": ["--auto"],
+               "grok": ["--always-approve"], "kimi": ["--yolo"]}
+
+
+def agent_flags(kind: str, model: str = "", effort: str = "", resume: bool = False, full_access: bool = False,
+                task: str = "") -> tuple[list[str], dict]:
+    """Command-line flags that start `kind` with that model and effort, its last session (resume) and
+    without asking (full_access), and what they set."""
     model, effort = model.strip(), effort.strip()
+    for what, value in (("task", task.strip()), ("model", model)):
+        if value.startswith("-"):           # it would be read as a flag, like --dangerously-skip-permissions
+            raise HerdrError(f"bad_{what}", f"a {what} can't start with '-'")
     args: list[str] = []
     chosen: dict = {}
+    if resume:
+        if kind not in RESUME:
+            raise HerdrError("no_resume", f"Auren can't resume {kind}'s last session; only "
+                                          + ", ".join(sorted(RESUME)) + "'s")
+        if kind == "codex" and task:       # its prompt would be read as the session to resume
+            raise HerdrError("no_resume_task", "Codex can't take a task as it resumes: start it with resume, "
+                                               "then prompt it")
+        args += RESUME[kind]
+        chosen["resumed"] = "its last session"
+    if full_access:
+        if kind not in FULL_ACCESS:
+            raise HerdrError("no_full_access", f"Auren can't start {kind} with full permissions; only "
+                                               + ", ".join(sorted(FULL_ACCESS)))
+        args += FULL_ACCESS[kind]
+        chosen["permissions"] = "full: it won't ask before commands or edits"
     if kind == "claude":
         if model:
             chosen["model"] = claude_model(model)
@@ -442,11 +585,11 @@ def _trust_keys(text: str) -> list[str] | None:
     return [step] * abs(yes - cursor) + ["enter"]
 
 
-def _accept_trust_prompt(pane_id: str) -> bool:
+def _accept_trust_prompt(pane_id: str, backend: str = "cli") -> bool:
     """If the agent is asking whether to trust its folder, answer yes. True if it was asked."""
     for _ in range(2):
         try:
-            keys = _trust_keys(screen(pane_id, 40))
+            keys = _trust_keys(_read(pane_id, 40, backend))
         except HerdrError:
             return False
         if keys == []:
@@ -454,30 +597,59 @@ def _accept_trust_prompt(pane_id: str) -> bool:
         if keys is None:
             raise HerdrError("trust_prompt", "the agent is asking whether to trust its folder and Auren couldn't "
                                              "read the choices; the user has to answer it in herdr")
-        herdr("pane", "send-keys", pane_id, *keys)
+        if backend == "app":
+            _app().keys(pane_id, *keys)
+        else:
+            herdr("pane", "send-keys", pane_id, *keys)
         time.sleep(1.5)
         try:
-            if _trust_keys(screen(pane_id, 40)) == []:
+            if _trust_keys(_read(pane_id, 40, backend)) == []:
                 return True
         except HerdrError:
             return True
     raise HerdrError("trust_prompt", "the agent still asks whether to trust its folder; the user has to answer it in herdr")
 
 
+_BYPASS_PROMPT = re.compile(r"Bypass Permissions mode", re.I)
+
+
+def _asks_to_bypass(pane_id: str, backend: str, task: str = "") -> dict:
+    """Claude Code asks once, before it starts without permission prompts, whether the user accepts that
+    ("No, exit" first). It's the user's to answer: the result says it waits for them. task: one that isn't
+    on the agent's command line, so it wasn't sent."""
+    try:
+        text = _read(pane_id, 40, backend)
+    except HerdrError:
+        return {}
+    if not _BYPASS_PROMPT.search(text):
+        return {}
+    then = (" The task wasn't sent: send it with prompt_agent once they have" if task
+            else " Its task, if any, starts once they have")
+    return {"status": "blocked", "note": "Claude Code asks the user to accept Bypass Permissions mode before it "
+                                         "starts; they answer it in its tab." + then,
+            "screen": "\n".join(text.splitlines()[-15:])}
+
+
 # --- tools ---------------------------------------------------------------------------
 
 def list_agents() -> str:
     live = agents()
-    mine = {j.pane_id for j in jobs()}
+    saved = _load_jobs()                       # agents() checked them: a job's name is on its own terminal only
+    mine = {(a.backend, a.pane_id) for a in live
+            if (j := saved.get(a.name or "")) and (j.backend, j.pane_id) == (a.backend, a.pane_id)}
     if not live:
         return "No coding agents are running in herdr."
-    return "\n".join(("[auren job] " if a.pane_id in mine else "") + a.describe() for a in live)
+    return "\n".join(("[auren job] " if (a.backend, a.pane_id) in mine else "") + a.describe() for a in live)
 
 
 def read_agent(agent: str, hint: str = "", lines: int = 80) -> str:
     a = resolve(agent, hint)
-    text = screen(a.pane_id, lines)
+    text = _read(a.pane_id, lines, a.backend)
     return f"{a.describe()}\n---\n" + "\n".join(text.splitlines()[-lines:])
+
+
+def _tail(a: Agent, lines: int = 25) -> str:
+    return "\n".join(_read(a.pane_id, 40, a.backend).splitlines()[-lines:])
 
 
 def _mark_asked(pane_id: str, text: str) -> None:
@@ -498,26 +670,27 @@ def prompt_agent(agent: str, text: str, hint: str = "", wait: bool = True, timeo
     a = resolve(agent, hint)
     if a.status == "blocked":
         return {"agent": a.describe(), "status": "blocked",
-                "note": "the agent is waiting at an approval or question; ask the user",
-                "screen": "\n".join(screen(a.pane_id, 40).splitlines()[-25:])}
-    view = _show("agent", "focus", a.pane_id) if show else ""
-    args = ["agent", "prompt", a.pane_id, text]
-    if wait:
-        args += ["--wait", "--timeout", str(timeout_s * 1000)]
+                "note": "the agent is waiting at an approval or question; ask the user", "screen": _tail(a)}
+    view = _show_agent(a) if show else ""
     try:
-        r = herdr(*args, timeout=timeout_s + 30)
+        if a.backend == "app":
+            status = _app().prompt(a.pane_id, text, wait, timeout_s)
+        else:
+            args = ["agent", "prompt", a.pane_id, text]
+            if wait:
+                args += ["--wait", "--timeout", str(timeout_s * 1000)]
+            status = herdr(*args, timeout=timeout_s + 30).get("agent", {}).get("agent_status", "submitted")
     except HerdrError as e:
         if e.code in ("timeout", "agent_prompt_stalled"):
             _mark_asked(a.pane_id, text)
             return {"agent": a.describe(), "status": e.code, "note": "the prompt may have been delivered; do not resend blindly",
-                    "screen": "\n".join(screen(a.pane_id, 40).splitlines()[-25:])} | ({"view": view} if view else {})
+                    "screen": _tail(a)} | ({"view": view} if view else {})
         raise
-    status = r.get("agent", {}).get("agent_status", "submitted")
     if not (wait and status in ("idle", "done")):          # a reply returned here is told in Auren's answer
         _mark_asked(a.pane_id, text)
     out = {"agent": a.describe(), "status": status} | ({"view": view} if view else {})
     if wait:
-        full = screen(a.pane_id, 200)
+        full = _read(a.pane_id, 200, a.backend)
         out["reply"] = reply_after(full, text) if status in ("idle", "done") else ""
         if status == "blocked":
             out["note"] = "the agent stopped at an approval or question; ask the user"
@@ -525,29 +698,43 @@ def prompt_agent(agent: str, text: str, hint: str = "", wait: bool = True, timeo
     return out
 
 
-def start_agent(kind: str = "", cwd: str = "~", name: str = "", task: str = "",
+def start_agent(kind: str = "", cwd: str = "", name: str = "", task: str = "",
                 wait: bool = False, timeout_s: int = 1800, agent_args: list[str] | None = None,
-                show: bool = False, model: str = "", effort: str = "") -> dict:
-    """Start a new agent in its own tab of the auren workspace, optionally with a first task. show:
-    switch the user's view to the new tab once the agent runs (not before: keys the user is still
-    typing would land in the tab's shell). kind: empty for the user's default agent. model, effort:
-    as the user said them ("opus 5.5", "high"); empty for the agent's own default. The folder is
-    trusted first, so the agent doesn't stop to ask."""
+                show: bool = False, model: str = "", effort: str = "", space: str = "",
+                resume: bool = False, full_access: bool = False) -> dict:
+    """Start a new agent in its own tab of the auren workspace (or of the user's space or workspace named
+    `space`), optionally with a first task. show: switch the user's view to the new tab once the agent runs
+    (not before: keys the user is still typing would land in the tab's shell). kind: empty for the user's
+    default agent. model, effort: as the user said them ("opus 5.5", "high"); empty for the agent's own
+    default. cwd: empty for the space's folder, else home. resume: continue its last session in that folder.
+    full_access: start it without its permission prompts. The folder is trusted first, so the agent doesn't
+    stop to ask."""
     if not kind.strip():
         from ..integrations import default_agent
         kind = default_agent()
-    kind = KINDS.get(kind.strip().lower(), kind.strip().lower())
-    cwd = str(Path(os.path.expanduser(cwd)).resolve())
+    asked = kind.strip().lower()
+    kind = KINDS.get(asked)                 # only coding agents: never just any command that's installed
+    if kind is None:
+        raise HerdrError("bad_kind", f"{asked} isn't a coding agent Auren knows ({', '.join(sorted(set(KINDS.values())))})")
+    use = backend()
+    where = (_app().find_space(space, show) if use == "app" else _find_workspace(space)) if space.strip() else {}
+    cwd = str(Path(os.path.expanduser(cwd or where.get("folder") or "~")).resolve())
     if not Path(cwd).is_dir():
         raise HerdrError("bad_cwd", f"folder does not exist: {cwd}")
-    flags, chosen = agent_flags(kind, model, effort)       # a model or effort it can't take fails before a tab opens
-    taken = {a.name for a in agents() if a.name} | {j.name for j in jobs()}
+    # a model, effort or flag it can't take fails before a tab opens
+    flags, chosen = agent_flags(kind, model, effort, resume, full_access, task)
+    taken = {a.name for a in agents() if a.name} | set(_load_jobs())
     name = _slug(name or _task_name(task) or Path(cwd).name or kind, taken)
     try:
         trust_folder(kind, cwd)
     except OSError:
         pass                                   # it asks instead; answered below
-    tab_id, pane_id = _new_tab(name, cwd)
+    if where:
+        chosen["space"] = where["name"]
+    if use == "app":
+        return _start_in_app(name, kind, cwd, [*flags, *(agent_args or [])], task, wait, timeout_s, show,
+                             where.get("id", "")) | chosen
+    tab_id, pane_id = _new_tab(name, cwd, where.get("id", ""))
     all_jobs = _load_jobs()
     all_jobs[name] = Job(name=name, tab_id=tab_id, pane_id=pane_id, cwd=cwd, kind=kind, task=task)
     _save_jobs(all_jobs)
@@ -564,8 +751,56 @@ def start_agent(kind: str = "", cwd: str = "~", name: str = "", task: str = "",
     out = {"job": name, "kind": kind, "cwd": cwd, "tab": tab_id, "pane": pane_id, "status": "started", **chosen}
     if view:
         out["view"] = view
+    if full_access and kind == "claude" and (asks := _asks_to_bypass(pane_id, "cli", task)):
+        return out | asks
     if task:
         out.update(prompt_agent(name, task, wait=wait, timeout_s=timeout_s))
+    return out
+
+
+def _start_in_app(name: str, kind: str, cwd: str, args: list[str], task: str, wait: bool, timeout_s: int,
+                  show: bool, space: str = "") -> dict:
+    """start_agent in the Herdr app. The task goes on the agent's command line, as when there's no herdr
+    (a prompt sent to an agent that's still starting can be lost), so it starts on it once it's up,
+    even after the trust question. With show the window opens for it (the user watches agents); without (Blindfold)
+    a closed window stays closed and the agent runs in the background."""
+    from ..integrations import AGENT_COMMANDS, agent_installed
+    from .desktop import TASK_FLAG
+    if not agent_installed(kind):
+        raise HerdrError("not_installed", f"{kind} isn't installed")
+    app = _app()
+    # Codex's shared background server would run its commands outside hc (hc --skill).
+    argv = [AGENT_COMMANDS.get(kind, kind), *(["--no-daemon"] if kind == "codex" else []), *args]
+    if task:
+        argv += [TASK_FLAG[kind], task] if kind in TASK_FLAG else [task]
+    tab_id, pane_id = app.new_tab(name, cwd, argv, show_window=show, space=space)
+    all_jobs = _load_jobs()
+    all_jobs[name] = Job(name=name, tab_id=tab_id, pane_id=pane_id, cwd=cwd, kind=kind, task=task, backend="app")
+    _save_jobs(all_jobs)
+    started = app.wait_ready(pane_id) is not None       # it reported a status or asked something: it's running
+    _accept_trust_prompt(pane_id, "app")
+    out = {"job": name, "kind": kind, "cwd": cwd, "tab": tab_id, "pane": pane_id, "status": "started"}
+    if show:
+        out["view"] = _show_agent(Agent(name, kind, "", pane_id, cwd, "", "", backend="app"))
+    # The task is on its command line, not sent by prompt_agent: its finish is told later unless replied here.
+    if kind == "claude" and "--dangerously-skip-permissions" in args and (asks := _asks_to_bypass(pane_id, "app")):
+        if task:
+            _mark_asked(pane_id, task)
+        return out | asks
+    if task and not wait:
+        _mark_asked(pane_id, task)
+        out["status"] = "working on the task"
+    elif task:
+        status = app.wait_turn(pane_id, timeout_s, started)
+        full = app.screen(pane_id, 200)
+        out["status"] = status
+        out["reply"] = reply_after(full, task) if status in ("idle", "done") else ""
+        if status in ("blocked", "timeout"):
+            _mark_asked(pane_id, task)
+        if status in ("blocked", "timeout", "exited"):
+            out["note"] = {"blocked": "the agent stopped at an approval or question; ask the user",
+                           "timeout": "the agent is still working on it", "exited": "the agent exited"}[status]
+            out["screen"] = "\n".join(full.splitlines()[-25:])
     return out
 
 
@@ -576,13 +811,19 @@ def run_command(command: str, cwd: str = "~", name: str = "", wait: bool = False
     cwd = str(Path(os.path.expanduser(cwd)).resolve())
     taken = {j.name for j in jobs()}
     name = _slug(name or command.split()[0], taken)
-    tab_id, pane_id = _new_tab(name, cwd)
+    use = backend()
+    tab_id, pane_id = _app().new_tab(name, cwd) if use == "app" else _new_tab(name, cwd)
     all_jobs = _load_jobs()
-    all_jobs[name] = Job(name=name, tab_id=tab_id, pane_id=pane_id, cwd=cwd, task=command)
+    all_jobs[name] = Job(name=name, tab_id=tab_id, pane_id=pane_id, cwd=cwd, task=command, backend=use)
     _save_jobs(all_jobs)
-    _wait_for_shell(pane_id)
     # The marker is split in the typed text, so only the command's own output matches it.
-    herdr("pane", "run", pane_id, f'{command}; echo "AUREN""_EXIT=$?"')
+    line = f'{command}; echo "AUREN""_EXIT=$?"'
+    if use == "app":
+        _wait_for_shell(pane_id, backend="app")
+        _app().hc("send", "--json", "--", pane_id, line)
+    else:
+        _wait_for_shell(pane_id)
+        herdr("pane", "run", pane_id, line)
     out = {"job": name, "cwd": cwd, "pane": pane_id, "status": "running"}
     if wait:
         out.update(command_result(name, timeout_s))
@@ -592,20 +833,26 @@ def run_command(command: str, cwd: str = "~", name: str = "", wait: bool = False
     return out
 
 
+_EXIT = re.compile(r"AUREN_EXIT=(\d+)")
+
+
 def command_result(job: str, timeout_s: int = 0) -> dict:
     """Exit code and output of a run_command job (waits up to timeout_s for it to finish)."""
     j = next((x for x in jobs() if x.name == job), None)
     if j is None:
         raise HerdrError("job_not_found", f"no auren job called {job}")
-    if timeout_s:
+    if timeout_s and j.backend == "app":
+        if not _EXIT.search(_read(j.pane_id, 200, "app")):
+            _app().wait_output(j.pane_id, "AUREN_EXIT=", timeout_s)
+    elif timeout_s:
         try:
             herdr("pane", "wait-output", j.pane_id, "--regex", r"AUREN_EXIT=\d+", "--timeout", str(timeout_s * 1000),
                   timeout=timeout_s + 10)
         except HerdrError as e:
             if e.code != "timeout":
                 raise
-    text = screen(j.pane_id, 200)
-    m = list(re.finditer(r"AUREN_EXIT=(\d+)", text))
+    text = _read(j.pane_id, 200, j.backend)
+    m = list(_EXIT.finditer(text))
     if not m:
         return {"status": "running", "output_tail": "\n".join(text.splitlines()[-20:])}
     before = text[:m[-1].start()].splitlines()
@@ -618,17 +865,20 @@ def close_job(job: str) -> str:
     j = all_jobs.get(job)
     if j is None:
         raise HerdrError("not_ours", f"{job} is not a auren job; auren only closes tabs it created")
-    try:
-        herdr("tab", "close", j.tab_id)
-    except HerdrError as e:
-        if e.code not in ("tab_not_found", "not_found"):
-            raise
+    if j.backend == "app":
+        _app().end(j.pane_id, j.name)
+    else:
+        try:
+            herdr("tab", "close", j.tab_id)
+        except HerdrError as e:
+            if e.code not in ("tab_not_found", "not_found"):
+                raise
     del all_jobs[job]
     _save_jobs(all_jobs)
     return f"closed {job}"
 
 
 def focus(agent: str, hint: str = "") -> str:
-    """Switch herdr's view to an agent's pane and bring herdr's window up (opening it if needed)."""
+    """Switch the view to an agent's pane and bring herdr's (or the Herdr app's) window up, opening it if needed."""
     a = resolve(agent, hint)
-    return f"{_show('agent', 'focus', a.pane_id)}: {a.describe()}"
+    return f"{_show_agent(a)}: {a.describe()}"

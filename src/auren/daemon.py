@@ -55,10 +55,12 @@ from . import memory, notice, proactive
 from .brain import Brain, BrainError, Interrupted, prompt
 from .config import LOCK, MAC, RUNTIME_DIR, SOCKET, STATE_DIR, STATE_FILE, TOOLS_SOCKET
 from .ears import Listening, vocabulary
+from .hands.herdr import installed_backends
 from .live import Level, describe, notice_kind
 from .profile import Profile
 from .safety import LEVELS, TOKEN_TTL, parse_answer
 from .settings import BY_FLAT as SETTING_KEYS
+from .settings import HERDR_USES
 from .settings import load as load_settings
 from .settings import save as save_settings
 from .tools import Outcome, Runtime
@@ -278,7 +280,8 @@ class Daemon:
                                    "autosendAfter": self.autosend_after, "origin": self._origin(),
                                    "proactivePaused": self._proactive_paused, "sessionId": self.session_id,
                                    "memoryEnabled": memory.enabled(),
-                                   "focus": self.focus.view(pc=True) if self.focus else None, **extra}))
+                                   "focus": self.focus.view(pc=True) if self.focus else None,
+                                   "herdr": self.settings.get("herdr", "auto"), "herdrs": installed_backends(), **extra}))
         tmp.replace(STATE_FILE)
         if self.phone:
             self.phone.state_changed()
@@ -314,7 +317,7 @@ class Daemon:
                      if k not in ("state", "detail", "since", "pid", "brain", "mode", "effort", "codexModel", "codexEffort",
                                   "voice", "voiceName", "voices", "tts", "safety", "autosend", "autosendAfter", "origin",
                                   "blindfold", "blindfoldResult", "blindfoldReason", "proactivePaused",
-                                  "sessionId", "memoryEnabled", "focus")}
+                                  "sessionId", "memoryEnabled", "focus", "herdr", "herdrs")}
         except (OSError, json.JSONDecodeError):
             extra = {}
         self.set_state(self.state, self.detail, **extra)
@@ -566,6 +569,13 @@ class Daemon:
             return "safety " + level
         if cmd == "autosend":
             return self._autosend(arg.split())
+        if cmd == "herdr":
+            use = arg.strip()
+            if use not in HERDR_USES:
+                return "usage: herdr " + "|".join(HERDR_USES)
+            self._save({"herdr": use})           # the tools read it from config.toml at their next job
+            self._refresh_state()
+            return "herdr " + use
         if cmd == "blindfold":
             want = {"on": True, "off": False, "toggle": not self.tools.blindfold}.get(arg.strip())
             if want is None:

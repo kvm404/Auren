@@ -7,7 +7,8 @@
 # available, confirm, updating, failed (Updates page), refused (Vocabulary page), pairing (a QR code up),
 # firewall (ufw keeps phones out: the firewall step, before the QR code), tsoff (Tailscale off on the PC), nophone (none paired, not listening), app (Get the app's QR code) (Phone page), cursor, nav, down (the keyboard cursor; down goes to the page's last row),
 # awaiting (Auren is asking two yes/no questions: every page of that run shows it), autosend (auto-send is on,
-# after 5 s: every page of that run too),
+# after 5 s: every page of that run too), herdr (both the Herdr app and herdr are installed: the Brain page offers
+# the choice; every page of that run too),
 # blindfold, blindfold-running, blindfold-ok, blindfold-failed (Blindfold mode: Home's switch and the bar icon).
 # PANEL_MAX_HEIGHT=500 caps the panel's height like a short screen does. PANEL_PACKAGED=1 shows an install
 # made with the Arch package.
@@ -50,8 +51,10 @@ asking=''
 [[ ,$shots, != *:awaiting,* ]] || asking=",\"awaiting\":true,\"question\":\"• Close Calculator “Calc”?\\n• Run \`rm -r old-notes\`? It can change your system or data (rm).\",\"until\":$((now + 300))"
 autosend=false
 [[ ,$shots, != *:autosend,* ]] || autosend=true
-printf '{"state":"idle","detail":"","since":%s,"pid":%s,"voice":true,"voiceName":"Everly","mode":"auto","effort":"low","codexModel":"gpt-6-luna","codexEffort":"low","safety":"ask","tts":{"speed":1.0,"volume":1.0,"pause":0.1},"autosend":%s,"autosendAfter":5%s}' \
-  "$now" "$keeper" "$autosend" "$asking" >"$tmp/run/auren/state.json"
+herdrs='["cli"]'
+[[ ,$shots, != *:herdr,* ]] || herdrs='["app","cli"]'
+printf '{"state":"idle","detail":"","since":%s,"pid":%s,"voice":true,"voiceName":"Everly","mode":"auto","effort":"low","codexModel":"gpt-6-luna","codexEffort":"low","safety":"ask","tts":{"speed":1.0,"volume":1.0,"pause":0.1},"autosend":%s,"autosendAfter":5,"herdr":"auto","herdrs":%s%s}' \
+  "$now" "$keeper" "$autosend" "$herdrs" "$asking" >"$tmp/run/auren/state.json"
 # The phone server, listening on both paths with one of the two paired phones connected, and a sample QR code.
 printf '{"on":true,"idle":false,"port":8735,"addrs":[{"ip":"100.101.102.103","via":"tailscale","ok":true},{"ip":"192.168.1.20","via":"lan","ok":true}],"fp":"ab","why":"","missing":{},"connected":[{"id":"a1b2c3","name":"Pixel 9","via":"tailscale"}],"pid":%s,"at":%s}' \
   "$keeper" "$now" >"$tmp/run/auren/phone.json"

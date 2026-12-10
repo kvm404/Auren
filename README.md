@@ -135,7 +135,7 @@ protocol.
 | **Brain** | Your signed-in Claude Code on Claude Haiku, with Codex as backup. No extra API key. |
 | **Ears** (speech to text) | AssemblyAI, only while you're talking. |
 | **Voice** (text to speech) | Gradium's Phonon, running on your own CPU, in four voices. |
-| **Coding agents** | herdr (optional) |
+| **Coding agents** | herdr or the Herdr app (optional) |
 | **Browser** | Open Browser Use (optional) |
 | **Phone** | The Auren Android app, over your Wi-Fi or Tailscale, with TLS pinned to your PC's own certificate (optional) |
 

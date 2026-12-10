@@ -312,10 +312,16 @@ def hyprland() -> dict:
 
 @soft
 def herdr() -> dict | None:
+    from ..hands import herdr_app
     from ..integrations import active
     if not active("herdr"):
         return None                      # not set up here: left out of the snapshot
+    # The Herdr app's spaces, by what its window shows (nothing when its core is down)
+    spaces = herdr_app.layout() if herdr_app.installed() else []
+    return {"workspaces": _herdr_cli() if shutil.which("herdr") else [], "spaces": spaces}
 
+
+def _herdr_cli() -> list[dict]:
     def get(*args) -> dict:
         return json.loads(run(["herdr", *args]))["result"]
 
@@ -323,7 +329,7 @@ def herdr() -> dict | None:
         workspaces = get("workspace", "list")["workspaces"]
     except RuntimeError as e:
         if "server_not_running" in str(e):
-            return {"workspaces": []}    # no server, no agents (start_agent starts one)
+            return []                    # no server, no agents (start_agent starts one)
         raise
     tabs = get("tab", "list")["tabs"]
     panes = get("pane", "list")["panes"]
@@ -344,7 +350,7 @@ def herdr() -> dict | None:
             wtabs.append({"tab_id": t["tab_id"], "label": t.get("label"), "panes": tpanes})
         out.append({"workspace_id": w["workspace_id"], "label": w.get("label"), "focused": w.get("focused"),
                     "tabs": wtabs})
-    return {"workspaces": out}
+    return out
 
 
 @soft

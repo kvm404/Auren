@@ -537,6 +537,9 @@ def main() -> int:
     brains = choices("Brain", [("auto", "Auto (Claude, then Codex)"), ("claude", "Claude Code"), ("codex", "Codex")], "brain")
     levels = choices("Safety", [("ask", "Ask every time"), ("task", "Ask once per task"), ("free", "Auto"),
                                 ("never", "Full access")], "safety")
+    herdrs = choices("Coding agents open in", [("auto", "Auto (the Herdr app when it's running)"), ("app", "Herdr app"),
+                                               ("cli", "herdr CLI")], "herdr")
+    herdr_menu = next(iter(herdrs.values())).parent()          # offered only when both are installed
 
     mascot_menu = menu.addMenu("Mascot")
     mascot_group = QActionGroup(mascot_menu)
@@ -582,7 +585,8 @@ def main() -> int:
         fresh.setText(f"Fresh conversation ({key_label(str(s.get('keys.talk_fresh', 'ctrl+alt+shift+a')))})")
         voice_on.setChecked(bool(s["voice"]))
         autosend.setChecked(bool(s["autosend"]))
-        for options, value in ((voices, s["voiceName"]), (brains, s["brain"]), (levels, s["safety"])):
+        herdr_menu.menuAction().setVisible(len(st.get("herdrs") or []) > 1)
+        for options, value in ((voices, s["voiceName"]), (brains, s["brain"]), (levels, s["safety"]), (herdrs, s["herdr"])):
             if value in options:
                 options[value].setChecked(True)
         kinds.get(bridge._prefs.get("mascot", "auren"), kinds["auren"]).setChecked(True)

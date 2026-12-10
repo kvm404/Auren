@@ -64,10 +64,26 @@ def test_snapshot_with_herdr_but_no_server_says_no_workspaces(monkeypatch):
     def run(cmd, **kw):
         raise RuntimeError(f"herdr exited 1: {error[0]}")
     monkeypatch.setattr(collect, "run", run)
-    assert collect.herdr() == {"workspaces": []}
+    monkeypatch.setattr(collect.shutil, "which", lambda name: "/usr/bin/" + name)
+    assert collect.herdr() == {"workspaces": [], "spaces": []}
     assert render._herdr(collect.herdr()) == ["- none open"]
     error[0] = "boom"
     assert "error" in collect.herdr()                 # other failures still show
+
+
+def test_snapshot_shows_the_herdr_apps_spaces(monkeypatch):
+    from auren.hands import herdr_app
+    from auren.profile import collect
+    monkeypatch.setattr(collect.shutil, "which", lambda name: None)          # no herdr CLI
+    monkeypatch.setattr(herdr_app, "installed", lambda: True)
+    monkeypatch.setattr(herdr_app, "running", lambda: True)
+    monkeypatch.setattr(herdr_app, "hc", lambda *a, **kw: {"terminals": [
+        {"address": "t4b", "agent": "claude-code", "cwd": "/home/u/Projects/auren", "status": "working", "where": "auren / 2"},
+        {"address": "t48", "agent": "bash", "cwd": "/home/u/Projects/auren", "where": "auren / 1"},
+        {"address": "t9", "agent": "bash", "cwd": "/tmp"}]})                  # a background terminal: not shown
+    lines = render._herdr(collect.herdr())
+    assert lines == ["- Herdr app space “auren”: tab 2: agent `claude` (working) in /home/u/Projects/auren; "
+                     "tab 1: shell in /home/u/Projects/auren"]
 
 
 def test_snapshot_names_special_workspaces_without_ids(monkeypatch):

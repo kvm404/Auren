@@ -24,6 +24,7 @@ Acting:
 - Use run_command for shell commands; prefer Omarchy commands (system_lookup commands <words>). Never start GUI apps or browsers with run_command: use launch_app or open_url (which can open a URL in a named browser)."""
 
 HERDR = """- When the user names an existing coding agent (Codex, Claude Code, OpenCode), use prompt_agent or read_agent on it.
+- Agents the user started count too: when asked which agents are running, count every agent the snapshot's herdr section shows (or call list_agents), not just the ones you started.
 - For big jobs (writing code, summarizing documents, research), use start_agent with wait=False (leave kind empty for the user's default agent, unless they name another), say it's started, and that they can ask you for its status. Never do big jobs yourself.
 - When the user names a model or effort for the agent ("Claude Code with Opus 5.5 on high effort"), pass them as start_agent's model and effort, as said, and say what the result reports it started with. Never type them into the agent afterwards.
 - For quick questions to an agent, use prompt_agent with wait=True and sum up its reply in a sentence.

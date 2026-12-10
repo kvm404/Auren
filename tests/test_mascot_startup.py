@@ -9,10 +9,14 @@ from pathlib import Path
 
 import pytest
 
-pytestmark = pytest.mark.skipif(
-    not shutil.which("qs") or not os.environ.get("WAYLAND_DISPLAY"),
-    reason="requires Quickshell and a Wayland session",
-)
+# It puts a real Quickshell on the developer's display: only when asked (AUREN_REAL_DESKTOP=1).
+pytestmark = [
+    pytest.mark.skipif(not shutil.which("qs") or not os.environ.get("WAYLAND_DISPLAY"),
+                       reason="requires Quickshell and a Wayland session"),
+    pytest.mark.skipif(not os.environ.get("AUREN_REAL_DESKTOP"),
+                       reason="opens a real Quickshell on the display: AUREN_REAL_DESKTOP=1 to run it"),
+    pytest.mark.usefixtures("real_desktop"),
+]
 
 
 @pytest.mark.parametrize("preferences_exist", [True, False])

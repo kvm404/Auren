@@ -37,7 +37,7 @@ class Integration:
 
 
 INTEGRATIONS = {
-    "herdr": Integration("herdr", "coding agents in herdr",
+    "herdr": Integration("herdr", "coding agents in herdr or the Herdr app",
                          frozenset({"list_agents", "read_agent", "prompt_agent", "start_agent", "show_agent"})),
     "browser": Integration("browser", "browser tools (Open Browser Use)",
                            frozenset({"browser_open", "browser_read", "browser_click", "browser_type", "browser_scroll",
@@ -69,7 +69,8 @@ def installed(name: str) -> tuple[bool, str]:
 
 def _installed(name: str) -> tuple[bool, str]:
     if name == "herdr":
-        return (True, "") if shutil.which("herdr") else (False, "herdr isn't installed")
+        from .hands import herdr
+        return (True, "") if herdr.installed_backends() else (False, "neither herdr nor the Herdr app is installed")
     if name == "browser":
         # Files only: this runs for every tool call. Which browser and profile is decided when a tool runs.
         from .hands import obu

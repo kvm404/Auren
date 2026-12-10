@@ -51,7 +51,7 @@ _HOLD = {"shift": "shift", "ctrl": "ctrl", "control": "ctrl", "alt": "alt", "opt
 _MOD_KEYS = {"cmd": 55, "shift": 56, "alt": 58, "ctrl": 59}
 
 TERMINALS = frozenset({"terminal", "iterm2", "iterm", "ghostty", "alacritty", "kitty", "wezterm", "wezterm-gui",
-                       "warp", "hyper", "tabby", "rio"})
+                       "warp", "hyper", "tabby", "rio", "herdr"})
 
 _clicked: dict | None = None
 _last_view: dict | None = None

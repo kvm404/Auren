@@ -54,13 +54,48 @@ def read_jobs() -> dict:
 
 
 def agent_statuses() -> dict[str, str]:
-    """pane id -> herdr's agent status (idle, working, blocked, done)."""
-    from ..hands import herdr
-    return {a["pane_id"]: a.get("agent_status", "unknown") for a in herdr.herdr("agent", "list", timeout=10)["agents"]}
+    """pane id (herdr) or terminal address (the Herdr app) -> the agent's status (idle, working, blocked,
+    done). One that isn't running has no agents; one that runs and doesn't answer raises (try again later)."""
+    from ..hands import herdr, herdr_app
+    out: dict[str, str] = {}
+    try:
+        out |= {a["pane_id"]: a.get("agent_status", "unknown")
+                for a in herdr.herdr("agent", "list", timeout=10)["agents"]}
+    except herdr.HerdrError as e:
+        if e.code not in ("server_not_running", "not_installed") or not herdr_app.installed():
+            raise                              # herdr only, as before: no answer is no answer
+    # Auren's own app jobs only, each checked as its own (a new core gives out the same addresses);
+    # "unknown" where that can't be read now (the core is down or slow): the job stays as it was.
+    records = read_jobs()                      # while it's rewritten this raises: the callers read again later
+    mine = {r["pane_id"]: name for name, r in records.items()
+            if isinstance(r, dict) and r.get("backend") == "app" and r.get("pane_id")}
+    if not mine:
+        return out
+    if not (herdr_app.installed() and herdr_app.running()):
+        return out | dict.fromkeys(mine, "unknown")
+    live = {t["address"]: t for t in herdr_app.terminals()}
+    if not live and not herdr_app.running():    # it stopped just now: not known, not gone
+        return out | dict.fromkeys(mine, "unknown")
+    for address, name in mine.items():
+        if address not in live:
+            continue                                # gone
+        try:
+            if herdr_app.owned(address, str(name)):
+                out[address] = live[address].get("status") or "unknown"
+        except herdr.HerdrError:
+            out[address] = "unknown"
+    return out
 
 
 def pane_text(pane_id: str) -> str:
-    from ..hands import herdr
+    from ..hands import herdr, herdr_app
+    if ":" not in pane_id:                     # a Herdr app terminal (t5j), not a herdr pane (w1:p2)
+        if not herdr_app.running():            # reading would start its core: read again later
+            raise herdr.HerdrError("server_not_running", "the Herdr app's core isn't running")
+        name = next((n for n, r in read_jobs().items() if isinstance(r, dict) and r.get("pane_id") == pane_id), "")
+        if not herdr_app.owned(pane_id, str(name)):
+            return ""                          # another terminal has its address now: nothing of the job's
+        return herdr._read(pane_id, 200, "app")
     return herdr.herdr("pane", "read", pane_id, "--source", "recent-unwrapped", "--lines", "200", raw=True,
                        timeout=10)
 
@@ -141,6 +176,9 @@ class Events:
                     if statuses is None:
                         return False              # herdr isn't answering: try again next time
                 now_is = statuses.get(rec.get("pane_id", ""))
+                if now_is == "unknown" and rec.get("backend") == "app":
+                    whole = False                 # the Herdr app couldn't say now: as it was, read again next time
+                    continue
                 if now_is is None:
                     seen.pop(key, None)           # the agent is gone (its tab was closed)
                     continue
