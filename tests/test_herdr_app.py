@@ -601,3 +601,27 @@ def test_a_jobs_file_being_rewritten_is_read_again_later(app, monkeypatch):
     monkeypatch.setattr(events, "read_jobs", flaky)
     available, rows = phone_server.desk_jobs()
     assert available is False and [r["status"] for r in rows] == ["unknown"]     # not "gone": read again later
+
+
+def test_a_command_jobs_output_is_read_only_from_its_own_running_terminal(app, monkeypatch):
+    from auren.proactive import events
+    herdr._save_jobs({"build": herdr.Job("build", "", "t9", "/p", None, backend="app")})
+    app.screens["t9"] = ["make\nAUREN_EXIT=0"]
+    app.terms = {"t9": {"address": "t9", "agent": "bash"}}
+    assert events.pane_text("t9") == ""                                  # not labelled: another's now
+    app.labels["t9"] = {"auren.job": "build"}
+    assert "AUREN_EXIT=0" in events.pane_text("t9")
+    monkeypatch.setattr(herdr_app, "running", lambda: False)
+    reads = len([c for c in app.calls if c[:2] == ("hc", "read")])
+    with pytest.raises(HerdrError):
+        events.pane_text("t9")
+    assert len([c for c in app.calls if c[:2] == ("hc", "read")]) == reads     # never starts the core
+
+
+def test_a_core_that_stops_between_checks_isnt_taken_for_gone(app, monkeypatch):
+    from auren.proactive import events
+    monkeypatch.setattr(herdr, "herdr", lambda *a, **k: (_ for _ in ()).throw(HerdrError("server_not_running", "")))
+    herdr._save_jobs({"fix": herdr.Job("fix", "", "t5", "/p", "claude", backend="app")})
+    up = iter([True, False, False])
+    monkeypatch.setattr(herdr_app, "running", lambda: next(up))
+    assert events.agent_statuses() == {"t5": "unknown"}

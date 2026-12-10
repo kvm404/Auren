@@ -74,6 +74,8 @@ def agent_statuses() -> dict[str, str]:
     if not (herdr_app.installed() and herdr_app.running()):
         return out | dict.fromkeys(mine, "unknown")
     live = {t["address"]: t for t in herdr_app.terminals()}
+    if not live and not herdr_app.running():    # it stopped just now: not known, not gone
+        return out | dict.fromkeys(mine, "unknown")
     for address, name in mine.items():
         if address not in live:
             continue                                # gone
@@ -86,8 +88,13 @@ def agent_statuses() -> dict[str, str]:
 
 
 def pane_text(pane_id: str) -> str:
-    from ..hands import herdr
+    from ..hands import herdr, herdr_app
     if ":" not in pane_id:                     # a Herdr app terminal (t5j), not a herdr pane (w1:p2)
+        if not herdr_app.running():            # reading would start its core: read again later
+            raise herdr.HerdrError("server_not_running", "the Herdr app's core isn't running")
+        name = next((n for n, r in read_jobs().items() if isinstance(r, dict) and r.get("pane_id") == pane_id), "")
+        if not herdr_app.owned(pane_id, str(name)):
+            return ""                          # another terminal has its address now: nothing of the job's
         return herdr._read(pane_id, 200, "app")
     return herdr.herdr("pane", "read", pane_id, "--source", "recent-unwrapped", "--lines", "200", raw=True,
                        timeout=10)
