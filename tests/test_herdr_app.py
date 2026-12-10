@@ -478,3 +478,31 @@ def test_a_new_core_reusing_a_jobs_address_doesnt_get_its_name(app):
     with pytest.raises(HerdrError, match="not_ours"):
         herdr.close_job("fix-api")
     assert not any(c[:2] in (("hc", "kill"), ("hc", "rm")) for c in app.calls)
+
+
+def test_a_job_that_cant_be_checked_is_kept_but_names_nothing(app, monkeypatch):
+    herdr._save_jobs({"fix-api": herdr.Job("fix-api", "", "t7", "/p", "claude", backend="app")})
+    app.terms = {"t7": {"address": "t7", "agent": "claude-code", "cwd": "/p", "status": "idle"}}
+    timeouts = []
+    def slow(*args, **kw):
+        if args[0] == "get":
+            timeouts.append(kw.get("timeout"))
+            raise HerdrError("timeout", "hc get took longer than 5s")
+        return FakeApp.hc(app, *args, **kw)
+    monkeypatch.setattr(herdr_app, "hc", slow)
+    assert "fix-api" not in herdr.list_agents()
+    assert "fix-api" in herdr._load_jobs() and timeouts == [5]                # one short check per request
+
+
+def test_a_space_whose_folders_cant_be_read_starts_nothing(app, monkeypatch):
+    monkeypatch.setattr("auren.integrations.agent_installed", lambda kind: True)
+    app.spaces = [{"id": "spU", "name": "klasp", "folder": "/home/u", "machine": None,
+                   "tabs": [{"terminals": [{"terminal": "t1"}]}]}]
+    def slow(*args, **kw):
+        if args[0] == "get":
+            raise HerdrError("timeout", "hc get took longer than 5s")
+        return FakeApp.hc(app, *args, **kw)
+    monkeypatch.setattr(herdr_app, "hc", slow)
+    with pytest.raises(HerdrError, match="timeout"):
+        herdr.start_agent("claude", space="klasp")
+    assert app.did("tab.new") is None

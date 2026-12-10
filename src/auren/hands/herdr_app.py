@@ -205,8 +205,8 @@ def keys(address: str, *names: str) -> None:
     hc("keys", address, *names, "--json")
 
 
-def get(address: str) -> dict:
-    return hc("get", address, "--json")
+def get(address: str, timeout: float = 30) -> dict:
+    return hc("get", address, "--json", timeout=timeout)
 
 
 def _state(t: dict) -> str | None:
@@ -295,7 +295,7 @@ def owned(address: str, job: str) -> bool:
     """The terminal is the one Auren made for `job` (its auren.job label), not one that got its address later.
     A terminal that's gone isn't; any other failure is raised, so the job is kept to close later."""
     try:
-        return get(address).get("labels", {}).get("auren.job") == job
+        return get(address, timeout=5).get("labels", {}).get("auren.job") == job
     except HerdrError as e:
         if e.code == "not_found":
             return False
@@ -331,11 +331,14 @@ def _remember_space(space: str) -> None:
 
 
 def _cwd(address: str) -> str:
-    """The folder a terminal is in now (its shell's or program's), not the one it started in."""
+    """The folder a terminal is in now (its shell's or program's), not the one it started in. "" if it's gone;
+    other failures are raised: guessing could start the agent in the wrong project."""
     try:
-        t = get(address)
-    except HerdrError:
-        return ""
+        t = get(address, timeout=5)
+    except HerdrError as e:
+        if e.code == "not_found":
+            return ""
+        raise
     return (t.get("foreground") or {}).get("cwd") or t.get("cwd") or ""
 
 

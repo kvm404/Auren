@@ -147,7 +147,8 @@ def agents() -> list[Agent]:
     live = _cli_agents()
     if _app().installed():
         live += _app().agents()
-    named = {(j.backend, j.pane_id): j.name for j in jobs()}
+    kept, unsure = _checked_jobs()
+    named = {(j.backend, j.pane_id): j.name for j in kept if j.name not in unsure}
     for a in live:
         a.name = a.name or named.get((a.backend, a.pane_id))
     return live
@@ -252,6 +253,12 @@ def _save_jobs(jobs: dict[str, Job]) -> None:
 def jobs() -> list[Job]:
     """auren's jobs whose tab (in the app: terminal) still exists; closed ones are forgotten. Where that
     can't be known (the server is down), jobs are kept."""
+    return _checked_jobs()[0]
+
+
+def _checked_jobs() -> tuple[list[Job], set[str]]:
+    """jobs(), and the names of those whose terminal couldn't be checked as theirs (kept, but not to be
+    given to a terminal)."""
     all_jobs = _load_jobs()
     live: dict[str, set[str] | None] = {}
     if any(j.backend == "cli" for j in all_jobs.values()):
@@ -263,18 +270,19 @@ def jobs() -> list[Job]:
         live["app"] = _app().live()
     alive = {k: j for k, j in all_jobs.items()
              if live.get(j.backend) is None or (j.pane_id if j.backend == "app" else j.tab_id) in live[j.backend]}
+    unsure: set[str] = set()
     if live.get("app") is not None:
         # A new core (another HC_SESSION, its state reset) gives out the same addresses: a terminal is the job's
-        # only if it carries the job's label. Where that can't be checked, the job is kept.
+        # only if it carries the job's label. Where that can't be checked, the job is kept to check again.
         for k, j in list(alive.items()):
             try:
                 if j.backend == "app" and not _app().owned(j.pane_id, j.name):
                     del alive[k]
             except HerdrError:
-                pass
+                unsure.add(k)
     if alive.keys() != all_jobs.keys():
         _save_jobs(alive)
-    return list(alive.values())
+    return list(alive.values()), unsure
 
 
 def _slug(text: str, taken: set[str]) -> str:
@@ -622,7 +630,9 @@ def _asks_to_bypass(pane_id: str, backend: str, task: str = "") -> dict:
 
 def list_agents() -> str:
     live = agents()
-    mine = {(j.backend, j.pane_id) for j in jobs()}
+    saved = _load_jobs()                       # agents() checked them: a job's name is on its own terminal only
+    mine = {(a.backend, a.pane_id) for a in live
+            if (j := saved.get(a.name or "")) and (j.backend, j.pane_id) == (a.backend, a.pane_id)}
     if not live:
         return "No coding agents are running in herdr."
     return "\n".join(("[auren job] " if (a.backend, a.pane_id) in mine else "") + a.describe() for a in live)
@@ -695,7 +705,7 @@ def start_agent(kind: str = "", cwd: str = "", name: str = "", task: str = "",
         raise HerdrError("bad_cwd", f"folder does not exist: {cwd}")
     # a model, effort or flag it can't take fails before a tab opens
     flags, chosen = agent_flags(kind, model, effort, resume, full_access, task)
-    taken = {a.name for a in agents() if a.name} | {j.name for j in jobs()}
+    taken = {a.name for a in agents() if a.name} | set(_load_jobs())
     name = _slug(name or _task_name(task) or Path(cwd).name or kind, taken)
     try:
         trust_folder(kind, cwd)
