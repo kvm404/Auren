@@ -717,7 +717,7 @@ def start_agent(kind: str = "", cwd: str = "", name: str = "", task: str = "",
     if kind is None:
         raise HerdrError("bad_kind", f"{asked} isn't a coding agent Auren knows ({', '.join(sorted(set(KINDS.values())))})")
     use = backend()
-    where = (_app().find_space(space) if use == "app" else _find_workspace(space)) if space.strip() else {}
+    where = (_app().find_space(space, show) if use == "app" else _find_workspace(space)) if space.strip() else {}
     cwd = str(Path(os.path.expanduser(cwd or where.get("folder") or "~")).resolve())
     if not Path(cwd).is_dir():
         raise HerdrError("bad_cwd", f"folder does not exist: {cwd}")

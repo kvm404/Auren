@@ -522,10 +522,47 @@ def test_finished_app_agents_are_told_without_a_herdr_server(app, monkeypatch):
     def no_server(*args, **kw):
         raise HerdrError("server_not_running", "no herdr server")
     monkeypatch.setattr(herdr, "herdr", no_server)
-    app.terms = {"t5": {"address": "t5", "agent": "claude-code", "status": "done"}, "t6": {"address": "t6", "agent": "bash"}}
-    assert events.agent_statuses() == {"t5": "done", "t6": "unknown"}
+    herdr._save_jobs({"fix": herdr.Job("fix", "", "t5", "/p", "claude", backend="app")})
+    app.terms = {"t5": {"address": "t5", "agent": "claude-code", "status": "done"},
+                 "t6": {"address": "t6", "agent": "claude-code", "status": "done"}}       # the user's own
+    app.labels["t5"] = {"auren.job": "fix"}
+    assert events.agent_statuses() == {"t5": "done"}
     app.screens["t5"] = ["❯ fix it\n● fixed"]
     assert events.pane_text("t5") == "❯ fix it\n● fixed"
+
+
+def test_a_reused_address_is_never_told_as_the_job(app, monkeypatch):
+    from auren.proactive import events
+    monkeypatch.setattr(herdr, "herdr", lambda *a, **k: (_ for _ in ()).throw(HerdrError("server_not_running", "")))
+    herdr._save_jobs({"fix": herdr.Job("fix", "", "t5", "/p", "claude", backend="app")})
+    app.terms = {"t5": {"address": "t5", "agent": "claude-code", "status": "done"}}       # a new core's t5
+    assert events.agent_statuses() == {}
+
+
+def test_while_the_apps_core_is_down_a_job_stays_as_it_was(app, monkeypatch, tmp_path):
+    from auren.proactive import events
+    monkeypatch.setattr(herdr, "herdr", lambda *a, **k: (_ for _ in ()).throw(HerdrError("server_not_running", "")))
+    herdr._save_jobs({"fix": herdr.Job("fix", "", "t5", "/p", "claude", backend="app", asked=5.0)})
+    monkeypatch.setattr(herdr_app, "running", lambda: False)
+    assert events.agent_statuses() == {"t5": "unknown"}
+    rec = {"pane_id": "t5", "kind": "claude", "backend": "app", "asked": 5.0, "started": 1.0}
+    seen, out = {"fix": "working"}, []
+    ev = events.Events(jobs=lambda: {"fix": rec}, statuses=lambda: {"t5": "unknown"}, screen=lambda p: "")
+    assert ev._job_events({"fix": ("fix", rec)}, seen, {}, 0.0, 10.0, out) is False
+    assert seen == {"fix": "working"} and out == []                  # not taken for gone: told once it's back
+    ev.statuses = lambda: {"t5": "done"}
+    ev._job_events({"fix": ("fix", rec)}, seen, {}, 0.0, 20.0, out)
+    assert len(out) == 1 and "finished" in out[0]["text"]
+
+
+def test_blindfold_never_opens_the_window_for_a_space(app, monkeypatch, tmp_path):
+    monkeypatch.setattr("auren.integrations.agent_installed", lambda kind: True)
+    app.window_open = False
+    opened = []
+    monkeypatch.setattr(herdr_app, "open_window", lambda: opened.append(1) or False)
+    with pytest.raises(HerdrError, match="window is closed"):
+        herdr.start_agent("claude", space="Socials", show=False)
+    assert opened == []
 
 
 def test_with_herdr_only_no_answer_is_still_no_answer(monkeypatch):

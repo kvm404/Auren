@@ -342,11 +342,12 @@ def _cwd(address: str) -> str:
     return (t.get("foreground") or {}).get("cwd") or t.get("cwd") or ""
 
 
-def find_space(name: str) -> dict:
+def find_space(name: str, show_window: bool = True) -> dict:
     """The user's space called `name` (case ignored), on this machine: its id, name and folder. The window
-    opens for it, as it does for a new agent."""
-    if not (window_open() or open_window()):
-        raise HerdrError("no_window", "the Herdr app's window wouldn't open")
+    opens for it, as it does for a new agent (unless not show_window: then a closed window is an error)."""
+    if not window_open() and not (show_window and open_window()):
+        raise HerdrError("no_window", "the Herdr app's window is closed" if not show_window
+                                      else "the Herdr app's window wouldn't open")
     spaces = [s for s in window("ls").get("spaces", []) if not s.get("machine")]
     for s in spaces:
         if (s.get("name") or "").lower() == name.strip().lower():

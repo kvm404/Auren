@@ -64,8 +64,27 @@ def agent_statuses() -> dict[str, str]:
     except herdr.HerdrError as e:
         if e.code not in ("server_not_running", "not_installed") or not herdr_app.installed():
             raise                              # herdr only, as before: no answer is no answer
-    if herdr_app.installed() and herdr_app.running():
-        out |= {t["address"]: t.get("status") or "unknown" for t in herdr_app.terminals()}
+    # Auren's own app jobs only, each checked as its own (a new core gives out the same addresses);
+    # "unknown" where that can't be read now (the core is down or slow): the job stays as it was.
+    try:
+        records = read_jobs()
+    except (OSError, ValueError):
+        records = {}
+    mine = {r["pane_id"]: name for name, r in records.items()
+            if isinstance(r, dict) and r.get("backend") == "app" and r.get("pane_id")}
+    if not mine:
+        return out
+    if not (herdr_app.installed() and herdr_app.running()):
+        return out | dict.fromkeys(mine, "unknown")
+    live = {t["address"]: t for t in herdr_app.terminals()}
+    for address, name in mine.items():
+        if address not in live:
+            continue                                # gone
+        try:
+            if herdr_app.owned(address, str(name)):
+                out[address] = live[address].get("status") or "unknown"
+        except herdr.HerdrError:
+            out[address] = "unknown"
     return out
 
 
@@ -153,6 +172,9 @@ class Events:
                     if statuses is None:
                         return False              # herdr isn't answering: try again next time
                 now_is = statuses.get(rec.get("pane_id", ""))
+                if now_is == "unknown" and rec.get("backend") == "app":
+                    whole = False                 # the Herdr app couldn't say now: as it was, read again next time
+                    continue
                 if now_is is None:
                     seen.pop(key, None)           # the agent is gone (its tab was closed)
                     continue
