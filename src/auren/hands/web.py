@@ -17,6 +17,22 @@ def using_abu() -> bool:
     return current().get("browser.use") == "abu"
 
 
+def resolve(target: str) -> str:
+    """The item a target names, looked up once (words of a label can name another item the next time): abu's
+    ref for it. Open Browser Use's numbers and pins are looked up as before."""
+    if using_abu():
+        from . import abu
+        return abu.resolve(target)
+    return target
+
+
+def new_turn() -> None:
+    """The user said something new (abu lets go of the tabs, and a Cancel on the debugging bar is over)."""
+    if using_abu():
+        from . import abu
+        abu.new_turn()
+
+
 def __getattr__(name: str):
     if using_abu():
         from . import abu

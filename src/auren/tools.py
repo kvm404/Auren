@@ -163,6 +163,8 @@ class Runtime:
         said: what the user said, which the judge reads (empty for text the user didn't say)."""
         s = self._session(sid)
         s.turn, s.cancelled = s.turn + 1, False
+        with contextlib.suppress(Exception):      # abu lets go of the tabs; never fails a turn
+            web.new_turn()
         if said.strip():
             self._heard(s, "user", said)
             s.spoke = s.turn
@@ -863,7 +865,10 @@ def browser_click(target: str, expect_download: bool = False) -> str:
     click. expect_download=True waits for a file to finish downloading and returns its path. Clicks that
     buy, pay, send, post, submit or delete make the tool ask the user itself: just click, don't ask in words first."""
     try:
+        target = web.resolve(target)
         label = web.label_of(target)
+        if label is None:
+            return f"error: nothing to click matches '{target}' (read the page again for current items)"
         if label and web.RISKY_CLICK.search(label):
             here, pinned = web.page(), web.pin(target)
     except web.BrowserError as e:
@@ -883,7 +888,7 @@ def browser_click(target: str, expect_download: bool = False) -> str:
                                                                 {"url": here["url"], "name": label, **box}), "web page"),
                      check, message=message, same=_same_chat(here))
     # What was checked not to be risky is what is clicked: abu refuses if the item's name is another by then.
-    return _web(_run(web.browser_click, target, None, expect_download, {"name": label} if label is not None else None))
+    return _web(_run(web.browser_click, target, None, expect_download, {"name": label}))
 
 
 @tool(lock=BROWSER)
@@ -893,6 +898,10 @@ def browser_type(target: str, text: str, submit: bool = False) -> str:
     box runs straight away; submitting any other field (a message, a comment, a form) makes the tool ask the
     user itself, since it can send or post: just call it, don't ask in words first."""
     _warm_judge()
+    try:
+        target = web.resolve(target)         # looked up once: what is checked is what is typed into
+    except web.BrowserError as e:
+        return f"error: {e}"
     if submit:
         try:
             f = web.field_of(target)
@@ -918,7 +927,8 @@ def browser_type(target: str, text: str, submit: bool = False) -> str:
                          lambda: safety.untrusted(web.browser_type(pinned, text, True, None,
                                                                    {"url": here["url"], "name": f["label"]}), "web page"), check,
                          message=_message(text, f["label"], here, "by pressing Enter"), same=_same_chat(here))
-    out = _web(_run(web.browser_type, target, text, submit))
+    # A search box submits straight away: still the field that was looked at (abu checks its name).
+    out = _web(_run(web.browser_type, target, text, submit, None, {"name": f["label"]} if submit else None))
     if not out.startswith("error:"):
         _remember_typed(target, "" if submit else text)          # a search sends nothing
     return out

@@ -23,6 +23,7 @@ from __future__ import annotations
 
 import contextlib
 import json
+import queue
 import re
 import threading
 import time
@@ -33,21 +34,28 @@ from .. import safety
 from . import abu_client, browsers
 from . import browser as obu_browser
 from . import obu as obu_hosts
-from .browser import RISKY_CLICK, BrowserError, bookmarks, recent_downloads  # noqa: F401 - same as Open Browser Use's
+from .browser import RISKY_CLICK, BrowserError  # noqa: F401 - same as Open Browser Use's
 
 SESSION = "auren"
 CONNECT_WAIT = 25
-MAX_CHARS = 15000           # of the page's outline (browser.py read 5,000 characters of text and up to 150 items)
-EXTRA_CHARS = 3000          # of controls listed past the cut, when a page is longer than that
-ALL_CHARS = 400_000         # a controls-only outline of any page (abu holds at most 5,000 refs per tab)
+MAX_CHARS = 15000           # of the page's outline shown (browser.py read 5,000 characters of text and up to 150 items)
+EXTRA_CHARS = 3000          # of controls listed past that, when a page is longer
+ALL_CHARS = 400_000         # what abu is asked for: the whole page (it holds at most 5,000 refs a tab), so that the
+                            # changes it reports after an action cover all of it, not just what was shown
 TURN_QUIET = 6.0            # seconds without a browser call before abu lets go of the tabs (its own idle is 30 s)
 READS = {"tabs.list", "page.snapshot", "page.inspect"}      # safe to send again on a new connection
 
 _conns: dict[str, abu_client.Connection] = {}
 _state: dict = {"tab": None, "key": None}
-_cut: set[tuple[str, int]] = set()                          # tabs whose last read was longer than MAX_CHARS
+_opened: set[tuple[str, int]] = set()                       # (host key, tab) of tabs auren opened itself: the only ones it closes
 _timers: dict[str, threading.Timer] = {}
-_REF_AT = re.compile(r"\[ref=(e\d+)\]")
+_timer_lock = threading.Lock()
+_cancelled: set[str] = set()                                # hosts where the user pressed Cancel on the debugging bar
+_ROLE = re.compile(r"^\s*- (\w+)")
+# abu's interactive roles (extension/src/snapshot.ts)
+_CONTROLS = {"button", "link", "textbox", "searchbox", "checkbox", "radio", "combobox", "listbox", "option", "menuitem",
+             "menuitemcheckbox", "menuitemradio", "tab", "switch", "slider", "spinbutton", "treeitem", "DisclosureTriangle",
+             "Date", "DateTime", "InputTime", "ColorWell", "clickable"}
 
 
 # --- connecting --------------------------------------------------------------------------------------
@@ -94,28 +102,28 @@ def _choose(name: str | None = None, start: bool = True) -> abu_client.Host:
         raise BrowserError("no browser is connected to abu: open one where abu's extension is loaded (abu doctor)")
     not_loaded = (f"{kind.name} isn't connected to abu: load abu's extension in the profile you use "
                   f"(abu setup {kind.key}), or check with abu doctor")
-    if not start or (browsers.running(kind) and not profile):
+    prof = None
+    if profile:
+        prof = obu_hosts.find_profile(kind, profile)
+        if prof is None:
+            names = ", ".join(x.label() for x in obu_hosts.profiles(kind)) or "none found"
+            raise BrowserError(f"{kind.name} has no profile called {profile!r} (its profiles: {names}); "
+                               "fix browser.profile, or: auren config set browser.profile auto")
+    if not start or (browsers.running(kind) and prof is None):
         raise BrowserError(not_loaded)
     try:
-        obu_hosts.open_in(kind, _Folder(profile) if profile else None)    # a running browser opens a window there
+        obu_hosts.open_in(kind, prof)             # a running browser opens a window in that profile
     except obu_hosts.SetupError as e:
         raise BrowserError(str(e)) from None
     deadline = time.monotonic() + CONNECT_WAIT
     while time.monotonic() < deadline:
         time.sleep(1)
-        hosts = [h for h in abu_client.connections() if fits(h)]
+        hosts = [h for h in abu_client.connections() if h.browser == kind.key and (prof is None or h.profile_dir == prof.dir)]
         if hosts:
             time.sleep(1.5)                      # let a fresh browser finish restoring its windows
             return hosts[0]
     raise BrowserError(f"I opened {kind.name}, but abu didn't connect within {CONNECT_WAIT} seconds. Is abu's "
                        "extension loaded in that profile? (abu doctor)")
-
-
-class _Folder:
-    """A profile folder, for obu.open_in (it needs only .dir)."""
-
-    def __init__(self, folder: str):
-        self.dir = folder
 
 
 def _host(key: str) -> abu_client.Host:
@@ -133,6 +141,8 @@ def _conn(h: abu_client.Host) -> abu_client.Connection:
         c.close()
     try:
         c = abu_client.Connection(h, SESSION)
+    except abu_client.NotConnected:
+        raise                                    # _call may try a read again
     except abu_client.AbuError as e:
         raise BrowserError(f"can't talk to abu in {_label(h)}: {e.message}") from None
     _conns[h.key] = c
@@ -144,6 +154,7 @@ def _call(key: str, method: str, timeout: float = 90, **params):
     away; an action never is (it may have happened)."""
     for attempt in (1, 2):
         h = _host(key)
+        _watch_cancel(key)
         try:
             out = _conn(h).call(method, timeout=timeout, **params)
         except abu_client.NotConnected:
@@ -152,6 +163,7 @@ def _call(key: str, method: str, timeout: float = 90, **params):
                 raise BrowserError(f"{_label(h)} went away while auren was working in it: check the page "
                                    "before trying again") from None
         except abu_client.AbuError as e:
+            _quiet(key)
             raise _error(e, key, params.get("tab")) from None
         else:
             if method != "turn.end":
@@ -160,24 +172,62 @@ def _call(key: str, method: str, timeout: float = 90, **params):
     raise AssertionError("unreachable")
 
 
+def _watch_cancel(key: str) -> bool:
+    """Has the user pressed Cancel on the browser's debugging bar? abu says so in an event. Then Auren must not
+    end the turn: that is what lets abu attach again, so it is left to the user's next message."""
+    c = _conns.get(key)
+    while c is not None:
+        try:
+            msg = c.events.get_nowait()
+        except queue.Empty:
+            break
+        if msg and msg.get("event") == "debugger.detached" and (msg.get("params") or {}).get("reason") == "canceled_by_user":
+            _cancelled.add(key)
+    return key in _cancelled
+
+
 def _quiet(key: str) -> None:
     """Let abu go of the tabs once the brain has paused: a few seconds after the last call, end the turn
     (the browser's "started debugging" bar goes). A later call starts the next turn by itself."""
-    old = _timers.pop(key, None)
+    timer = threading.Timer(TURN_QUIET, lambda: _end_turn(key, timer))
+    timer.daemon = True
+    with _timer_lock:
+        old = _timers.get(key)
+        _timers[key] = timer
     if old:
         old.cancel()
-    timer = threading.Timer(TURN_QUIET, _end_turn, (key,))
-    timer.daemon = True
-    _timers[key] = timer
     timer.start()
 
 
-def _end_turn(key: str) -> None:
-    _timers.pop(key, None)
+def _end_turn(key: str, timer: threading.Timer | None = None) -> None:
+    with _timer_lock:
+        if timer is not None and _timers.get(key) is not timer:
+            return                               # a later call replaced this timer while it was starting
+        _timers.pop(key, None)
+    if _watch_cancel(key):
+        return
     c = _conns.get(key)
     if c is not None and not c._closed:
         with contextlib.suppress(abu_client.AbuError):
             c.call("turn.end", timeout=10)
+
+
+def new_turn() -> None:
+    """The user said something new: let go of the tabs, and a Cancel from the debugging bar is over."""
+    with _timer_lock:
+        timers = list(_timers.values())
+        _timers.clear()
+    for t in timers:
+        t.cancel()
+    _cancelled.clear()
+    conns = [c for c in _conns.values() if not c._closed]
+
+    def end() -> None:
+        for c in conns:
+            with contextlib.suppress(abu_client.AbuError):
+                c.call("turn.end", timeout=10)
+    if conns:
+        threading.Thread(target=end, daemon=True).start()
 
 
 _HINTS = {
@@ -205,6 +255,8 @@ def _error(e: abu_client.AbuError, key: str, tab) -> BrowserError:
         return BrowserError(f"tab {tab} is gone or isn't auren's. {_tab_list(key)}")
     if e.code == "held_by_other":
         return BrowserError("another agent is working in that tab: leave it to them")
+    if e.code == "user_cancelled":
+        _cancelled.add(key)
     msg = _HINTS.get(e.code, f"browser: {e.message}")
     if e.applied in ("yes", "unknown"):
         msg += ". It may have happened already: read the page before trying again"
@@ -275,53 +327,50 @@ def _pick(key: str, which, tabs: list[dict]) -> dict:
 
 # --- reading ------------------------------------------------------------------------------------
 
-def _observed(r: dict, key: str, tab: int) -> str:
-    """What an action changed on the page."""
+def _observed(r: dict) -> str:
+    """What an action changed on the page (all of it: abu compares the whole page, not just what was shown)."""
     o = r.get("observation") or {}
     text = (o.get("text") or "").strip()
-    longer = " (the page is longer than auren reads: read it again to be sure)" if (key, tab) in _cut else ""
     if o.get("kind") == "none" or not text:
-        return "(nothing changed in what auren reads)" + longer
+        return "(nothing on the page changed)"
     unsettled = "" if o.get("settled", True) else " (still changing)"
     if o.get("kind") == "full":
         return f"The page now{unsettled}:\n{text}"
-    return f"What changed on the page{unsettled} (- before, + now):\n{text}" + longer
+    return f"What changed on the page{unsettled} (- before, + now):\n{text}"
 
 
-def browser_read(tab: int | None = None) -> str:
-    key, t = _current_key(), _tab(tab)
-    r = _call(key, "page.snapshot", tab=t, max_chars=MAX_CHARS)
-    snapshot = (r.get("snapshot") or "").rstrip()
-    lines = [f"Title: {r.get('title', '')}", f"URL: {obu_browser._mask_url(r.get('url', ''))}", "",
-             "The page as an outline. Use an item's ref (like e12) with browser_click / browser_type:", snapshot]
-    if r.get("truncated"):
-        _cut.add((key, t))
-        lines.append("… (the page is longer: what follows are its other controls)")
-        lines += _controls_past(key, t, snapshot)
-    else:
-        _cut.discard((key, t))
-    return "\n".join(lines)
-
-
-def _controls_past(key: str, tab: int, shown: str) -> list[str]:
-    """The controls a long page has past the cut, one per line. The last ones, when there are more than fit:
-    a chat's message box is at the end of its page. Taking the controls-only outline makes it abu's baseline
-    for diffs, so the full one is taken again after."""
-    seen = set(_REF_AT.findall(shown))
-    r = _call(key, "page.snapshot", tab=tab, interactive=True, max_chars=ALL_CHARS)
-    rows = [line for line in (r.get("snapshot") or "").splitlines()
-            if (m := _REF_AT.search(line)) and m.group(1) not in seen]
-    _call(key, "page.snapshot", tab=tab, max_chars=MAX_CHARS)
+def _shown(snapshot: str) -> tuple[str, list[str]]:
+    """What the brain is given of a page's outline: the first MAX_CHARS (cut at a line), and for a longer page the
+    controls past that: the last ones that fit EXTRA_CHARS, since a chat's message box is at the end of its page."""
+    if len(snapshot) <= MAX_CHARS:
+        return snapshot, []
+    cut = snapshot.rfind("\n", 0, MAX_CHARS)
+    cut = cut if cut > 0 else MAX_CHARS
+    rest = [line for line in snapshot[cut:].splitlines()
+            if "[ref=" in line and (m := _ROLE.match(line)) and m.group(1) in _CONTROLS]
     keep, size = [], 0
-    for line in reversed(rows):
+    for line in reversed(rest):
         if size + len(line) > EXTRA_CHARS:
             break
         keep.append(line)
         size += len(line)
     keep.reverse()
-    if len(keep) < len(rows):
-        keep.insert(0, f"… ({len(rows) - len(keep)} more controls not listed here)")
-    return keep
+    if len(keep) < len(rest):
+        keep.insert(0, f"… ({len(rest) - len(keep)} more controls not listed here)")
+    return snapshot[:cut], keep
+
+
+def browser_read(tab: int | None = None) -> str:
+    key, t = _current_key(), _tab(tab)
+    r = _call(key, "page.snapshot", tab=t, max_chars=ALL_CHARS)
+    shown, more = _shown((r.get("snapshot") or "").rstrip())
+    lines = [f"Title: {r.get('title', '')}", f"URL: {obu_browser._mask_url(r.get('url', ''))}", "",
+             "The page as an outline. Use an item's ref (like e12) with browser_click / browser_type:", shown]
+    if more:
+        lines += ["… (the page is longer: its other controls follow, the last ones that fit)", *more]
+    if r.get("truncated"):
+        lines.append("… (the page is too long to read to the end)")
+    return "\n".join(lines)
 
 
 _REF = re.compile(r"\[?(?:ref=)?e?(\d+)\]?")
@@ -366,9 +415,9 @@ class _Where:
 
 
 def browser_open(url: str, browser: str = "") -> str:
-    h = _choose(browser or None)
     if "…" in url:
         raise BrowserError("that URL is shortened for display; open bookmarks with 'bookmark:<name>' instead")
+    h = _choose(browser or None)
     if url.startswith("bookmark:"):
         url = obu_browser._bookmark_url(url.removeprefix("bookmark:"), _Where(h))
     elif not re.match(r"^[a-z][a-z0-9+.-]*:", url, re.I):
@@ -378,8 +427,16 @@ def browser_open(url: str, browser: str = "") -> str:
         _state.update(tab=same, key=h.key)
         return f"(tab {same} in {_label(h)}, already open: switched to it)\n" + browser_read(same)
     r = _call(h.key, "tabs.open", url=url)
+    _opened.add((h.key, r["tab"]))
     _state.update(tab=r["tab"], key=h.key)
     return f"(tab {r['tab']} in {_label(h)})\n" + browser_read(r["tab"])
+
+
+def resolve(target: str, tab: int | None = None) -> str:
+    """The ref a target names, looked up once: words of a label can name another item the next time they are
+    looked up, so tools.py checks and acts on this ref."""
+    key, t = _current_key(), _tab(tab)
+    return _ref(key, t, target)
 
 
 def _name_of(key: str, tab: int, ref: str) -> str:
@@ -405,7 +462,7 @@ def browser_click(target: str, tab: int | None = None, expect_download: bool = F
         if d.get("state") != "complete":
             return msg + f"; a download started but hasn't finished ({d.get('note') or d.get('state')}): check recent_downloads"
         return msg + f"; downloaded {d.get('path')}"
-    return msg + "\n\n" + _observed(r, key, t)
+    return msg + "\n\n" + _observed(r)
 
 
 def label_of(target: str, tab: int | None = None) -> str | None:
@@ -488,7 +545,7 @@ def browser_type(target: str, text: str, submit: bool = False, tab: int | None =
             return f"typed, but the box now reads “{str(r['value'])[:120]}”: check it"
         return f"typed, but {_NOTES.get(check, check)}: read the page to check"
     if submit:
-        return "typed and submitted\n\n" + _observed(r, key, t)
+        return "typed and submitted\n\n" + _observed(r)
     return "typed"
 
 
@@ -497,7 +554,7 @@ def browser_scroll(direction: str = "down", tab: int | None = None) -> str:
     r = _call(key, "input.scroll", tab=t, direction="up" if direction == "up" else "down")
     if not r.get("moved"):
         return f"the page didn't scroll {direction} (already at the {'top' if direction == 'up' else 'end'}?)"
-    seen = _observed(r, key, t)
+    seen = _observed(r)
     if seen.startswith("(nothing"):
         return f"scrolled {direction}. The outline auren reads has no new items: it already holds the whole page"
     return f"scrolled {direction}\n\n{seen}"
@@ -527,9 +584,11 @@ def browser_switch(tab: str, browser: str = "") -> str:
 
 
 def _let_go(key: str, t: dict) -> str:
-    """Close a tab auren opened; release one it claimed (the user's)."""
-    if t["held"]["how"] == "opened":
+    """Close a tab auren opened itself; release any other (a web app it claimed, or a tab that the user's own page
+    opened: abu holds those as "opened" too, but they are the user's)."""
+    if (key, t["tab"]) in _opened and t["held"]["how"] == "opened":
         _call(key, "tabs.close", tab=t["tab"])
+        _opened.discard((key, t["tab"]))
         return "closed"
     _call(key, "tabs.release", tab=t["tab"])
     return "left open (the user's)"
@@ -564,20 +623,54 @@ def browser_close(keep_current: bool = False) -> str:
         try:
             if t is kept:
                 _call(key, "tabs.release", tab=t["tab"])
+                _opened.discard((key, t["tab"]))
             elif _let_go(key, t) == "closed":
                 closed.append(t)
             else:
                 released.append(t)
         except BrowserError as e:
             failed.append((t, str(e)))
+    if kept and any(t is kept for t, _ in failed):
+        kept = None
     _state["tab"] = None
-    with contextlib.suppress(BrowserError):
-        _call(key, "turn.end")          # the browser's "started debugging" bar goes
+    if not _watch_cancel(key):
+        with contextlib.suppress(BrowserError):
+            _call(key, "turn.end")      # the browser's "started debugging" bar goes
     out = "Closed:\n" + _fmt(closed, key) if closed else "No tabs to close that auren opened."
     if kept:
         out += "\nKept open (the current tab, the user's now):\n" + _fmt([kept], key)
     if released:
-        out += "\nLeft open (the user's web apps and tabs):\n" + _fmt(released, key)
+        out += "\nLeft open (not opened by auren: the user's web apps and tabs):\n" + _fmt(released, key)
     if failed:
         out += "\nCouldn't close: " + "; ".join(f"tab {t['tab']}: {why}" for t, why in failed)
     return out
+
+
+# --- the profile's own files: bookmarks and downloads ----------------------------------------------------
+
+def bookmarks(query: str = "", browser: str = "") -> str:
+    """Bookmarks of the profile abu is connected to (those of Open Browser Use's choice when none is)."""
+    try:
+        where = _Where(_choose(browser or None, start=False))
+    except BrowserError:
+        return obu_browser.bookmarks(query, browser)
+    words = query.lower().split()
+    hits = [(n, u) for n, u in obu_browser._bookmarks(where) if all(w in n.lower() for w in words)]
+    if not hits:
+        return f"no {where.label()} bookmarks match '{query}'"
+    return "\n".join(f"{n} → {obu_browser._mask_url(u)}" for n, u in hits[:30]) + \
+        "\n(open one with browser_open('bookmark:<name>'))"
+
+
+def recent_downloads(browser: str = "", minutes: int = 30) -> str:
+    """Files in the download folder of the profile abu is connected to (abu itself reports only downloads that
+    started while auren held a tab)."""
+    try:
+        where = _Where(_choose(browser or None, start=False))
+    except BrowserError:
+        return obu_browser.recent_downloads(browser, minutes)
+    folder = obu_browser.download_dir(where)
+    cutoff = time.time() - minutes * 60
+    files = sorted((f for f in folder.iterdir() if f.is_file() and f.stat().st_mtime > cutoff),
+                   key=lambda f: -f.stat().st_mtime) if folder.is_dir() else []
+    return "\n".join(f"{f} ({f.stat().st_size // 1024} KB)" for f in files[:15]) or f"no downloads in the last {minutes} minutes"
