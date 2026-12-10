@@ -585,3 +585,19 @@ def test_a_task_on_the_command_line_is_told_when_no_reply_came_back(app, monkeyp
     app.screens["t5"] = ["❯ say pong\n● pong\n❯ "]
     herdr.start_agent("claude", str(tmp_path), name="fg", task="say pong", wait=True, timeout_s=30)
     assert herdr._load_jobs()["fg"].asked == 0                     # its reply was in the answer already
+
+
+def test_a_jobs_file_being_rewritten_is_read_again_later(app, monkeypatch):
+    from auren import phone_server
+    from auren.proactive import events
+    herdr._save_jobs({"fix": herdr.Job("fix", "", "t5", "/p", "claude", backend="app")})
+    real = events.read_jobs
+    calls = []
+    def flaky():
+        calls.append(1)
+        if len(calls) > 1:
+            raise ValueError("half written")
+        return real()
+    monkeypatch.setattr(events, "read_jobs", flaky)
+    available, rows = phone_server.desk_jobs()
+    assert available is False and [r["status"] for r in rows] == ["unknown"]     # not "gone": read again later

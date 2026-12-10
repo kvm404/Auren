@@ -66,10 +66,7 @@ def agent_statuses() -> dict[str, str]:
             raise                              # herdr only, as before: no answer is no answer
     # Auren's own app jobs only, each checked as its own (a new core gives out the same addresses);
     # "unknown" where that can't be read now (the core is down or slow): the job stays as it was.
-    try:
-        records = read_jobs()
-    except (OSError, ValueError):
-        records = {}
+    records = read_jobs()                      # while it's rewritten this raises: the callers read again later
     mine = {r["pane_id"]: name for name, r in records.items()
             if isinstance(r, dict) and r.get("backend") == "app" and r.get("pane_id")}
     if not mine:
