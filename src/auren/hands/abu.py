@@ -39,6 +39,7 @@ SESSION = "auren"
 CONNECT_WAIT = 25
 MAX_CHARS = 15000           # of the page's outline (browser.py read 5,000 characters of text and up to 150 items)
 EXTRA_CHARS = 3000          # of controls listed past the cut, when a page is longer than that
+ALL_CHARS = 400_000         # a controls-only outline of any page (abu holds at most 5,000 refs per tab)
 TURN_QUIET = 6.0            # seconds without a browser call before abu lets go of the tabs (its own idle is 30 s)
 READS = {"tabs.list", "page.snapshot", "page.inspect"}      # safe to send again on a new connection
 
@@ -303,18 +304,24 @@ def browser_read(tab: int | None = None) -> str:
 
 
 def _controls_past(key: str, tab: int, shown: str) -> list[str]:
-    """The controls a long page has past the cut (the composer of a chat is at the end), one per line. Taking
-    the controls-only outline makes it abu's baseline for diffs, so the full one is taken again after."""
+    """The controls a long page has past the cut, one per line. The last ones, when there are more than fit:
+    a chat's message box is at the end of its page. Taking the controls-only outline makes it abu's baseline
+    for diffs, so the full one is taken again after."""
     seen = set(_REF_AT.findall(shown))
-    r = _call(key, "page.snapshot", tab=tab, interactive=True, max_chars=EXTRA_CHARS * 3)
-    rows, size = [], 0
-    for line in (r.get("snapshot") or "").splitlines():
-        m = _REF_AT.search(line)
-        if m and m.group(1) not in seen and size + len(line) <= EXTRA_CHARS:
-            rows.append(line)
-            size += len(line)
+    r = _call(key, "page.snapshot", tab=tab, interactive=True, max_chars=ALL_CHARS)
+    rows = [line for line in (r.get("snapshot") or "").splitlines()
+            if (m := _REF_AT.search(line)) and m.group(1) not in seen]
     _call(key, "page.snapshot", tab=tab, max_chars=MAX_CHARS)
-    return rows
+    keep, size = [], 0
+    for line in reversed(rows):
+        if size + len(line) > EXTRA_CHARS:
+            break
+        keep.append(line)
+        size += len(line)
+    keep.reverse()
+    if len(keep) < len(rows):
+        keep.insert(0, f"… ({len(rows) - len(keep)} more controls not listed here)")
+    return keep
 
 
 _REF = re.compile(r"\[?(?:ref=)?e?(\d+)\]?")
