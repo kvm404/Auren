@@ -335,10 +335,10 @@ def _find_workspace(name: str) -> dict:
         listed = []
     for w in listed:
         if (w.get("label") or "").lower() == name.strip().lower():
-            # a workspace has no folder of its own: its first pane's
+            # a workspace has no folder of its own: the one most of its panes are in
             tabs = {t["tab_id"] for t in herdr("tab", "list")["tabs"] if t["workspace_id"] == w["workspace_id"]}
-            cwd = next((p.get("cwd") for p in herdr("pane", "list")["panes"] if p["tab_id"] in tabs), "")
-            return {"id": w["workspace_id"], "name": w["label"], "folder": cwd or ""}
+            used = [p["cwd"] for p in herdr("pane", "list")["panes"] if p["tab_id"] in tabs and p.get("cwd")]
+            return {"id": w["workspace_id"], "name": w["label"], "folder": max(used, key=lambda c: (used.count(c), -len(c))) if used else ""}
     raise HerdrError("space_not_found", f"no herdr workspace called {name!r}; workspaces: "
                                         + (", ".join(w.get("label") or "?" for w in listed) or "none"))
 

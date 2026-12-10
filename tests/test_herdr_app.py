@@ -376,7 +376,12 @@ def test_a_job_is_kept_when_its_terminal_cant_be_checked(app, monkeypatch):
 
 def test_an_agent_opens_in_the_users_space_and_its_folder(app, monkeypatch, tmp_path):
     monkeypatch.setattr("auren.integrations.agent_installed", lambda kind: True)
-    app.spaces = [{"id": "spU", "name": "auren-browser-use", "folder": str(tmp_path), "machine": None}]
+    # the space was made from another folder; its terminals are in the project (one is Auren's from before)
+    app.spaces = [{"id": "spU", "name": "auren-browser-use", "folder": "/home/u/Projects/auren", "machine": None,
+                   "tabs": [{"terminals": [{"terminal": "t1"}, {"terminal": "t2"}]}, {"terminals": [{"terminal": "t3"}]}]}]
+    app.terms = {"t1": {"address": "t1", "agent": "bash", "cwd": str(tmp_path)},
+                 "t2": {"address": "t2", "agent": "bash", "cwd": str(tmp_path)},
+                 "t3": {"address": "t3", "agent": "claude-code", "cwd": "/home/u/Projects/auren"}}
     app.statuses["t6"] = [("idle", 0)]
     out = herdr.start_agent("claude", name="x", space="Auren-Browser-Use", resume=True)
     new = app.did("tab.new")

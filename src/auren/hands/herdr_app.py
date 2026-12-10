@@ -338,7 +338,11 @@ def find_space(name: str) -> dict:
     spaces = [s for s in window("ls").get("spaces", []) if not s.get("machine")]
     for s in spaces:
         if (s.get("name") or "").lower() == name.strip().lower():
-            return s
+            # Its own folder is only where it was made: its terminals' folder is the project it's for (on a
+            # tie, the shorter one: the project, not a folder inside it)
+            cwd = {t["address"]: t.get("cwd") for t in terminals()}
+            used = [c for tab in s.get("tabs", []) for t in tab.get("terminals", []) if (c := cwd.get(t["terminal"]))]
+            return s | {"folder": max(used, key=lambda c: (used.count(c), -len(c))) if used else s.get("folder", "")}
     raise HerdrError("space_not_found", f"no space called {name!r}; spaces: "
                                         + ", ".join(s.get("name") or "?" for s in spaces))
 
