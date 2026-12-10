@@ -70,13 +70,28 @@ if MAC:
                             "Desktop apps (Discord, WhatsApp, Slack and the others launch_app opens) are their own windows")
 
 
+# With browser.use = "abu" (the team's trial): items are refs, setup is abu's own, and web-app windows are
+# reached by the browser tools, so screen control isn't the way into them.
+ABU_BROWSER = (BROWSER.replace("browser_click / browser_type by item number", "browser_click / browser_type by an item's ref (e12)")
+               .split("\n- If a browser tool says Open Browser Use")[0]
+               + "\n- Web apps (Discord, WhatsApp and the others launch_app opens) are browser windows the browser tools reach: "
+                 "browser_tabs lists them under \"Web apps open\" and browser_switch works in one (it stays the user's: never "
+                 "closed). Use that for a web app, not screen control, unless the browser tools fail there. If a browser tool "
+                 "says abu isn't connected or set up, tell the user what it says: they set abu up themselves.")
+ABU_SCREEN = SCREEN.split("\n", 1)[1]
+
+
 def rules(active: set[str] | None = None) -> str:
     """Auren's rules for the integrations that are on (all of them when `active` is None)."""
     if active is None:
         from ..integrations import INTEGRATIONS, offered
         active = {n for n in INTEGRATIONS if offered(n)}
-    return "\n".join([CORE, HERDR if "herdr" in active else NO_HERDR, BROWSER if "browser" in active else NO_BROWSER,
-                      SCREEN if "screen" in active else NO_SCREEN, *([PHONE] if "phone" in active else []), END])
+    from ..hands.web import using_abu
+    abu = "browser" in active and using_abu()
+    return "\n".join([CORE, HERDR if "herdr" in active else NO_HERDR,
+                      (ABU_BROWSER if abu else BROWSER) if "browser" in active else NO_BROWSER,
+                      (ABU_SCREEN if abu else SCREEN) if "screen" in active else NO_SCREEN, *([PHONE] if "phone" in active else []),
+                      END])
 
 
 def user_instructions() -> str:

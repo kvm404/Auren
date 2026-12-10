@@ -69,7 +69,9 @@ def _installed(name: str) -> tuple[bool, str]:
         return (True, "") if herdr.installed_backends() else (False, "neither herdr nor the Herdr app is installed")
     if name == "browser":
         # Files only: this runs for every tool call. Which browser and profile is decided when a tool runs.
-        from .hands import obu
+        from .hands import obu, web
+        if web.using_abu():
+            return (True, "") if shutil.which("abu") else (False, "abu isn't installed (browser.use is abu)")
         if obu.cli() is None:
             return False, "Open Browser Use isn't installed (auren browser setup)"
         if not obu.set_up_somewhere():

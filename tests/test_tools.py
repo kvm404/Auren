@@ -85,7 +85,7 @@ class _Page:
         el = self.element(target)
         return None if el is None or el not in self.fields else {"label": el, "search": el == "Search"}
 
-    def type(self, target, text, submit=False):
+    def type(self, target, text, submit=False, tab=None, guard=None):
         self.typed.append((self.element(target), text, submit))
         self.typed_on = self.where["tab"]
         return "typed"
