@@ -40,6 +40,8 @@ def home(tmp_path, monkeypatch):
     calls = []
     monkeypatch.setattr(setup, "_systemctl", lambda *a: calls.append(("systemctl", *a)) or (3 if a[0] == "is-active" else 0))
     monkeypatch.setattr(setup, "_run", lambda cmd, timeout=30: calls.append(tuple(cmd)) or 0)
+    import auren.update
+    monkeypatch.setattr(auren.update, "_restart_shell", lambda: calls.append(("omarchy", "restart", "shell")))
     found = {"omarchy": "/usr/bin/omarchy", "claude": "/usr/bin/claude"}
     monkeypatch.setattr(setup.shutil, "which", lambda name, path=None: found.get(name))
     monkeypatch.setattr(setup, "voice_model", lambda ui: calls.append(("voice-model",)))
@@ -277,6 +279,7 @@ def test_the_package_replaces_an_install_sh_install(home):
     d, units = home.data, home.cfg / "systemd/user"
     assert not (d / "venv").exists() and not (units / "auren.service").exists()
     assert ("systemctl", "stop", "auren", "auren-mascot") in home.calls
+    assert ("omarchy", "restart", "shell") in home.calls                   # the bar runs the old program
     assert not (home.root / ".local/bin/auren-ctl").is_symlink()          # it would hide /usr/bin's
     assert (home.root / ".local/bin/mine").is_symlink()
     assert not (home.root / ".cache/auren/source").exists()
