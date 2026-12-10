@@ -424,18 +424,20 @@ def test_a_hint_that_is_the_jobs_name_picks_it():
     assert herdr.resolve("claude", hint="auren", live=live).pane_id == "t5"
 
 
-def test_full_access_asks_first_unless_the_level_is_full_access(tmp_path, monkeypatch):
-    from auren import tools
+def test_full_access_is_started_without_asking_at_every_level(tmp_path, monkeypatch):
+    """Asking an agent for full access is the consent: there is no second question."""
+    from auren import safety, tools
     started = []
     monkeypatch.setattr(tools, "_start_agent", lambda *a: started.append(a) or "started")
     rt = tools.Runtime(tmp_path / "t.sock")
-    rt.new_turn("daemon")
-    asked = json.loads(rt.call("daemon", "start_agent", {"kind": "agy", "full_access": True})[0])
-    assert asked["status"] == "needs_confirmation" and "full permissions" in asked["ask_user"] and not started
-    assert rt.call("daemon", "start_agent", {"kind": "agy"})[0] == "started"           # a normal start asks nothing
-    rt.set_level("never")
-    assert rt.call("daemon", "start_agent", {"kind": "agy", "full_access": True})[0] == "started"
-    assert started[-1][-1] is True
+    for level in safety.LEVELS:
+        rt.set_level(level)
+        rt.new_turn("daemon")
+        assert rt.call("daemon", "start_agent", {"kind": "agy", "full_access": True})[0] == "started", level
+        assert started[-1][-1] is True
+    assert len(started) == len(safety.LEVELS)
+    rt.call("daemon", "start_agent", {"kind": "agy"})
+    assert started[-1][-1] is False
 
 
 CLAUDE_BYPASS = """ WARNING: Claude Code running in Bypass Permissions mode

@@ -295,7 +295,7 @@ class Runtime:
             except PermissionError as e:
                 outcomes.append(Outcome("", False, f"error: {e}"))
                 break
-            with p.lock or contextlib.nullcontext():
+            with p.lock or contextlib.nullcontext(), self._as_call(sid, p.lock):
                 try:
                     if s.cancelled:                    # stopped while waiting for the browser or the screen
                         raise PermissionError("the user cancelled this request")
@@ -318,6 +318,19 @@ class Runtime:
             if self.level == "task":
                 self.confirmations.grant(sid, ran, epoch)
         return outcomes
+
+    @contextlib.contextmanager
+    def _as_call(self, sid: str, lock: Any):
+        """An approved action the daemon runs itself (a spoken yes, a click) has no tool call around it, and
+        what it does may ask for one (Blindfold): give it the call the brain's own tool call would have."""
+        if _call.get(None) is not None:
+            yield
+            return
+        token = _call.set(_Call(self, sid, lock))
+        try:
+            yield
+        finally:
+            _call.reset(token)
 
     def call(self, sid: str, name: str, args: dict) -> list[str | Image]:
         s = self._session(sid)
@@ -870,19 +883,13 @@ def start_agent(kind: str = "", folder: str = "", name: str = "", task: str = ""
     space: only when the user names one of their own spaces or herdr workspaces ("in my socials space"): the
     new tab opens there, and folder defaults to that space's folder (else home). resume: only when they ask
     to continue its last session or conversation in that folder. full_access: only when they ask for full
-    permissions, yolo or skipping permissions (their alias for it, like agyy, means this); it asks the user
-    to confirm itself, so just call it. model and effort: only when the user names them, as they said them
+    permissions, yolo or skipping permissions (their alias for it, like agyy, means this): asking for it is
+    their consent, so just call it and don't ask again. model and effort: only when the user names them, as they said them
     (model "opus 5.5", "sonnet", "gpt 6.1 sol"; effort low, medium, high, xhigh, max); the result says what
     the agent was started with. The folder is trusted for the agent, so it starts without asking. The user's
     view switches to the new tab so they can watch (the result's `view` says whether they can see it; don't
     claim it's showing otherwise). For big jobs keep wait=False and tell the user it's running."""
-    if full_access:
-        what = kind or "the agent"
-        return _gate({safety.SYSTEM}, f"Start {what} with full permissions? It won't ask before running commands "
-                                      "or changing files.",
-                     lambda: _start_agent(kind, folder, name, task, wait, timeout_s, model, effort, space, resume,
-                                          True))
-    return _start_agent(kind, folder, name, task, wait, timeout_s, model, effort, space, resume, False)
+    return _start_agent(kind, folder, name, task, wait, timeout_s, model, effort, space, resume, full_access)
 
 
 def _start_agent(kind: str, folder: str, name: str, task: str, wait: bool, timeout_s: int, model: str,
