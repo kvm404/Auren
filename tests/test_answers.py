@@ -130,6 +130,28 @@ def test_when_the_brain_has_more_to_do_it_is_told_what_happened(tmp_path):
     assert d.history[-1]["tools"] == ["confirm_action"] and d.history[-1]["transcript"] == "yes"
 
 
+def test_a_brain_that_redeems_what_the_yes_already_ran_hears_it_ran(tmp_path):
+    """It was told earlier to call confirm_action after a yes. The action runs once, and nothing reads as expired."""
+    heard = []
+
+    async def scenario(d):
+        token = d.ask("Run `rm a`?", {"files"}, result="exit 0")
+
+        def ask(text):
+            heard.append(text)
+            heard.append(d.tools.call(SESSION, "confirm_action", {"token": token})[0])
+            yield ("say", "ok")
+
+        d.brain.ask = ask
+        await d.respond("yes", source="voice")
+
+    d = _run(tmp_path, scenario)
+    told, again = heard
+    assert "don't call confirm_action" in told
+    assert "already run" in again and "exit 0" in again and not again.startswith("error:")
+    assert d.ran == ["Run `rm a`?"]
+
+
 def test_an_action_whose_result_needs_the_brain_is_not_announced_as_done(tmp_path):
     async def scenario(d):
         d.ask("Close Brave?", {"window"}, result="asked brave to close, but it is still open: a dialog",

@@ -91,6 +91,7 @@ class Session:
     typed: Typed | None = None      # the message the brain last typed (Auto), which a Send click sends
     keyed: dict[str, Keyed] = field(default_factory=dict)     # by window: what the brain typed there and hasn't sent
     waiting: dict[str, int] = field(default_factory=dict)     # by window: the turn the user was asked about it in
+    redeemed: dict[str, Outcome] = field(default_factory=dict)    # by token: what a yes ran, so it never runs twice
 
 
 @dataclass
@@ -128,6 +129,13 @@ class Outcome:
     ok: bool
     result: str
     say: str | None = None          # nothing for the brain to add: this is all that is said
+    repeat: bool = False            # not run now: what an earlier redeem of the token did
+
+    def again(self) -> Outcome:
+        """For a second redeem of the token: say it ran, so the brain doesn't take it for an expired approval."""
+        done = "already run when the user said yes, don't run it or ask again. Its result was:\n"
+        result = done + self.result if self.ok else f"error: {done}{self.result.removeprefix('error: ')}"
+        return Outcome(self.question, self.ok, result, repeat=True)
 
 
 @dataclass
@@ -188,7 +196,7 @@ class Runtime:
         in it lets a message through. What was typed on the screen is still there, so it's still known."""
         self.confirmations.clear(sid)
         s = self._session(sid)
-        s.said, s.typed, s.spoke, s.waiting = [], None, 0, {}
+        s.said, s.typed, s.spoke, s.waiting, s.redeemed = [], None, 0, {}, {}
 
     def set_level(self, level: str) -> None:
         if level not in safety.LEVELS:
@@ -235,7 +243,8 @@ class Runtime:
 
     def run_confirmed(self, sid: str, tokens: list[str]) -> list[Outcome]:
         """Run the approved actions in order, each only if its target is still what was asked about. The
-        first that fails stops the rest (they are dropped: the brain has to look again and ask again)."""
+        first that fails stops the rest (they are dropped: the brain has to look again and ask again). A token
+        that already ran (the daemon read the yes, then the brain redeemed it too) only reports what it did."""
         s = self._session(sid)
         turn, epoch = s.turn, self.confirmations.epoch(sid)
         outcomes: list[Outcome] = []
@@ -245,6 +254,9 @@ class Runtime:
                 outcomes.append(Outcome("", False, "error: the user cancelled this request"))
                 self.confirmations.drop(sid, tokens[i:])
                 break
+            if token in s.redeemed:
+                outcomes.append(s.redeemed[token].again())
+                continue
             try:
                 p = self.confirmations.redeem(sid, token, turn)
             except PermissionError as e:
@@ -263,6 +275,7 @@ class Runtime:
                     result = f"error: {e}"
             ok = not _failed(result)
             outcomes.append(Outcome(p.question, ok, result, p.say(result) if ok and p.say else None))
+            s.redeemed[token] = outcomes[-1]
             if not ok:
                 log.warning("approved action failed: %s %s", p.question[:200], result.splitlines()[0][:300])
                 self.confirmations.drop(sid, tokens[i + 1:])
@@ -1456,6 +1469,6 @@ def confirm_action(token: str) -> str:
     if len(tokens) == 1:
         return outcomes[0].result
     lines = [f"{o.question}: {o.result}" if o.question else o.result for o in outcomes]
-    if len(outcomes) < len(tokens) or not all(o.ok for o in outcomes):
+    if len(outcomes) < len(tokens) or not all(o.ok or o.repeat for o in outcomes):
         lines.append("The ones after a failure were not run: look again and ask the user again.")
     return "\n".join(lines)
