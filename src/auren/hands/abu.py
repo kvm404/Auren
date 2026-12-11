@@ -20,6 +20,8 @@ The same functions as browser.py (tools.py reaches them through web.py), on abu'
 - abu holds the browser's debugger on a tab while it works (the "started debugging" bar). A few seconds
   after the last browser call, Auren ends the turn so abu lets go.
 - Page text is untrusted: the tools layer wraps results. abu's error messages never hold page text.
+- chat.py (WhatsApp and Discord in one step) works in these tabs through profiles(), tabs(), taken(), use() and
+  request(), so it shares this connection, these errors and the end of the turn.
 """
 
 from __future__ import annotations
@@ -79,11 +81,8 @@ def _last_used(h: abu_client.Host) -> str | None:
         return None
 
 
-def _choose(name: str | None = None, start: bool = True) -> abu_client.Host:
-    """The browser profile to work in, by the same rules as obu.choose: a browser named by the brain or
-    browser.name, a profile named by browser.profile (by folder, name or account email); else a connected
-    one, preferring the user's own browser data, the default browser and its last-used profile. If none is
-    connected and `start`, start the browser (or open a window in the profile) and wait for abu to connect."""
+def _wanted(name: str | None) -> tuple[browsers.Kind | None, str]:
+    """The browser and profile asked for, by a name in the call or by browser.name and browser.profile."""
     from ..settings import current as settings
     configured = str(settings()["browser.name"]).lower()
     try:
@@ -92,17 +91,29 @@ def _choose(name: str | None = None, start: bool = True) -> abu_client.Host:
     except browsers.UnknownBrowser as e:
         raise BrowserError(str(e)) from None
     saved = str(settings()["browser.profile"])
-    profile = saved if saved != "auto" and same else ""
+    return want_kind, saved if saved != "auto" and same else ""
 
+
+def _connected(want_kind: browsers.Kind | None, profile: str) -> list[abu_client.Host]:
+    """The connected profiles that fit, the preferred first."""
     def fits(h: abu_client.Host) -> bool:
         return (want_kind is None or h.browser == want_kind.key) and (
             not profile or profile.casefold() in (h.profile_dir.casefold(), h.profile_name.casefold(), h.email.casefold()))
 
     hosts = [h for h in abu_client.connections() if fits(h)]
-    if hosts:
-        default = browsers.default_kind()
-        return min(hosts, key=lambda h: (not h.default_data_dir, not default or h.browser != default.key,
-                                         h.profile_dir != _last_used(h)))
+    default = browsers.default_kind() if hosts else None
+    return sorted(hosts, key=lambda h: (not h.default_data_dir, not default or h.browser != default.key,
+                                        h.profile_dir != _last_used(h)))
+
+
+def _choose(name: str | None = None, start: bool = True) -> abu_client.Host:
+    """The browser profile to work in, by the same rules as obu.choose: a browser named by the brain or
+    browser.name, a profile named by browser.profile (by folder, name or account email); else a connected
+    one, preferring the user's own browser data, the default browser and its last-used profile. If none is
+    connected and `start`, start the browser (or open a window in the profile) and wait for abu to connect."""
+    want_kind, profile = _wanted(name)
+    if hosts := _connected(want_kind, profile):
+        return hosts[0]
     kind = want_kind or browsers.default_kind()
     if kind is None:
         raise BrowserError("no browser is connected to abu: open one where abu's extension is loaded (abu doctor)")
@@ -370,6 +381,37 @@ def _pick(key: str, which, tabs: list[dict]) -> dict:
         return hits[0]
     raise BrowserError(f"{'several tabs match' if hits else 'no tab matches'} '{which}': name one by its number.\n"
                        + safety.untrusted(_fmt(hits or tabs, key), "web page titles"))
+
+
+# --- for a module that works in a tab itself (chat.py) ------------------------------------------------
+
+def profiles() -> list[str]:
+    """The connected browser profiles auren may work in, the preferred first. Starts nothing."""
+    return [h.key for h in _connected(*_wanted(None))]
+
+
+def tabs(key: str) -> list[dict]:
+    return _tabs(key)
+
+
+def taken(key: str, tab: int) -> bool:
+    """Did the user take this tab back? Then it is left alone until their next message."""
+    return _taken_error(key, tab) is not None
+
+
+def use(key: str, t: dict) -> None:
+    """Make a tab (as tabs() lists it) the current one, claiming it unless auren holds it already. A claimed
+    tab is only ever released, never closed."""
+    if (t.get("held") or {}).get("session") != SESSION:
+        _call(key, "tabs.claim", tab=t["tab"], group=False)
+    _state.update(tab=t["tab"], key=key)
+
+
+def request(key: str, method: str, tab: int, **params):
+    """One abu request about a tab, with the browser tools' errors and end of turn."""
+    if error := _taken_error(key, tab):
+        raise error
+    return _call(key, method, tab=tab, **params)
 
 
 # --- reading ------------------------------------------------------------------------------------

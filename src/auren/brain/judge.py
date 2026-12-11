@@ -51,7 +51,7 @@ Reply with only this JSON object:
 
 - kind: "chat" for a private or group chat message to people; "search" for a search, a chat or contact name, an address or a command typed into an app's search, switcher or address box, which no person receives; "post" for anything public (a post, a comment, a review); "other" for a form, a login, an email or anything else.
 - to_said: the person or group the user said to send it to, in their words (or in Auren's question they said yes to). "" if they didn't say, or for a search.
-- to_shown: the person or group the message goes to as the page or screen shows it: the box's name or the page title ("Message @Priya", "Priya | Discord" → "Priya"), or in a screenshot the name at the top of the open chat. "" if nothing names who it goes to, or for a search. Never fill this in from the user's words.
+- to_shown: the person or group the message goes to as the page or screen shows it: the box's name or the page title ("Message @Priya", "Priya | Discord" → "Priya"), or in a screenshot the name at the top of the open chat. A box called “Message yourself” is the user's own chat with themselves: to_shown is "yourself", and "me" or "myself" in what they said is that chat. "" if nothing names who it goes to, or for a search. Never fill this in from the user's words.
 - same_text: true if the text is what they asked to say (or search for). Fixing spelling, punctuation or "I"/"you" is fine. Their words come from speech to text, so a name of the person it's for right before or after the words ("send hello, Sam", "Sam, say thanks") is who it's for, not part of the text: "hello" is the same text, and so is "hello Sam". false for a different meaning, more than they asked for, or links, numbers or names they never gave.
 - box_shows: with a screenshot, true only if the box the text was typed into shows this text and nothing else (no older draft, no other words), false if it shows anything else or you can't find it; null without a screenshot.
 - told_to_send: true only if they said to send, tell, reply or message it (for a search: to search for it, find it, open that chat or go there), or said yes to Auren asking about this very message. A wish or polite request to do that is saying it too ("I want to tell Priya I'm late", "can you", "let's"; "I wanted to" as well when they mean now, since speech to text often hears the past). false if they only asked to write, type or draft it (writing a message to someone isn't sending it), asked what to send or whether to, spoke of a send that already happened or of one they wanted at another time ("yesterday", "last night"), of a maybe or a condition ("I might", "if they reply") or only of what someone else wants, said to check with them first (and haven't since said yes to this very message), only gave general permission ("you have full permissions"), gave a bare "yes" to a question about something else, or took it back ("no", "don't", "wait", "stop"). Judge this from the user's words alone: how the page names the person (a saved contact's full name, a name in brackets) never changes it.
@@ -60,8 +60,16 @@ Reply with only this JSON object:
 _FILLER = {"the", "a", "an", "to", "group", "chat", "channel", "dm", "on", "in", "with", "my", "our", "message", "s"}
 
 
+_SELF = {"me", "myself", "yourself", "self"}      # the user's own chat: they say "me", the box is "yourself"
+
+
 def _names(who: str) -> set[str]:
-    return {w for w in re.findall(r"\w+", who.lower()) if w not in _FILLER}
+    return {"self" if w in _SELF else w for w in re.findall(r"\w+", who.lower()) if w not in _FILLER}
+
+
+def mentions_self(who: str) -> bool:
+    """Does a chat's name hold a word for the user's own chat? A chat named "yourself" must never be read as theirs."""
+    return "self" in _names(who)
 
 
 def _allowed(answer: dict, screen: bool = False) -> str:

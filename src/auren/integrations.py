@@ -36,12 +36,15 @@ class Integration:
         return self.key or f"integrations.{self.name}"
 
 
+CHAT_TOOLS = frozenset({"chat_open", "chat_send"})     # WhatsApp and Discord in one step: on abu only
+
 INTEGRATIONS = {
     "herdr": Integration("herdr", "coding agents in herdr or the Herdr app",
                          frozenset({"list_agents", "read_agent", "prompt_agent", "start_agent", "show_agent"})),
     "browser": Integration("browser", "browser tools (Open Browser Use)",
                            frozenset({"browser_open", "browser_read", "browser_click", "browser_type", "browser_scroll",
-                                      "browser_tabs", "browser_switch", "browser_close_tab", "browser_close", "browser_bookmarks", "recent_downloads"}), offer_unset=True),
+                                      "browser_tabs", "browser_switch", "browser_close_tab", "browser_close", "browser_bookmarks",
+                                      "recent_downloads"}) | CHAT_TOOLS, offer_unset=True),
     "screen": Integration("screen", "mouse control",
                           frozenset({"click_at", "drag_at", "scroll_at", "excalidraw_draw", "excalidraw_read",
                                      "spotify_play"})),
@@ -119,7 +122,10 @@ def _can_set_up(name: str) -> bool:
 
 def hidden_tools() -> set[str]:
     """Tools of integrations that are off or missing: the brain isn't offered them."""
+    from .hands import web
     hidden = {t for n, i in INTEGRATIONS.items() if not offered(n) for t in i.tools}
+    if sys.platform == "darwin" or not web.using_abu():
+        hidden |= CHAT_TOOLS
     hidden.discard("start_agent")       # without herdr it opens the agent in a terminal window
     return hidden
 
