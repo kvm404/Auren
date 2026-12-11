@@ -462,7 +462,8 @@ def browser_open(url: str, browser: str = "") -> str:
         return (f"(tab {app} in {_label(h)}: working in the web-app window already open, which stays the user's)\n"
                 + browser_read(app))
     r = _call(h.key, "tabs.open", url=url, group=False)      # not in a tab group (an older abu ignores it)
-    _opened.add((h.key, r["tab"]))
+    if not r.get("reused"):                                  # abu can hand back one auren held (after a redirect)
+        _opened.add((h.key, r["tab"]))
     _state.update(tab=r["tab"], key=h.key)
     return f"(tab {r['tab']} in {_label(h)})\n" + browser_read(r["tab"])
 
