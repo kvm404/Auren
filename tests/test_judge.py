@@ -647,8 +647,10 @@ def test_a_stop_while_a_yes_is_checked_stops_it(desk, monkeypatch):
 
 
 def _yes(rt, out):
+    """The user's yes, run the way the daemon runs a plain one (some turns after the question: these tests are about
+    what the yes is bound to, not about whose message it was)."""
     rt.new_turn("daemon", same_task=True, said="yes")
-    return rt.call("daemon", "confirm_action", {"token": json.loads(out)["token"]})[0]
+    return rt.run_confirmed("daemon", [json.loads(out)["token"]])[0].result
 
 
 def test_a_key_or_an_allowed_click_doesnt_stop_clicks_counting_as_send(desk):

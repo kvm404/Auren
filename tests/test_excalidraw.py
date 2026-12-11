@@ -235,7 +235,7 @@ def test_clearing_the_users_work_asks_first_but_clearing_aurens_own_does_not(rt,
     asked = json.loads(rt.call("daemon", "excalidraw_draw", {"mermaid": "flowchart LR\n A-->B", "clear": True})[0])
     assert asked["status"] == "needs_confirmation" and "Clear the Excalidraw canvas (1 element;" in asked["ask_user"]
     assert drawn == []
-    rt.new_turn("daemon")
+    rt.new_turn("daemon", said="yes")
     canvas.append({"id": "more", "type": "ellipse"})                 # the user drew more meanwhile
     assert "canvas changed" in rt.call("daemon", "confirm_action", {"token": asked["token"]})[0]
 

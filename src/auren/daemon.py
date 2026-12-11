@@ -841,7 +841,7 @@ class Daemon:
         t0 = time.perf_counter()
         # The user's answer is a message, which is what lets the tokens run; it goes on with the task, so what an
         # earlier yes covered (level "task") stays covered. The judge reads it too: a "no" takes back what was asked.
-        self.tools.new_turn(SESSION, same_task=True, said=said)
+        self.tools.new_turn(SESSION, same_task=True, said=said, own_words=bool(text))     # a click isn't words the brain can redeem on
         asked = [p.question for p in batch]
         if not yes:
             self.tools.answer(SESSION, False, tokens)
@@ -880,7 +880,7 @@ class Daemon:
         # Counted here, before "thinking" shows: a cancel from now on sticks (the worker can't undo it). The judge
         # reads what the user said once: an answer's follow-up (brain_text) was counted by _answer.
         self.tools.new_turn(SESSION, same_task=same_task,          # once per user message, whichever brain answers
-                            said="" if brain_text is not None else text)
+                            said="" if brain_text is not None else text, own_words=source != "phone-share")
         earlier, self._earlier = self._earlier, ()
         to_brain = (brain_text or text) if not earlier else f"({' '.join(earlier)})\n{brain_text or text}"
         if turn and turn.origin == "phone":

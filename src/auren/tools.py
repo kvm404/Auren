@@ -87,6 +87,7 @@ class Session:
     acted: bool = False
     said: list[tuple[str, str]] = field(default_factory=list)   # the last few lines, ("user" | "auren", text), for the judge
     spoke: int = 0          # the turn the user last said something in (an answer's follow-up isn't theirs)
+    yes: int = 0            # the turn whose user message the daemon read as a yes (safety.approves)
     allowed: int = 0        # the turn the judge last let a message through: at most one per thing the user says
     typed: Typed | None = None      # the message the brain last typed (Auto), which a Send click sends
     keyed: dict[str, Keyed] = field(default_factory=dict)     # by window: what the brain typed there and hasn't sent
@@ -164,11 +165,12 @@ class Runtime:
         with self._lock:
             return self._sessions.setdefault(sid, Session())
 
-    def new_turn(self, sid: str, same_task: bool = False, said: str = "") -> int:
+    def new_turn(self, sid: str, same_task: bool = False, said: str = "", own_words: bool = True) -> int:
         """A new user message in this session. It ends the previous task, so a yes that covered it
         (level "task") stops covering anything; same_task: this continues that task (an answer to its
         question, or the brain going on after one), so what it covered and what already ran still count.
-        said: what the user said, which the judge reads (empty for text the user didn't say)."""
+        said: what the user said, which the judge reads (empty for text the user didn't say). own_words: False
+        when `said` carries text the user only passed on (shared from the phone): it can never be their yes."""
         s = self._session(sid)
         s.turn, s.cancelled = s.turn + 1, False
         if not same_task:                         # abu lets go of the tabs (a yes or an answer goes on with the task)
@@ -177,6 +179,8 @@ class Runtime:
         if said.strip():
             self._heard(s, "user", said)
             s.spoke = s.turn
+            if own_words and safety.approves(said):
+                s.yes = s.turn
         if not same_task:
             s.acted = False
             s.redeemed.clear()                    # the brain has no business redeeming the old task's tokens
@@ -242,35 +246,45 @@ class Runtime:
             return [Outcome(p.question, False, "the user said no") for _, p in batch]
         return self.run_confirmed(sid, [t for t, _ in batch])
 
-    def run_confirmed(self, sid: str, tokens: list[str]) -> list[Outcome]:
+    def run_confirmed(self, sid: str, tokens: list[str], by_brain: bool = False) -> list[Outcome]:
         """Run the approved actions in order, each only if its target is still what was asked about. The
         first that fails stops the rest (they are dropped: the brain has to look again and ask again). A token
-        that already ran (the daemon read the yes, then the brain redeemed it too) only reports what it did."""
+        that already ran (the daemon read the yes, then the brain redeemed it too) only reports what it did.
+        by_brain: the brain's `confirm_action`. The daemon has to have read the user's message of this turn as a
+        yes (`safety.approves`) too, and it has to be the message right after the question: the brain alone can't
+        decide that, since a page or a screen can talk it into it."""
         s = self._session(sid)
         turn, epoch = s.turn, self.confirmations.epoch(sid)
         outcomes: list[Outcome] = []
         ran: set[str] = set()
         for i, token in enumerate(tokens):
-            if s.cancelled:                            # Stop: what hasn't started doesn't
+            if s.cancelled or s.turn != turn:          # Stop: what hasn't started doesn't (nor after the next message began)
                 outcomes.append(Outcome("", False, "error: the user cancelled this request"))
                 self.confirmations.drop(sid, tokens[i:])
                 break
             if token in s.redeemed:
                 outcomes.append(s.redeemed[token].again())
                 continue
+            if by_brain and s.yes != turn:
+                outcomes.append(Outcome("", False, "error: the user's message this turn isn't a yes to what you asked "
+                                        "(not a plain yes, or it refuses, changes or delays something). Don't run "
+                                        "it: if they want something different, request that and ask them again; "
+                                        "if they asked something else, answer it, and if the action is still wanted "
+                                        "request it again and ask once more."))
+                break
             try:
-                p = self.confirmations.redeem(sid, token, turn)
+                p = self.confirmations.redeem(sid, token, turn, next_only=by_brain)
             except PermissionError as e:
                 outcomes.append(Outcome("", False, f"error: {e}"))
                 break
             with p.lock or contextlib.nullcontext(), self._as_call(sid, p.lock):
                 desktop.room_note()                    # one from before isn't this action's
                 try:
-                    if s.cancelled:                    # stopped while waiting for the browser or the screen
+                    if s.cancelled or s.turn != turn:  # stopped while waiting for the browser or the screen
                         raise PermissionError("the user cancelled this request")
                     if p.check:
                         p.check()
-                    if s.cancelled:                    # stopped while that was checked
+                    if s.cancelled or s.turn != turn:  # stopped while that was checked
                         raise PermissionError("the user cancelled this request")
                     result = _run(p.run)
                 except _TARGET_ERRORS as e:
@@ -1519,12 +1533,14 @@ def excalidraw_read() -> str:
 def confirm_action(token: str) -> str:
     """Run the actions the user has just approved: pass every token you asked them about, separated by
     spaces. Only call this after the user said yes in their own reply to your question; it fails if they
-    haven't answered yet, or if what it would act on has changed since (then look again and ask again)."""
+    haven't answered yet, if their message isn't a yes (it refuses or changes something), if they said something
+    else since you asked (in both: request what they want and ask again), or if what it would act on has changed
+    since (look again and ask again)."""
     c = _call.get()
     tokens = [t for t in re.split(r"[\s,]+", token) if t]
     if not tokens:
         return "error: no token given"
-    outcomes = c.runtime.run_confirmed(c.session, tokens)
+    outcomes = c.runtime.run_confirmed(c.session, tokens, by_brain=True)
     if len(tokens) == 1:
         return outcomes[0].result
     lines = [f"{o.question}: {o.result}" if o.question else o.result for o in outcomes]

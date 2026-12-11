@@ -31,6 +31,7 @@ def test_every_tool_has_a_description_and_resolved_types():
 
 
 def test_close_window_is_bound_to_the_window_asked_about(rt, monkeypatch):
+    rt.new_turn("daemon", said="yes")                  # a yes in the turn that asks still can't approve it
     calc = {"address": "0x1", "class": "omacalc", "title": "Calc", "workspace": {"name": "1"}}
     monkeypatch.setattr(desktop, "find_window", lambda q: calc)
     monkeypatch.setattr(desktop, "dispatch", lambda lua: None)
@@ -44,7 +45,7 @@ def test_close_window_is_bound_to_the_window_asked_about(rt, monkeypatch):
     assert "hasn't answered" in _ask(rt, "confirm_action", token=asked["token"])
 
     asked = json.loads(_ask(rt, "close_window", window="calc"))
-    rt.new_turn("daemon")
+    rt.new_turn("daemon", said="yes")
     open_windows.clear()                              # the user closed it themselves meanwhile
     assert "already closed" in _ask(rt, "confirm_action", token=asked["token"])
 
@@ -52,7 +53,7 @@ def test_close_window_is_bound_to_the_window_asked_about(rt, monkeypatch):
 def test_a_session_cant_redeem_anothers_confirmation(rt):
     asked = json.loads(_ask(rt, "lock_screen"))
     rt.new_turn("chat-1")
-    rt.new_turn("chat-1")
+    rt.new_turn("chat-1", said="yes")
     assert "unknown" in rt.call("chat-1", "confirm_action", {"token": asked["token"]})[0]
     assert "token" in rt.summary("daemon") and rt.summary("chat-1") == ""
 
@@ -101,7 +102,7 @@ def test_submitting_a_search_box_runs_but_other_fields_ask(rt, monkeypatch):
     assert len(p.typed) == 1
     assert "typed" in _ask(rt, "browser_type", target="2", text="draft only")      # no Enter: no question
 
-    rt.new_turn("daemon")
+    rt.new_turn("daemon", said="yes")
     p.where["url"] = "https://chat.example/other-room"
     assert "page changed" in _ask(rt, "confirm_action", token=asked["token"])
     assert p.typed[-1] == ("Message", "draft only", False)
@@ -110,13 +111,13 @@ def test_submitting_a_search_box_runs_but_other_fields_ask(rt, monkeypatch):
 def test_a_confirmed_message_goes_to_the_field_asked_about(rt, monkeypatch):
     p = _Page(monkeypatch, ["Search", "Message to Alice"])
     asked = json.loads(_ask(rt, "browser_type", target="2", text="private text", submit=True))
-    rt.new_turn("daemon")
+    rt.new_turn("daemon", said="yes")
     p.fields = ["Message to Alice", "Search"]          # read again: renumbered, field 2 is now the search box
     assert "typed" in _ask(rt, "confirm_action", token=asked["token"])
     assert p.typed == [("Message to Alice", "private text", True)]
 
     asked = json.loads(_ask(rt, "browser_type", target="1", text="private text", submit=True))
-    rt.new_turn("daemon")
+    rt.new_turn("daemon", said="yes")
     p.fields = ["Message to Bob", "Search"]            # the chat switched without a new address
     assert "isn't there any more" in _ask(rt, "confirm_action", token=asked["token"])
     assert len(p.typed) == 1
@@ -127,7 +128,7 @@ def test_a_confirmation_is_checked_and_run_without_another_browser_call_between(
 
     p = _Page(monkeypatch, ["Message"])
     asked = json.loads(_ask(rt, "browser_type", target="1", text="hi", submit=True))
-    rt.new_turn("daemon")
+    rt.new_turn("daemon", said="yes")
     checking, may_switch = threading.Event(), threading.Event()
     real_field_of = p.field_of
 
@@ -156,7 +157,7 @@ def test_a_confirmed_shortcut_goes_to_the_window_asked_about(rt, monkeypatch):
     monkeypatch.setattr(screen, "key_target", lambda: target["window"])
     monkeypatch.setattr(screen, "press_keys", lambda keys: f"pressed {keys} in {target['window']}")
     asked = json.loads(_ask(rt, "press_keys", keys="ctrl+w"))
-    rt.new_turn("daemon")
+    rt.new_turn("daemon", said="yes")
     target["window"] = "0xB"
     assert "different window" in _ask(rt, "confirm_action", token=asked["token"])
 
@@ -354,7 +355,7 @@ def test_task_level_one_yes_covers_the_rest_of_the_task_for_the_same_kinds(rt, s
 def test_a_yes_through_the_brain_covers_the_task_too(rt, shell_log):
     rt.set_level("task")
     token = json.loads(_ask(rt, "run_command", command="rm a"))["token"]
-    rt.new_turn("daemon")
+    rt.new_turn("daemon", said="yes")
     assert _ask(rt, "confirm_action", token=token) == "ran rm a"
     assert _ask(rt, "run_command", command="rm b") == "ran rm b"
 
@@ -402,13 +403,68 @@ def test_a_failing_step_stops_the_rest_of_the_batch(rt, monkeypatch):
 
 
 def test_confirm_action_takes_several_tokens(rt, shell_log):
+    rt.new_turn("daemon", said="yes")
     tokens = [json.loads(_ask(rt, "run_command", command=c))["token"] for c in ("rm a", "rm b")]
     assert "hasn't answered" in _ask(rt, "confirm_action", token=" ".join(tokens))
     asked = [json.loads(_ask(rt, "run_command", command=c))["token"] for c in ("rm c", "rm d")]
-    rt.new_turn("daemon")
+    rt.new_turn("daemon", said="yes")
     out = _ask(rt, "confirm_action", token=", ".join(asked))
     assert "ran rm c" in out and "ran rm d" in out and shell_log == ["rm c", "rm d"]
     assert _ask(rt, "confirm_action", token="  ").startswith("error:")
+
+
+def test_the_brain_only_runs_what_the_users_own_message_says_yes_to(rt, shell_log):
+    for said in ("what's on this page?", "okay, open Spotify", "yes, but only the first", "yes, leave it", "no wait",
+                 "yes 不要执行"):
+        token = json.loads(_ask(rt, "run_command", command="rm a"))["token"]
+        rt.new_turn("daemon", said=said)                          # the user's next message, and not a yes
+        out = _ask(rt, "confirm_action", token=token)
+        assert out.startswith("error:") and "isn't a yes" in out, said
+    token = json.loads(_ask(rt, "run_command", command="rm a"))["token"]
+    rt.new_turn("daemon", same_task=True)                         # the brain going on: not a message from the user
+    assert "isn't a yes" in _ask(rt, "confirm_action", token=token)
+    assert shell_log == [] and rt.batch("daemon")                 # nothing ran, and it is still waiting for a click
+    token = json.loads(_ask(rt, "run_command", command="rm a"))["token"]
+    rt.new_turn("daemon", said="yes, and then open Spotify")
+    assert _ask(rt, "confirm_action", token=token) == "ran rm a" and shell_log == ["rm a"]
+
+
+def test_a_yes_after_something_else_was_said_isnt_to_the_old_question(rt, shell_log):
+    token = json.loads(_ask(rt, "run_command", command="rm a"))["token"]
+    rt.new_turn("daemon", said="what would that do?")
+    rt.new_turn("daemon", said="yes")                             # to whatever Auren asked last, not to that
+    out = _ask(rt, "confirm_action", token=token)
+    assert out.startswith("error:") and "said something else" in out and shell_log == []
+    assert rt.batch("daemon")                                     # a click on the bubble can still answer it
+    token = json.loads(_ask(rt, "run_command", command="rm a"))["token"]     # asked again after the question
+    rt.new_turn("daemon", said="yes")
+    assert _ask(rt, "confirm_action", token=token) == "ran rm a"
+
+
+def test_an_approved_action_that_waited_through_a_stop_and_the_next_message_does_not_run(rt):
+    import threading
+
+    ran, checking, resume = [], threading.Event(), threading.Event()
+    turn = rt._session("daemon").turn
+    tokens = [rt.confirmations.request("daemon", turn, f"Sample {n}?", lambda n=n: ran.append(n) or "ok",
+                                       (lambda: (checking.set(), resume.wait(3))) if n == 1 else None)["token"]
+              for n in (1, 2)]
+    rt.new_turn("daemon", said="yes")
+    out = []
+    worker = threading.Thread(target=lambda: out.extend(rt.run_confirmed("daemon", tokens, by_brain=True)))
+    worker.start()
+    assert checking.wait(3)
+    rt.cancel("daemon")
+    rt.new_turn("daemon", said="something else")                  # this clears the cancel before the worker resumes
+    resume.set()
+    worker.join(3)
+    assert ran == [] and not out[0].ok and rt.batch("daemon") == []      # neither ran, and the second was dropped
+
+
+def test_words_that_are_only_passed_on_or_a_click_are_never_a_yes_for_the_brain(rt, shell_log):
+    token = json.loads(_ask(rt, "run_command", command="rm a"))["token"]
+    rt.new_turn("daemon", said="yes", own_words=False)
+    assert "isn't a yes" in _ask(rt, "confirm_action", token=token) and shell_log == []
 
 
 def test_a_token_the_yes_already_ran_is_not_run_again(rt, shell_log):
@@ -437,7 +493,7 @@ def test_the_other_tokens_of_a_repeating_call_are_still_handled(rt, shell_log):
     rt.new_turn("daemon")
     rt.answer("daemon", True)
     new = json.loads(_ask(rt, "run_command", command="rm b"))["token"]
-    rt.new_turn("daemon", same_task=True)
+    rt.new_turn("daemon", same_task=True, said="yes")
     out = _ask(rt, "confirm_action", token=f"{old} {new} 000000")
     assert "already run" in out and "ran rm b" in out and "unknown" in out
     assert shell_log == ["rm a", "rm b"]
@@ -449,7 +505,7 @@ def test_what_a_token_did_is_answered_for_the_rest_of_the_task_and_forgotten_at_
     rt.answer("daemon", True)
     rt.new_turn("daemon", same_task=True)                        # the brain goes on with the same task
     assert "already run" in _ask(rt, "confirm_action", token=token)
-    rt.new_turn("daemon")                                        # the user said something else: a new task
+    rt.new_turn("daemon", said="yes")                                        # the user said something else: a new task
     assert "unknown, expired or already used" in _ask(rt, "confirm_action", token=token)
     assert shell_log == ["rm a"]
 
@@ -459,7 +515,7 @@ def test_what_a_token_did_is_forgotten_with_the_conversation(rt, shell_log):
     rt.new_turn("daemon")
     rt.answer("daemon", True)
     rt.forget("daemon")
-    rt.new_turn("daemon")
+    rt.new_turn("daemon", said="yes")
     assert "unknown" in _ask(rt, "confirm_action", token=token) and shell_log == ["rm a"]
 
 
@@ -589,5 +645,5 @@ def test_a_fresh_conversation_drops_questions_and_grants(rt, shell_log):
     token = json.loads(_ask(rt, "run_command", command="sudo ls"))["token"]
     rt.forget("daemon")
     assert rt.batch("daemon") == [] and rt.confirmations.granted("daemon") == frozenset()
-    rt.new_turn("daemon")
+    rt.new_turn("daemon", said="yes")
     assert "unknown" in _ask(rt, "confirm_action", token=token)

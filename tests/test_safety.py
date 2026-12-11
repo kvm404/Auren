@@ -133,6 +133,30 @@ def test_anything_more_than_a_plain_answer_goes_to_the_brain(text):
     assert safety.parse_answer(text) is None
 
 
+@pytest.mark.parametrize("text", [
+    "yes", "okay please", "Sounds good", "yes and close the browser too", "yeah, go ahead and tell me when it's done",
+    "Auren, yes do it", "sure, go ahead and also lock the screen", "go ahead and send it", "okay go ahead",
+    "Sure, and let me know when it's done", "yes and tell José", "okay, and then open Spotify",
+])
+def test_a_plain_yes_that_goes_on_with_more_still_approves(text):
+    assert safety.approves(text)
+
+
+@pytest.mark.parametrize("text", [
+    "", "hmm", "no", "no wait, do the other one", "what's on this page", "open spotify", "I said yes to the other one",
+    # not a yes at all, or only an opener
+    "okay, open Spotify", "sure what does that do", "okay now do the other thing",
+    # a yes that may change, qualify or delay what was asked
+    "yes, send it to Bob", "yes, if the backup finished", "yes, what would that do", "yes, leave it", "yes, later",
+    "yes, not now", "yes but tomorrow", "yes, but not the second one", "yes, only the first", "yes don't", "yes no",
+    "forget it, yes do it", "yes and only the first", "yes and not the second", "yes and stop", "yes and no",
+    # a refusal in a script it can't read
+    "yes, 不要执行", "yes हाँ नहीं", "yes and 不要执行", "yes and не надо",
+])
+def test_anything_else_does_not_approve(text):
+    assert not safety.approves(text)
+
+
 def test_one_yes_covers_the_latest_batch_and_a_new_question_replaces_older_ones():
     c = safety.Confirmations()
     a = c.request("daemon", 1, "Close A?", lambda: None)["token"]

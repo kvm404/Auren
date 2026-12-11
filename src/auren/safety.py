@@ -20,6 +20,9 @@ approves all of the latest batch. The yes is proven by the *user's* next message
 model's say-so: the tool runtime (tools.py) counts a turn once per user message, per session, and a
 token is only valid in a later turn of the same session than the one that issued it, and only once.
 The daemon reads a plain "yes" or "no" itself (`parse_answer`) and redeems the tokens without the brain.
+For anything longer the brain's `confirm_action` redeems them, but only in the message right after the question,
+and only if the daemon read that message as a yes too (`approves`): a page or a screen can talk a brain into
+calling it, never into the user's own words.
 
 A confirmation is bound to what it resolved to when asked (a window's address, a tab
 and its page, the screenshot a click was aimed at): before it runs, `check` makes sure
@@ -38,6 +41,7 @@ import secrets
 import shlex
 import threading
 import time
+import unicodedata
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
 from typing import Any
@@ -559,22 +563,59 @@ _PHRASES = {tuple(p.split()): kind for kind, phrases in (("yes", _YES), ("no", _
 _LONGEST = max(map(len, _PHRASES))
 
 
+def _words(text: str) -> list[str]:
+    return re.sub(r"[^\w' ]+", " ", text.lower().replace("’", "'")).split()
+
+
+def _phrase_at(words: list[str], i: int) -> tuple[str, ...] | None:
+    """The longest yes, no or filler phrase that starts at words[i], if any."""
+    for n in range(min(_LONGEST, len(words) - i), 0, -1):
+        if (phrase := tuple(words[i:i + n])) in _PHRASES:
+            return phrase
+    return None
+
+
 def parse_answer(text: str) -> str | None:
     """"yes" or "no" if the whole message is just that ("yeah, go ahead", "no, don't", "okay please"), else
     None: anything more ("yes, but use the other file") goes to the brain."""
-    words = re.sub(r"[^\w' ]+", " ", text.lower().replace("’", "'")).split()      # any other word ends it: None
+    words = _words(text)                          # any other word ends it: None
     kinds: set[str] = set()
     i = 0
     while i < len(words):
-        for n in range(min(_LONGEST, len(words) - i), 0, -1):
-            if (kind := _PHRASES.get(tuple(words[i:i + n]))) is not None:
-                kinds.add(kind)
-                i += n
-                break
-        else:
+        if (phrase := _phrase_at(words, i)) is None:
             return None
+        kinds.add(_PHRASES[phrase])
+        i += len(phrase)
     kinds.discard("")
     return kinds.pop() if len(kinds) == 1 else None
+
+
+# A plain yes that goes on with another request ("yes, and close the browser too") still approves what was asked.
+# Anything else after a yes might change it ("yes, send it to Bob", "yes, if the backup finished", "yes, later"),
+# and so might a refusal or a change in the rest ("and not the second one"): then the brain has to ask again.
+_CONNECTORS = frozenset({"and", "also", "plus"})
+_CHANGES = frozenset({"not", "dont", "never", "wait", "hold", "but", "except", "instead", "without", "only",
+                      "actually", "rather", "unless", "until", "later", "tomorrow", "tonight", "maybe", "perhaps",
+                      "might"})
+
+
+def _readable(word: str) -> bool:
+    """In a script this can read: a refusal in another language would go unseen."""
+    return all(c.isascii() or unicodedata.name(c, "").startswith("LATIN") for c in word)
+
+
+def approves(text: str) -> bool:
+    """Is this message, from the user, a yes to what Auren just asked? A plain yes is; so is a plain yes followed by
+    "and ..." or "also ...", as long as the rest has no word that takes something back, changes or delays it. That
+    is all this can know: it guarantees the user's own words open with a yes, and the brain reads the rest."""
+    if parse_answer(text) == "yes":
+        return True
+    words = _words(text)
+    k = next((i for i, w in enumerate(words) if w in _CONNECTORS), 0)
+    rest = words[k:]
+    return (k > 0 and parse_answer(" ".join(words[:k])) == "yes" and all(map(_readable, rest))
+            and not _CHANGES.intersection(rest)
+            and all(_PHRASES.get(_phrase_at(rest, i), "") != "no" for i in range(len(rest))))
 
 
 # --- confirmations -----------------------------------------------------------------
@@ -638,9 +679,10 @@ class Confirmations:
         turn = max(p.turn for p in mine.values())
         return sorted(((t, p) for t, p in mine.items() if p.turn == turn), key=lambda tp: tp[1].at)
 
-    def redeem(self, session: str, token: str, turn: int) -> Pending:
+    def redeem(self, session: str, token: str, turn: int, next_only: bool = False) -> Pending:
         """Take the approved action, once: the token is used up here, so two calls can't both get it.
-        The caller then runs `check` (is the target unchanged?) and `run`, holding `lock`."""
+        The caller then runs `check` (is the target unchanged?) and `run`, holding `lock`. next_only: only in the
+        message right after the one that asked: a yes after something else was said answers something else."""
         with self._lock:
             mine = self._pending.get(session, {})
             p = mine.get(token)
@@ -649,6 +691,9 @@ class Confirmations:
                 raise PermissionError("unknown, expired or already used confirmation token; ask the user again")
             if turn <= p.turn:
                 raise PermissionError("the user hasn't answered yet: ask them and wait for their reply")
+            if next_only and turn > p.turn + 1:
+                raise PermissionError("the user said something else since you asked, so a yes now isn't to this: "
+                                      "if it is still wanted, request it again and ask them again")
             del mine[token]
         return p
 
