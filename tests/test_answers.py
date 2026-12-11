@@ -152,6 +152,27 @@ def test_a_brain_that_redeems_what_the_yes_already_ran_hears_it_ran(tmp_path):
     assert d.ran == ["Run `rm a`?"]
 
 
+def test_a_yes_that_goes_on_is_run_by_the_brain_but_a_changed_one_is_not(tmp_path):
+    """Not a plain answer, so the brain gets it: the daemon still has to read it as a yes before it can run anything."""
+    heard = []
+
+    async def scenario(d):
+        for said in ("yes, and tell me when it's done", "yes, but use the other file", "what's on this page"):
+            token = d.ask(f"Run `rm {len(heard)}`?", {"files"})
+
+            def ask(text, token=token):
+                heard.append(d.tools.call(SESSION, "confirm_action", {"token": token})[0])
+                yield ("say", "ok")
+
+            d.brain.ask = ask
+            await d.respond(said, source="voice")
+
+    d = _run(tmp_path, scenario)
+    assert not heard[0].startswith("error:")
+    assert all("isn't a yes" in h for h in heard[1:])
+    assert d.ran == ["Run `rm 0`?"]
+
+
 def test_an_action_whose_result_needs_the_brain_is_not_announced_as_done(tmp_path):
     async def scenario(d):
         d.ask("Close Brave?", {"window"}, result="asked brave to close, but it is still open: a dialog",
@@ -194,7 +215,7 @@ def test_a_yes_to_something_else_is_not_an_answer(tmp_path):
         await d.respond("yes", source="voice")
 
     d = _run(tmp_path, scenario)
-    assert d.ran == [] and d.brain.asked == ["yes"]   # the brain, who knows the context, decides
+    assert d.ran == [] and d.brain.asked == ["yes"]   # the brain gets it, but can't run the old question with it
 
 
 def test_something_shared_from_the_phone_never_answers_a_question(tmp_path):
@@ -206,6 +227,35 @@ def test_something_shared_from_the_phone_never_answers_a_question(tmp_path):
 
     d = _run(tmp_path, scenario)
     assert d.ran == [] and d.brain.asked == ["yes", "start fresh"] and d.brain.forgot == 0
+
+
+def test_a_click_runs_what_was_shown_but_gives_the_brain_no_yes_to_redeem_on(tmp_path):
+    seen = []
+
+    async def scenario(d):
+        s = d.tools._session(SESSION)
+        d.tools.confirmations.request(SESSION, s.turn, "Delete the report?", lambda: seen.append((s.yes, s.turn)) or "ok")
+        await d.answer(True, "button")
+
+    _run(tmp_path, scenario)
+    assert len(seen) == 1 and seen[0][0] != seen[0][1]       # while the click's action ran, no message approved
+
+
+def test_a_shared_yes_cant_be_redeemed_through_the_brain_either(tmp_path):
+    heard = []
+
+    async def scenario(d):
+        token = d.ask("Delete the report?", {"file"})
+
+        def ask(text):
+            heard.append(d.tools.call(SESSION, "confirm_action", {"token": token})[0])
+            yield ("say", "ok")
+
+        d.brain.ask = ask
+        await d.respond("yes", source="phone-share")
+
+    d = _run(tmp_path, scenario)
+    assert d.ran == [] and "isn't a yes" in heard[0]
 
 
 def test_more_than_a_plain_yes_goes_to_the_brain(tmp_path):
