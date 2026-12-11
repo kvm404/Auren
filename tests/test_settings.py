@@ -156,7 +156,7 @@ def test_bad_values_fall_back_and_are_reported(cfg):
     assert values["speed"] == 1.0 and values["voiceName"] == "Everly"
     assert len(problems) == 3 and any("extra.x" in p for p in problems)
     values, problems = settings.read("this is = not toml [")
-    assert values == {**settings.defaults(), "memory.enabled": False} and problems   # unreadable: memory off
+    assert values == settings.defaults() and problems
 
 
 def test_set_value_checks_and_converts(cfg):

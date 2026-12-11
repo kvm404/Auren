@@ -135,22 +135,6 @@ def test_prompt_agent_without_show_leaves_the_view(fake_herdr):
     assert fake_herdr == [("agent", "prompt")]
 
 
-@pytest.mark.parametrize("wait, status, marked", [(False, "working", True), (True, "idle", False),
-                                                  (True, "blocked", True)])
-def test_prompt_agent_marks_auren_work_whose_reply_it_doesnt_return(fake_herdr, monkeypatch, wait, status, marked):
-    """The finish of work Auren gave its own job is told later (proactive/events.py), unless the reply
-    came back here and was told in Auren's answer. Agents that aren't Auren's jobs are never marked."""
-    herdr._save_jobs({"fixer": herdr.Job(name="fixer", tab_id="t1", pane_id="wT:p2Z", cwd="/", kind="claude",
-                                         task="first task", started=1)})
-    monkeypatch.setattr(herdr, "herdr", lambda *a, **k: {"agent": {"agent_status": status}})
-    monkeypatch.setattr(herdr, "screen", lambda pane, lines=120: "")
-    herdr.prompt_agent("claude", "follow-up", wait=wait)
-    job = herdr._load_jobs()["fixer"]
-    assert (job.asked > 0, job.task) == ((True, "follow-up") if marked else (False, "first task"))
-    herdr.prompt_agent("codex", "hi", hint="voisu", wait=False)            # the user's own agent
-    assert herdr._load_jobs()["fixer"].asked == job.asked
-
-
 def test_start_agent_shows_the_tab_once_the_agent_runs(fake_herdr, monkeypatch, tmp_path):
     monkeypatch.setattr(herdr, "jobs", lambda: [])
     monkeypatch.setattr(herdr, "_load_jobs", lambda: {})

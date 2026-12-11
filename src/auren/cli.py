@@ -4,7 +4,6 @@
   auren setup                 # set Auren up for you: talk keys, bar plugin, API key, voice, services
   auren doctor                # what works on this machine, and how to fix what doesn't
   auren config                # settings (~/.config/auren/config.toml): show, get, set, edit
-  auren memory                # what Auren remembers about you: on, off, status, show, path, import
   auren voice-model           # download the voice model and its four voices (auren setup runs this)
   auren phone pair            # pair the phone app (also: auren phone devices, auren phone revoke <id>)
   auren update                # check for a newer version, and install it if you say so
@@ -40,29 +39,13 @@ def _short(value, n: int = 160) -> str:
     return text if len(text) <= n else text[:n] + "…"
 
 
-_HIDDEN = ("memory_secret", "memory_save", "memory_forget", "memory_pin")
-
-
-def _call_shown(name: str, args) -> str:
-    """A tool call's arguments as the chat shows them. A memory tool's that can hold a secret's value are
-    never shown: memory_secret's, and those of every save, forget and pin (a name or a fact can hold one,
-    and the guard only filters what comes back)."""
-    name = str(name)
-    if name.endswith("memory_secret"):
-        return "(a secret: not shown)"
-    if name.endswith(_HIDDEN):
-        return "(not shown)"
-    return _short(args, 120)
-
-
 def handle(brain, text: str, replied=lambda text: None) -> None:
     try:
         for ev in brain.ask(text):
             if ev[0] == "tool":
-                print(f"{DIM}  → {ev[1]}({_call_shown(ev[1], ev[2] if len(ev) > 2 else {})}){END}")
+                print(f"{DIM}  → {ev[1]}({_short(ev[2], 120)}){END}")
             elif ev[0] == "result":
-                shown = "(a secret: not shown)" if str(ev[1]).endswith("memory_secret") else _short(ev[2])
-                print(f"{DIM}    ← {shown}{END}")
+                print(f"{DIM}    ← {_short(ev[2])}{END}")
             elif ev[0] == "switch":
                 print(f"{RED}  {ev[1]}{END}")
             elif ev[0] == "say":
@@ -76,24 +59,6 @@ def handle(brain, text: str, replied=lambda text: None) -> None:
         print(f"{RED}usage limit reached on the backup brain too ({e}).{END}")
     except BrainError as e:
         print(f"{RED}brain error: {e}{END}")
-
-
-def _follow_memory(brain, seen: tuple[bool, int], runtime=None, session: str = "") -> tuple[bool, int]:
-    """Memory was turned on or off, or wiped, since the brain started (by the daemon, or `auren memory`):
-    it starts again, as the daemon's does, since its prompt and tools are fixed when it starts. The
-    runtime is told first: forget() warms the new Claude now, and its prompt goes by what the runtime says."""
-    from . import memory
-    now = memory.state()
-    if now[0] != seen[0] or (now[0] and now[1] != seen[1]):
-        if runtime is not None:
-            runtime.set_memory(session, now)
-        if hasattr(brain, "forget"):
-            brain.forget()
-        else:                               # the backup brain alone (--backup) starts fresh each request
-            brain.history.clear()
-        what = f"memory {'on' if now[0] else 'off'}" if now[0] != seen[0] else "memory changed"
-        print(f"{DIM}  ({what}: a fresh conversation){END}")
-    return now
 
 
 def _permissions() -> int:
@@ -205,7 +170,6 @@ def main() -> None:
     sub.add_parser("config").add_argument("args", nargs=argparse.REMAINDER)
     sub.add_parser("voice-model")
     sub.add_parser("vocab").add_argument("args", nargs=argparse.REMAINDER)
-    sub.add_parser("memory").add_argument("args", nargs=argparse.REMAINDER)
     sub.add_parser("update").add_argument("args", nargs=argparse.REMAINDER)
     sub.add_parser("browser", add_help=False).add_argument("args", nargs=argparse.REMAINDER)
     sub.add_parser("phone", add_help=False).add_argument("args", nargs=argparse.REMAINDER)
@@ -255,9 +219,6 @@ def main() -> None:
     if a.cmd == "vocab":
         from .vocab import main as vocab_main
         return vocab_main(a.args)
-    if a.cmd == "memory":
-        from .memory.cli import main as memory_main
-        return memory_main(a.args)
     if a.cmd == "browser":
         from .browser_cli import main as browser_main
         return browser_main(a.args)
@@ -285,18 +246,15 @@ def main() -> None:
     from .settings import load
     s = load()
     runtime.set_level(s["safety"])
-    from . import memory
     if a.backup:
         brain = CodexBrain(runtime, session, model=s["brain.codex_model"], effort=s["brain.codex_effort"])
     else:
         brain = Brain(runtime, session, mode=s["brain"], effort=a.effort or s["effort"],
                       claude_model=a.model or s["brain.claude_model"], codex_model=s["brain.codex_model"],
                       codex_effort=s["brain.codex_effort"], think=not a.no_think)
-    seen = memory.state()                           # what the brain starts with: memory on or off
-    runtime.set_memory(session, seen)               # its prompt, core and memory tools go by it
     try:
         if a.cmd == "ask":
-            runtime.new_turn(session, said=" ".join(a.text), memory=seen)
+            runtime.new_turn(session, said=" ".join(a.text))
             handle(brain, " ".join(a.text), lambda t: runtime.replied(session, t))
         else:
             print(f"{DIM}auren chat: type a request (Ctrl-D to quit){END}")
@@ -306,8 +264,7 @@ def main() -> None:
                 except EOFError:
                     break
                 if text:
-                    seen = _follow_memory(brain, seen, runtime, session)
-                    runtime.new_turn(session, said=text, memory=seen)
+                    runtime.new_turn(session, said=text)
                     handle(brain, text, lambda t: runtime.replied(session, t))
     finally:
         brain.stop()

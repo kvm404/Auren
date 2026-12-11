@@ -7,6 +7,5 @@ class AurenApplication : Application() {
         super.onCreate()
         Remote.init(this)
         Updates.init(this)
-        FocusEngine.init(this)
     }
 }

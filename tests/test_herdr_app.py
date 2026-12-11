@@ -517,47 +517,7 @@ def test_jobs_kept_while_the_core_cant_list_name_nothing(app, monkeypatch):
     assert [a.name for a in herdr.agents()] == [None] and "fix-api" in herdr._load_jobs()
 
 
-# --- told when it finishes (proactive/events.py) ----------------------------------------------------------
-
-def test_finished_app_agents_are_told_without_a_herdr_server(app, monkeypatch):
-    from auren.proactive import events
-    def no_server(*args, **kw):
-        raise HerdrError("server_not_running", "no herdr server")
-    monkeypatch.setattr(herdr, "herdr", no_server)
-    herdr._save_jobs({"fix": herdr.Job("fix", "", "t5", "/p", "claude", backend="app")})
-    app.terms = {"t5": {"address": "t5", "agent": "claude-code", "status": "done"},
-                 "t6": {"address": "t6", "agent": "claude-code", "status": "done"}}       # the user's own
-    app.labels["t5"] = {"auren.job": "fix"}
-    assert events.agent_statuses() == {"t5": "done"}
-    app.screens["t5"] = ["❯ fix it\n● fixed"]
-    assert events.pane_text("t5") == "❯ fix it\n● fixed"
-
-
-def test_a_reused_address_is_never_told_as_the_job(app, monkeypatch):
-    from auren.proactive import events
-    monkeypatch.setattr(herdr, "herdr", lambda *a, **k: (_ for _ in ()).throw(HerdrError("server_not_running", "")))
-    herdr._save_jobs({"fix": herdr.Job("fix", "", "t5", "/p", "claude", backend="app")})
-    app.terms = {"t5": {"address": "t5", "agent": "claude-code", "status": "done"}}       # a new core's t5
-    assert events.agent_statuses() == {}
-
-
-def test_while_the_apps_core_is_down_a_job_stays_as_it_was(app, monkeypatch, tmp_path):
-    from auren.proactive import events
-    monkeypatch.setattr(herdr, "herdr", lambda *a, **k: (_ for _ in ()).throw(HerdrError("server_not_running", "")))
-    herdr._save_jobs({"fix": herdr.Job("fix", "", "t5", "/p", "claude", backend="app", asked=5.0)})
-    monkeypatch.setattr(herdr_app, "running", lambda: False)
-    assert events.agent_statuses() == {"t5": "unknown"}
-    rec = {"pane_id": "t5", "kind": "claude", "backend": "app", "asked": 5.0, "started": 1.0}
-    seen, out = {"fix": "working"}, []
-    ev = events.Events(jobs=lambda: {"fix": rec}, statuses=lambda: {"t5": "unknown"}, screen=lambda p: "")
-    assert ev._job_events({"fix": ("fix", rec)}, seen, {}, 0.0, 10.0, out) is False
-    assert seen == {"fix": "working"} and out == []                  # not taken for gone: told once it's back
-    ev.statuses = lambda: {"t5": "done"}
-    ev._job_events({"fix": ("fix", rec)}, seen, {}, 0.0, 20.0, out)
-    assert len(out) == 1 and "finished" in out[0]["text"]
-
-
-def test_blindfold_never_opens_the_window_for_a_space(app, monkeypatch, tmp_path):
+def test_without_show_a_closed_window_stays_closed_for_a_space(app, monkeypatch, tmp_path):
     monkeypatch.setattr("auren.integrations.agent_installed", lambda kind: True)
     app.window_open = False
     opened = []
@@ -565,65 +525,3 @@ def test_blindfold_never_opens_the_window_for_a_space(app, monkeypatch, tmp_path
     with pytest.raises(HerdrError, match="window is closed"):
         herdr.start_agent("claude", space="Socials", show=False)
     assert opened == []
-
-
-def test_with_herdr_only_no_answer_is_still_no_answer(monkeypatch):
-    from auren.proactive import events
-    def no_server(*args, **kw):
-        raise HerdrError("server_not_running", "no herdr server")
-    monkeypatch.setattr(herdr, "herdr", no_server)
-    with pytest.raises(HerdrError):                    # conftest: the Herdr app isn't installed
-        events.agent_statuses()
-
-
-def test_a_task_on_the_command_line_is_told_when_no_reply_came_back(app, monkeypatch, tmp_path):
-    monkeypatch.setattr("auren.integrations.agent_installed", lambda kind: True)
-    app.statuses["t5"] = [("working", 0)]
-    herdr.start_agent("claude", str(tmp_path), name="bg", task="fix it")
-    assert herdr._load_jobs()["bg"].asked > 0
-    herdr_app.SPACE_FILE.unlink()
-    app.spaces = []
-    app.statuses["t5"] = [("working", 0), ("idle", 1)]
-    app.screens["t5"] = ["❯ say pong\n● pong\n❯ "]
-    herdr.start_agent("claude", str(tmp_path), name="fg", task="say pong", wait=True, timeout_s=30)
-    assert herdr._load_jobs()["fg"].asked == 0                     # its reply was in the answer already
-
-
-def test_a_jobs_file_being_rewritten_is_read_again_later(app, monkeypatch):
-    from auren import phone_server
-    from auren.proactive import events
-    herdr._save_jobs({"fix": herdr.Job("fix", "", "t5", "/p", "claude", backend="app")})
-    real = events.read_jobs
-    calls = []
-    def flaky():
-        calls.append(1)
-        if len(calls) > 1:
-            raise ValueError("half written")
-        return real()
-    monkeypatch.setattr(events, "read_jobs", flaky)
-    available, rows = phone_server.desk_jobs()
-    assert available is False and [r["status"] for r in rows] == ["unknown"]     # not "gone": read again later
-
-
-def test_a_command_jobs_output_is_read_only_from_its_own_running_terminal(app, monkeypatch):
-    from auren.proactive import events
-    herdr._save_jobs({"build": herdr.Job("build", "", "t9", "/p", None, backend="app")})
-    app.screens["t9"] = ["make\nAUREN_EXIT=0"]
-    app.terms = {"t9": {"address": "t9", "agent": "bash"}}
-    assert events.pane_text("t9") == ""                                  # not labelled: another's now
-    app.labels["t9"] = {"auren.job": "build"}
-    assert "AUREN_EXIT=0" in events.pane_text("t9")
-    monkeypatch.setattr(herdr_app, "running", lambda: False)
-    reads = len([c for c in app.calls if c[:2] == ("hc", "read")])
-    with pytest.raises(HerdrError):
-        events.pane_text("t9")
-    assert len([c for c in app.calls if c[:2] == ("hc", "read")]) == reads     # never starts the core
-
-
-def test_a_core_that_stops_between_checks_isnt_taken_for_gone(app, monkeypatch):
-    from auren.proactive import events
-    monkeypatch.setattr(herdr, "herdr", lambda *a, **k: (_ for _ in ()).throw(HerdrError("server_not_running", "")))
-    herdr._save_jobs({"fix": herdr.Job("fix", "", "t5", "/p", "claude", backend="app")})
-    up = iter([True, False, False])
-    monkeypatch.setattr(herdr_app, "running", lambda: next(up))
-    assert events.agent_statuses() == {"t5": "unknown"}

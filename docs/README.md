@@ -6,7 +6,6 @@
 - [Auren on macOS](macos.md): install, permissions, and what differs from Omarchy.
 - [Talking to Auren](daemon.md): keys, interruptions, voice settings, and logs.
 - [Safety](safety.md): approval levels, bound confirmations, the send judge, and limitations.
-- [Blindfold mode](blindfold.md): the silent mode for the blindfold test, and its green or red result.
 - [Privacy](privacy.md): what leaves the laptop and what stays on disk.
 - [Phone remote](phone.md): the Android app: pairing, Wi-Fi and Tailscale, the inbox, sharing, and the protocol.
 - [Mascots](mascot.md): controls, preferences, animation, and adding characters.
@@ -25,5 +24,3 @@
 
 The [voice](decisions/0001-assistant-voice.md), [speech recognition](decisions/0002-speech-to-text.md),
 and [brain](decisions/0003-brain.md) decisions explain the selected providers and runtime tradeoffs.
-The [memory](decisions/0004-memory.md) decision and its [plan](plans/memory.md) describe planned
-memory and proactive features (not built yet).

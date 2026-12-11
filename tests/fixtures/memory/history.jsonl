@@ -1,9 +1,0 @@
-{"at": 1763632800, "source": "voice", "transcript": "what should the mascot do while it's thinking", "reply": "We decided the mascot spins its ring slowly while it thinks.", "tools": [], "brain": "claude"}
-{"at": 1763719200, "source": "voice", "transcript": "which pizza place did we order from last time", "reply": "It was Forno Rosso, on the corner.", "tools": [], "brain": "claude"}
-{"at": 1763805600, "source": "voice", "transcript": "remind me what my gym schedule is", "reply": "Gym is Monday, Wednesday and Friday at seven.", "tools": [], "brain": "claude"}
-{"at": 1763892000, "source": "voice", "transcript": "what's the router password", "reply": "I typed it into the router page.", "tools": ["memory_secret"], "brain": "claude"}
-{"at": 1763892100, "source": "voice", "transcript": "open the router page", "reply": "Opened it, and the key is purple-otter-42.", "tools": ["open_url"], "brain": "claude"}
-{"at": 1763892200, "source": "forget", "transcript": "", "reply": "(fresh conversation)", "tools": [], "brain": "claude"}
-{"at": 1763978400, "source": "voice", "transcript": "what book was I reading", "reply": "You were reading The Left Hand of Darkness.", "tools": [], "brain": "claude"}
-{"at": 1764064800, "source": "phone-text", "transcript": "how did the dentist appointment go", "reply": "You said the filling went fine.", "tools": [], "brain": "claude"}
-{"at": 1764151200, "source": "voice", "transcript": "my api key for the weather service is wx-123", "reply": "Got it.", "tools": ["memory_save"], "brain": "claude"}

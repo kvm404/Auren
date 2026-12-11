@@ -26,8 +26,6 @@ class Store(context: Context) {
     private val prefs: SharedPreferences = context.getSharedPreferences("auren", Context.MODE_PRIVATE)
     val inbox = InboxDisk(File(context.filesDir, "inbox.json"))
 
-    val chat = ChatDisk(File(context.filesDir, "chat.json"))
-
     var pc: Pc?
         get() {
             val hosts = Pairing.hosts(prefs.getString("hosts", null)?.split(',').orEmpty())
@@ -87,23 +85,13 @@ class InboxDisk(private val file: File) {
         val a = JSONArray()
         items.take(Store.KEEP).forEach { a.put(it.toJson()) }
         val text = JSONObject().put("owner", owner).put("last", last).put("items", a).toString()
-        file.atomicWrite(text)
-    }
-
-    @Synchronized
-    fun clear() {
-        file.delete()
-    }
-}
-
-internal fun File.atomicWrite(text: String) {
-    val dir = absoluteFile.parentFile
-    dir?.mkdirs()
-    val tmp = File.createTempFile(name, ".tmp", dir)
-    try {
-        tmp.writeText(text)
-        Files.move(tmp.toPath(), toPath(), StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING)
-    } finally {
-        tmp.delete()
+        file.parentFile?.mkdirs()
+        val tmp = File.createTempFile(file.name, ".tmp", file.parentFile)
+        try {
+            tmp.writeText(text)
+            Files.move(tmp.toPath(), file.toPath(), StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING)
+        } finally {
+            tmp.delete()
+        }
     }
 }

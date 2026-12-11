@@ -89,8 +89,7 @@ class ClaudeBrain:
         return ["claude", "-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose",
                 "--model", self.model, "--effort", self.effort,
                 "--settings", json.dumps({"alwaysThinkingEnabled": self.think}),
-                "--system-prompt", prompt.system_prompt(self.profile.static_context(),
-                                                        memory_state=_memory_of(self.runtime, self.session)),
+                "--system-prompt", prompt.system_prompt(self.profile.static_context()),
                 "--tools", "", "--mcp-config", json.dumps(mcp), "--strict-mcp-config",
                 "--allowedTools", "mcp__auren", "--setting-sources", "local", "--no-session-persistence"]
 
@@ -189,7 +188,7 @@ class ClaudeBrain:
 
     def _ask(self, transcript: str) -> Iterator[tuple]:
         msg = prompt.user_message(transcript, self.profile.live_context(), pending=self.runtime.summary(self.session),
-                                  level=self.runtime.level, blindfold=self.runtime.blindfold, memory=_memory_of(self.runtime, self.session))
+                                  level=self.runtime.level)
         sent = time.perf_counter()
         with self._lock:
             if self._interrupted or _cancelled(self.runtime, self.session):    # stopped while preparing
@@ -255,12 +254,6 @@ def _cancelled(runtime, session: str) -> bool:
     return runtime is not None and runtime.cancelled(session)
 
 
-def _memory_of(runtime, session: str) -> tuple[bool, int] | None:
-    """The memory state the session's turn began with (tools.Runtime.memory_of); None: read it now."""
-    get = getattr(runtime, "memory_of", None)
-    return get(session) if get else None
-
-
 def _env_toml(env: dict) -> str:
     return "{" + ",".join(f"{k}={json.dumps(v)}" for k, v in env.items()) + "}"
 
@@ -296,11 +289,11 @@ class CodexBrain:
         last = workdir / f"codex-last-{os.getpid()}-{secrets.token_hex(4)}.txt"
         recent = "\n".join(f"User: {u}\nAuren: {a}" for u, a in self.history[-4:])
         message = "\n\n".join(x for x in (
-            prompt.system_prompt(self.profile.static_context(), memory_state=_memory_of(self.runtime, self.session)),
+            prompt.system_prompt(self.profile.static_context()),
             "Use only the auren tools to act; do not run shell commands yourself.",
             f"Recent conversation:\n{recent}" if recent else "",
             prompt.user_message(transcript, self.profile.live_context(), pending=self.runtime.summary(self.session),
-                                level=self.runtime.level, blindfold=self.runtime.blindfold, memory=_memory_of(self.runtime, self.session))) if x)
+                                level=self.runtime.level)) if x)
         cmd = ["codex", "exec", "--skip-git-repo-check", "--ephemeral", "-s", "read-only",
                "-m", self.model, "-c", f"model_reasoning_effort={self.effort}", "-c", "project_doc_max_bytes=0",
                "-c", f'mcp_servers.auren.command="{sys.executable}"',
@@ -423,12 +416,6 @@ class Brain:
                     return
                 yield ("switch", f"Claude's limit is reached ({str(e)[:120]}); using Codex for now")
         yield from self.backup.ask(transcript)
-
-    @property
-    def starts_fresh(self) -> bool:
-        """Will Claude's next answer begin a fresh conversation (its context grew past MAX_CONTEXT)?"""
-        return (not self.using_backup and self.primary.proc is not None
-                and getattr(self.primary, "context_tokens", 0) > MAX_CONTEXT)
 
     def warm(self) -> None:
         """Match the Claude process to the mode: start it now if it will answer (so the first answer isn't
