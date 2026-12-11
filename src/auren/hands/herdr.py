@@ -32,7 +32,7 @@ import sys
 import tempfile
 import time
 import tomllib
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass, field, fields
 from pathlib import Path
 
 from ..config import STATE_DIR
@@ -242,7 +242,8 @@ class Job:
 def _load_jobs() -> dict[str, Job]:
     if not STATE.exists():
         return {}
-    return {k: Job(**v) for k, v in json.loads(STATE.read_text()).items()}
+    known = {f.name for f in fields(Job)}       # a file a newer or older build wrote may carry other keys
+    return {k: Job(**{a: b for a, b in v.items() if a in known}) for k, v in json.loads(STATE.read_text()).items()}
 
 
 def _save_jobs(jobs: dict[str, Job]) -> None:
