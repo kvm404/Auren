@@ -1,16 +1,15 @@
-"""The ears: AssemblyAI streaming (Universal-3.5 Pro), push-to-talk (decision 0002).
+"""The ears: AssemblyAI streaming (STT 3.7 Realtime Agent), push-to-talk (decision 0002).
 
     session = Listening(vocab)
     await session.start()        # key pressed: mic + websocket open, partial text arrives
-    text = await session.finish()  # key released: ForceEndpoint, final text in ~0.3 s
+    text = await session.finish()  # key released: ForceEndpoint, final text in ~0.4 s
 
 Connection settings (see docs/decisions/0002-speech-to-text.md):
-- speech_model universal-3-5-pro (3.6 Pro answered in Hindi script on this voice)
-- language_codes ["en"]: Auren is English-only. 3.5 Pro ignores it (Hindi speech still comes back in Devanagari);
-  it is sent for the models that honor it
+- speech_model assemblyai-stt-3-7-realtime-agent, without a `prompt` (see the decision)
+- language_codes ["en"]: Auren is English-only. It only biases the model, so another script can still come back
 - min/max_turn_silence 10000 so pauses never end the turn; the key release does (ForceEndpoint). A hands-free
   turn (one tap, from the phone) uses short silences instead, and its first finished sentence ends it
-- keyterms_prompt (≤100 terms) in the URL; UpdateConfiguration closes the session
+- keyterms_prompt (≤100 terms) in the URL
 - audio messages 50-1000 ms; the connection is open only while the key is held (billed per second)
 
 `quiet_seconds` is how long no new words have come in (since the start, before the first word). The daemon
@@ -80,7 +79,7 @@ def vocabulary(profile=None, limit: int = 100) -> list[str]:
 def connection_params(vocab: list[str], hands_free: bool = False) -> dict:
     """The query parameters of the streaming connection."""
     silence = (1200, 2500) if hands_free else (10000, 10000)
-    params = {"sample_rate": RATE, "encoding": "pcm_s16le", "speech_model": "universal-3-5-pro",
+    params = {"sample_rate": RATE, "encoding": "pcm_s16le", "speech_model": "assemblyai-stt-3-7-realtime-agent",
               "language_codes": json.dumps(["en"]),
               "min_turn_silence": silence[0], "max_turn_silence": silence[1]}
     if vocab:

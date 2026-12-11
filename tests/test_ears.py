@@ -10,7 +10,7 @@ def test_the_connection_is_pinned_to_english():
 
 def test_the_connection_keeps_push_to_talk_and_the_model():
     params = ears.connection_params(["herdr"])
-    assert params["speech_model"] == "universal-3-5-pro"
+    assert params["speech_model"] == "assemblyai-stt-3-7-realtime-agent"
     assert params["min_turn_silence"] == params["max_turn_silence"] == 10000
     assert json.loads(params["keyterms_prompt"]) == ["herdr"]
 
