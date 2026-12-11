@@ -841,3 +841,16 @@ def test_the_rules_let_a_saved_contacts_nickname_count_and_keep_told_to_send_to_
     Sam" every time, so it asked. The rules now say that the shown name never changes that answer."""
     assert "Samuel ( Sam )" in judge.RULES and "Priya Sharma" in judge.RULES
     assert "from the user's words alone" in judge.RULES
+
+
+def test_the_rules_count_a_wish_to_send_but_not_a_question_a_draft_or_a_maybe():
+    """"I wanted to send hello to Sam" (speech to text) was read as not told to send, so Auto asked. The rules
+    now count a wish or a polite request, and name what still isn't one."""
+    told = judge.RULES.split("- told_to_send:")[1].split("- verdict:")[0]
+    counts, does_not = told.split(" false if ")
+    for says in ("A wish or polite request to do that is saying it too", '"I want to tell', '"can you"', '"let\'s"',
+                 '"I wanted to"'):
+        assert says in counts, says
+    for says in ("writing a message to someone isn't sending it", "what to send or whether to", "already happened",
+                 "at another time", "a maybe or a condition", "what someone else wants", "check with them first"):
+        assert says in does_not, says
