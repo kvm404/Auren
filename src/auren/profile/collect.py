@@ -18,6 +18,7 @@ import json
 import os
 import platform
 import re
+import shlex
 import shutil
 import subprocess
 import sys
@@ -121,6 +122,16 @@ def _desktop_entries() -> dict[str, Path]:
     return entries
 
 
+def _flags_after(exec_: str, url: str) -> list[str]:
+    """The --flags a web app launcher passes after its address."""
+    try:
+        words = shlex.split(exec_)
+    except ValueError:
+        return []
+    at = next((i for i, w in enumerate(words) if url in w), len(words))
+    return [w for w in words[at + 1:] if w.startswith("--") and len(w) > 2]
+
+
 @soft
 def apps() -> dict:
     """Launchable apps, split into regular apps, web apps and terminal (TUI) apps."""
@@ -147,6 +158,8 @@ def apps() -> dict:
         web = re.search(r"omarchy-launch-webapp\s+(\S+)|--app=(\S+)", exec_)
         if web:
             item["url"] = (web.group(1) or web.group(2)).strip("\"'")
+            if flags := _flags_after(exec_, item["url"]):
+                item["flags"] = flags               # such as the browser profile: launched with them again
             out["webapps"].append(item)
         elif e.get("Terminal", "").lower() == "true" or re.search(r"omarchy-launch-(tui|or-focus-tui)", exec_):
             item["command"] = exec_

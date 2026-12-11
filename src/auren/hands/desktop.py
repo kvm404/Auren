@@ -367,7 +367,7 @@ def launch_app(app: str, workspace: str | int | None = None, follow: bool = True
     hide_scratchpad()
     before = {w["address"] for w in windows()}
     if a["kind"] == "webapp":
-        spawn(["omarchy-launch-or-focus-webapp", a["name"], a["url"]])
+        spawn(["omarchy-launch-or-focus-webapp", a["name"], a["url"], *a.get("flags", [])])
     elif a["kind"] == "tui":
         spawn(["omarchy-launch-or-focus-tui", a["command"]])
     else:
