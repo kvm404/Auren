@@ -485,7 +485,7 @@ def browser_open(url: str, browser: str = "") -> str:
     app = next((t["tab"] for t in _apps(tabs)
                 if _norm(t.get("url")) == _norm(url) and not _taken_error(h.key, t["tab"])), None)
     if app:                                      # a web app only: never an ordinary tab of the user's
-        _call(h.key, "tabs.claim", tab=app)
+        _call(h.key, "tabs.claim", tab=app, group=False)
         _state.update(tab=app, key=h.key)
         return (f"(tab {app} in {_label(h)}: working in the web-app window already open, which stays the user's)\n"
                 + browser_read(app))
@@ -648,7 +648,7 @@ def browser_switch(tab: str, browser: str = "") -> str:
     if taken := _taken_error(h.key, t["tab"]):   # by words
         raise taken
     if not t.get("held"):
-        _call(h.key, "tabs.claim", tab=t["tab"])
+        _call(h.key, "tabs.claim", tab=t["tab"], group=False)
     _state.update(tab=t["tab"], key=h.key)
     return f"(switched to tab {t['tab']} in {_label(h)})\n" + browser_read(t["tab"])
 

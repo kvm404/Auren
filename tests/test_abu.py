@@ -790,7 +790,7 @@ DISCORD = tab(6, url="https://discord.com/app/", title="Discord", window_type="a
 def test_a_web_app_window_showing_the_page_is_claimed_instead_of_opening_a_tab(world):
     world.say(tabs_list={"tabs": [DISCORD]}, page_snapshot={"title": "Discord", "snapshot": "- text"})
     out = abu.browser_open("discord.com/app")
-    assert world.fake.sent("tabs.claim") == [{"tab": 6}] and "tabs.open" not in world.fake.methods()
+    assert world.fake.sent("tabs.claim") == [{"tab": 6, "group": False}] and "tabs.open" not in world.fake.methods()
     assert out.startswith("(tab 6 in Brave (Me): working in the web-app window already open") and "Title: Discord" in out
     assert abu._state == {"tab": 6, "key": KEY} and abu._opened == set()
 
@@ -867,7 +867,7 @@ def test_browser_tabs_says_when_auren_has_none(world):
 def test_switching_to_a_web_app_claims_it_and_makes_it_current(world):
     world.say(tabs_list={"tabs": APPS}, page_snapshot={"title": "Discord", "snapshot": "- text"})
     out = abu.browser_switch("discord")
-    assert world.fake.sent("tabs.claim") == [{"tab": 6}]
+    assert world.fake.sent("tabs.claim") == [{"tab": 6, "group": False}]
     assert out.startswith("(switched to tab 6 in Brave (Me))\n") and "Title: Discord" in out
     assert abu._state == {"tab": 6, "key": KEY}
 
@@ -1364,7 +1364,7 @@ def test_the_users_next_message_ends_a_take_back_even_one_not_read_yet(world):
     world.say(tabs_list={"tabs": [DISCORD, {**DISCORD, "tab": 8, "title": "WhatsApp"}]})
     abu.browser_switch("6")
     abu.browser_switch("8")
-    assert world.fake.sent("tabs.claim") == [{"tab": 6}, {"tab": 8}]
+    assert world.fake.sent("tabs.claim") == [{"tab": 6, "group": False}, {"tab": 8, "group": False}]
 
 
 @pytest.mark.parametrize("msg", [_released(6, by="agent"), {"event": "tab.closed", "params": {"tab": 6}}])
@@ -1372,7 +1372,7 @@ def test_only_the_users_own_take_back_counts(world, msg):
     _cancel_pressed(world, msg)
     world.say(tabs_list={"tabs": [DISCORD]})
     abu.browser_switch("6")
-    assert world.fake.sent("tabs.claim") == [{"tab": 6}]
+    assert world.fake.sent("tabs.claim") == [{"tab": 6, "group": False}]
 
 
 def test_a_new_turn_with_no_connection_does_nothing(world):
