@@ -1,5 +1,38 @@
 # Changelog
 
+## 0.1.12
+
+Update before 1 February 2027: AssemblyAI plans to retire the speech model that earlier versions use.
+
+### Added
+
+- **Auren drives the Herdr app too.** If your coding agents run in the Herdr desktop app, Auren can list,
+  read, prompt, show and start them there, as it does with herdr. With both installed, new jobs go to the
+  one that is running (the app first). Choose with `auren-ctl herdr auto|app|cli` or on the bar panel's
+  Brain page.
+- **More ways to start a coding agent:** in a space you name, continuing its last session, or with full
+  access (the agent skips its own permission prompts). Asking for full access is the consent: Auren
+  doesn't ask a second time, at any safety level.
+- **The mascot's eyes follow your pointer** while it is idle or speaking, on Omarchy and macOS.
+- **"On an empty workspace"** works when you open an app or move a window (Linux).
+
+### Changed
+
+- **A new window no longer squeezes onto a busy workspace (Linux).** When Auren is about to open a window
+  and the current workspace already has two tiled windows, it switches to an empty workspace first. Name a
+  workspace and the window goes there instead.
+- **Speech recognition uses AssemblyAI's newer model,** STT 3.7 Realtime Agent, with the same key and at
+  the same price.
+- macOS support is no longer called a preview.
+
+### Fixed
+
+- At the **Auto** safety level, fewer needless questions before sending a message: "send hello to Sam" now
+  matches a contact saved as "Samuel (Sam)", and a wish or polite request ("I wanted to send…") counts as
+  telling Auren to send.
+- After you say yes, Auren no longer says the approval had expired when the action had in fact run.
+- A web app opened through your own launcher keeps the launcher's flags, such as the browser profile.
+
 ## 0.1.11
 
 ### Added

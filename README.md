@@ -25,12 +25,14 @@ mouse and keyboard.
 
 ## What's new
 
-**Ready for Omarchy 4.6.** Starting a coding agent works again after a reboot: Auren starts herdr's server
-itself when it needs one. Clicking and dragging work again with Hyprland 0.57 while a window sits in the
-scratchpad.
+**Auren drives the Herdr app.** Ask what your coding agents there are doing, send them follow-ups, or start
+new ones: in a space you name, continuing the last session, or with full access.
 
-**Coding agents without herdr.** Without herdr, Auren opens the agent you ask for in a new terminal
-window, in its folder with its task, as it already did on a Mac.
+**New windows get room (Linux).** When your workspace already has two tiled windows, Auren opens the next
+one on an empty workspace.
+
+**Update before 1 February 2027.** AssemblyAI is retiring the speech model that earlier versions use. This
+release moves to its replacement.
 
 Everything else is in the [changelog](CHANGELOG.md).
 
