@@ -176,3 +176,34 @@ def test_agents_that_read_a_bare_argument_otherwise_get_the_task_in_a_flag(kind,
     monkeypatch.setattr(d, "terminal_run", lambda line, path, title: ran.append(line) or "terminal")
     d.start_in_terminal(kind, str(tmp_path), "say hi" if " " in line else "")
     assert ran == [line]
+
+
+def test_a_web_app_is_launched_with_its_launchers_own_flags(monkeypatch):
+    """The launcher says which browser profile it opens in: dropping that opens the wrong one."""
+    spawned = []
+    monkeypatch.setattr(d, "spawn", spawned.append)
+    monkeypatch.setattr(d, "hide_scratchpad", lambda: False)
+    app = {"name": "WhatsApp", "id": "WhatsApp", "url": "https://web.whatsapp.com/", "kind": "webapp"}
+    monkeypatch.setattr(d, "find_app", lambda name, profile=None: {**app, "flags": ["--profile-directory=Profile 1"]})
+    d.launch_app("whatsapp")
+    monkeypatch.setattr(d, "find_app", lambda name, profile=None: app)
+    d.launch_app("whatsapp")
+    assert spawned == [
+        ["omarchy-launch-or-focus-webapp", "WhatsApp", "https://web.whatsapp.com/", "--profile-directory=Profile 1"],
+        ["omarchy-launch-or-focus-webapp", "WhatsApp", "https://web.whatsapp.com/"]]
+
+
+def test_the_launchers_flags_are_collected_with_its_address(tmp_path, monkeypatch):
+    from auren.profile import collect
+    (tmp_path / "WhatsApp.desktop").write_text(
+        "[Desktop Entry]\nType=Application\nName=WhatsApp\n"
+        "Exec=omarchy-launch-webapp https://web.whatsapp.com/ --profile-directory=Default\n")
+    (tmp_path / "Music.desktop").write_text(
+        "[Desktop Entry]\nType=Application\nName=Music\nExec=omarchy-launch-webapp https://music.example/\n")
+    (tmp_path / "Plain.desktop").write_text(
+        "[Desktop Entry]\nType=Application\nName=Plain\nExec=chromium --app=https://plain.example/ --user-data-dir=/x\n")
+    monkeypatch.setattr(collect, "DESKTOP_DIRS", [tmp_path])
+    web = {a["name"]: a for a in collect.apps()["webapps"]}
+    assert web["WhatsApp"]["url"] == "https://web.whatsapp.com/" and web["WhatsApp"]["flags"] == ["--profile-directory=Default"]
+    assert "flags" not in web["Music"]
+    assert web["Plain"]["flags"] == ["--user-data-dir=/x"]
