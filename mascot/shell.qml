@@ -222,7 +222,7 @@ ShellRoot {
 
   PanelWindow {
     id: win
-    visible: root.positionReady && !place.hidden && root.st.blindfold !== true     // Blindfold: nothing on screen
+    visible: root.positionReady && !place.hidden
     onVisibleChanged: if (!visible && area) area.cancelDrag()
     onScreenChanged: Qt.callLater(root.geometryChanged)
     color: "transparent"
@@ -565,17 +565,6 @@ ShellRoot {
       y: bubbleWin.above ? card.height - 5 : 5
       z: -1
     }
-  }
-
-  // ---- Focus Lock: the lock over a blocked window, and the undo toast (FocusOverlay.qml) ----------------
-  FocusOverlay {
-    focusState: root.st.focus || null
-    live: root.daemonAlive                   // Blindfold doesn't lift it: Focus Lock isn't Auren's voice
-    now: root.now
-    ctl: root.ctl
-    bg: root.bg
-    fg: root.fg
-    accent: root.accent
   }
 
   // ---- remote control (the bar plugin) ------------------------------------------------------------

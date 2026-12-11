@@ -873,20 +873,6 @@ def _pair_json() -> int:
             qr.unlink(missing_ok=True)
 
 
-def _mirror(stop: bool) -> int:
-    from .hands import android
-    try:
-        said = android.mirror(not stop)
-    except android.PhoneError as e:
-        print(e, file=sys.stderr)
-        return 1
-    if said.startswith("error: "):
-        print(said.removeprefix("error: "), file=sys.stderr)
-        return 1
-    print(said[:1].upper() + said[1:] + ".")
-    return 0
-
-
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(prog="auren phone", description="Pair the Auren phone app with this PC.")
     sub = ap.add_subparsers(dest="cmd", required=True)
@@ -903,11 +889,7 @@ def main(argv: list[str] | None = None) -> int:
     g.add_argument("--json", action="store_true", help="for the bar panel: the link and a PNG of its QR code")
     al = sub.add_parser("allow", help="let phones through the firewall (ufw) on this port: asks for your password")
     al.add_argument("--json", action="store_true", help="for the bar panel: {ok} or {error}")
-    mi = sub.add_parser("mirror", help="show the phone's screen in a window here (scrcpy, over USB or wireless debugging)")
-    mi.add_argument("--stop", action="store_true", help="close the mirror Auren opened")
     a = ap.parse_args(argv)
-    if a.cmd == "mirror":
-        return _mirror(a.stop)
     if a.cmd == "allow":
         return _allow(a.json)
     if a.cmd == "app":

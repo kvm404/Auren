@@ -19,12 +19,6 @@ Auren targets voice-driven tasks on an Omarchy desktop. The first release is v0.
 - Apple Silicon Macs, installed with Homebrew.
 - An Android phone remote over Wi-Fi or Tailscale: hold-to-talk and hands-free conversation, typed
   requests, answers and Stop, brain settings, an inbox for what Auren sends, and the share sheet.
-- Memory on Linux, phase 1: facts saved when you ask, searched when needed, a core always in mind,
-  secrets kept apart, and "turn off your memory" / "wipe your memory" ([decision 0004](decisions/0004-memory.md)).
-  `auren memory import history|obsidian` imports facts from past conversations and Obsidian notes, previewed first.
-- Speaking first, with memory on (Linux): reminders you set, alerts when an agent job finishes or fails,
-  the battery runs low or an update is ready, and a short briefing at the start of the day, after time
-  away, or when you ask "what's up". It waits while you are busy or it should be quiet.
 
 ## Planned
 
@@ -33,10 +27,9 @@ These are ideas for future work, not promises for a particular release:
 - Dictation into the focused app using the same speech recognizer.
 - Direct API-key model backends and a review of supported authentication options for wider distribution.
 - Alternate speech-recognition backends and better handling of non-English input.
+- Completion alerts for background agent jobs.
 - User-installed mascots without edits to the shipped QML.
 - History retention controls and a more restrictive read-only approval mode.
-- The rest of memory ([plan](plans/memory.md)): facts picked up from conversations on their own, a Memory
-  page in the panel, Claude.ai and Notion imports, and "not now" for the heartbeat (`proactive.heartbeat`).
 - Browser control in standalone web-app windows.
 - The phone remote on macOS, and a Homebrew tap for the Mac.
 

@@ -57,13 +57,6 @@
   one you dragged into its group. Opening an address it already has open goes to that tab instead of
   opening a second copy.
 
-### Added
-
-- Phone control: Auren can use your Android phone for you. It opens apps, reads the screen, taps, types,
-  scrolls and presses system keys, so "open WhatsApp and tell Mom I'm late" works from the desk. Turn it
-  on in the app's Settings (Phone control, then Android's Accessibility settings). Risky taps and sends
-  follow the PC's safety level. See [docs/phone.md](docs/phone.md#phone-control).
-
 ### Changed
 
 - **The mascot's mouth follows the voice.** While Auren speaks, the bars of its mouth rise and fall with

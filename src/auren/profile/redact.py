@@ -21,10 +21,8 @@ _URL_CREDENTIALS = re.compile(r"(\b[a-z][a-z0-9+.-]*://)[^/\s:@]+:[^/\s@]+@", re
 # Well-known token shapes.
 _TOKEN_SHAPES = re.compile(
     r"\b(?:sk-[A-Za-z0-9_-]{16,}|sk-ant-[A-Za-z0-9_-]{16,}|tvly-[A-Za-z0-9_-]{16,}|gsk_[A-Za-z0-9]{16,}"
-    r"|gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|xox[abp]-[A-Za-z0-9-]{16,}|AIza[0-9A-Za-z_-]{30,})"
+    r"|ghp_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|xox[abp]-[A-Za-z0-9-]{16,}|AIza[0-9A-Za-z_-]{30,})"
 )
-# Authorization: Bearer <credential>
-_BEARER = re.compile(r"(\bBearer\s+)[A-Za-z0-9._~+/=-]{8,}", re.I)
 # --password value / --token value
 _SECRET_FLAG = re.compile(r"(--?(?:password|passwd|token|api-key|apikey|secret)[= ])(\S+)", re.I)
 
@@ -33,13 +31,7 @@ def redact(text: str) -> str:
     text = _SECRET_ASSIGNMENT.sub(lambda m: f"{m.group(1)}={MASK}", text)
     text = _URL_CREDENTIALS.sub(lambda m: f"{m.group(1)}{MASK}@", text)
     text = _SECRET_FLAG.sub(lambda m: f"{m.group(1)}{MASK}", text)
-    text = _BEARER.sub(lambda m: f"{m.group(1)}{MASK}", text)
     return _TOKEN_SHAPES.sub(MASK, text)
-
-
-def has_credential(text: str) -> bool:
-    """Does it hold something redact() takes out (a key, a token, a credential in a URL)?"""
-    return redact(text) != text
 
 
 def redact_all(value):

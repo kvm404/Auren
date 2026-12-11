@@ -13,35 +13,14 @@
     <uses-permission android:name="android.permission.WAKE_LOCK" />
     <!-- Updating itself from Auren's GitHub releases (Updates.kt); Android asks the user to allow it once. -->
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
-    <!-- Phone features (docs/plans/focus-and-phone.md): the latest photo to the PC, approving with a fingerprint,
-         Find my phone's vibration, and Do Not Disturb during a session. -->
-    <uses-permission android:name="android.permission.READ_MEDIA_IMAGES" />
-    <uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE" android:maxSdkVersion="32" />
-    <uses-permission android:name="android.permission.USE_BIOMETRIC" />
-    <uses-permission android:name="android.permission.VIBRATE" />
-    <uses-permission android:name="android.permission.ACCESS_NOTIFICATION_POLICY" />
 
     <uses-feature android:name="android.hardware.camera" android:required="false" />
     <uses-feature android:name="android.hardware.microphone" android:required="false" />
-    <uses-feature android:name="android.hardware.camera.flash" android:required="false" />
 
     <queries>
         <package android:name="com.tailscale.ipn" />
         <intent>
             <action android:name="android.intent.action.TTS_SERVICE" />
-        </intent>
-        <!-- Phone control opens apps by name: it lists the launchable ones. -->
-        <intent>
-            <action android:name="android.intent.action.MAIN" />
-            <category android:name="android.intent.category.LAUNCHER" />
-        </intent>
-        <!-- Focus Lock never locks the home screen or Settings: it looks them up. -->
-        <intent>
-            <action android:name="android.intent.action.MAIN" />
-            <category android:name="android.intent.category.HOME" />
-        </intent>
-        <intent>
-            <action android:name="android.settings.SETTINGS" />
         </intent>
     </queries>
 
@@ -49,7 +28,6 @@
         android:name=".AurenApplication"
         android:allowBackup="false"
         android:dataExtractionRules="@xml/data_extraction_rules"
-        android:enableOnBackInvokedCallback="true"
         android:icon="@mipmap/ic_launcher"
         android:label="@string/app_name"
         android:supportsRtl="true"
@@ -137,51 +115,5 @@
                 android:name="android.support.FILE_PROVIDER_PATHS"
                 android:resource="@xml/file_paths" />
         </provider>
-        <!-- Notification access (NotesService.kt): what did I miss, replies, dismissing, Do Not Disturb. -->
-        <service
-            android:name=".NotesService"
-            android:exported="true"
-            android:label="@string/notes_label"
-            android:permission="android.permission.BIND_NOTIFICATION_LISTENER_SERVICE">
-            <intent-filter>
-                <action android:name="android.service.notification.NotificationListenerService" />
-            </intent-filter>
-        </service>
-
-        <!-- Opens for a moment so Android lets the app read the clipboard for the PC (PhoneOps.kt). -->
-        <activity
-            android:name=".ClipActivity"
-            android:excludeFromRecents="true"
-            android:exported="false"
-            android:noHistory="true"
-            android:taskAffinity=""
-            android:theme="@style/Theme.Auren.Share" />
-
-        <!-- An alert's button: the fingerprint for an approval, then the answer to the PC (Alerts.kt). -->
-        <activity
-            android:name=".AlertActivity"
-            android:excludeFromRecents="true"
-            android:exported="false"
-            android:noHistory="true"
-            android:taskAffinity=""
-            android:theme="@style/Theme.Auren.Share" />
-
-        <!-- Find my phone's Stop button (Ring.kt). -->
-        <receiver
-            android:name=".RingStopReceiver"
-            android:exported="false" />
-
-        <service
-            android:name=".HandsService"
-            android:exported="true"
-            android:label="@string/hands_label"
-            android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE">
-            <intent-filter>
-                <action android:name="android.accessibilityservice.AccessibilityService" />
-            </intent-filter>
-            <meta-data
-                android:name="android.accessibilityservice"
-                android:resource="@xml/accessibility_service" />
-        </service>
     </application>
 </manifest>

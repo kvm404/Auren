@@ -221,13 +221,14 @@ def test_an_approved_action_that_fails_is_logged(rt, monkeypatch, caplog):
 
 def test_an_approved_action_the_daemon_runs_has_its_tool_call(rt):
     """A spoken yes or a click runs the action with no tool call around it: what it does can still ask for the
-    call (Blindfold's check), as it does when the brain's own confirm_action runs it."""
+    call, as it does when the brain's own confirm_action runs it."""
     rt.new_turn("daemon")
-    rt.confirmations.request("daemon", rt._session("daemon").turn, "Do it?", lambda: f"blindfold={tools._blindfold()}",
+    rt.confirmations.request("daemon", rt._session("daemon").turn, "Do it?",
+                             lambda: f"runtime={tools._call.get().runtime is rt}",
                              None, None, kinds={safety.SYSTEM}, say=None)
     rt.new_turn("daemon", same_task=True)
     [outcome] = rt.answer("daemon", True)
-    assert outcome.ok and outcome.result == "blindfold=False"
+    assert outcome.ok and outcome.result == "runtime=True"
     assert tools._call.get(None) is None            # and nothing is left set after it
 
 

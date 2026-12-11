@@ -234,11 +234,9 @@ class Job:
     pane_id: str
     cwd: str
     kind: str | None = None          # agent kind, or None for a plain command
-    task: str = ""                   # the last task Auren gave it (a follow-up replaces the first)
+    task: str = ""
     started: float = field(default_factory=time.time)
     backend: str = "cli"             # where it runs (Agent.backend); tab_id is "" for an app job in the background
-    asked: float = 0.0               # when Auren last gave it work, whose finish is told once
-                                     # (proactive/events.py); what the user types to it themselves leaves it
 
 
 def _load_jobs() -> dict[str, Job]:
@@ -652,21 +650,10 @@ def _tail(a: Agent, lines: int = 25) -> str:
     return "\n".join(_read(a.pane_id, 40, a.backend).splitlines()[-lines:])
 
 
-def _mark_asked(pane_id: str, text: str) -> None:
-    """Auren gave its own job work it will tell the result of once it finishes (proactive/events.py)."""
-    all_jobs = _load_jobs()
-    for j in all_jobs.values():
-        if j.pane_id == pane_id:
-            j.asked, j.task = time.time(), text
-            _save_jobs(all_jobs)
-            return
-
-
 def prompt_agent(agent: str, text: str, hint: str = "", wait: bool = True, timeout_s: int = 600,
                  show: bool = False) -> dict:
     """Send a prompt to a running agent. With wait, return its reply once it settles. show: switch the
-    user's view to the agent first. A prompt to an Auren job whose reply isn't returned here is marked,
-    so its finish is told later."""
+    user's view to the agent first."""
     a = resolve(agent, hint)
     if a.status == "blocked":
         return {"agent": a.describe(), "status": "blocked",
@@ -682,12 +669,9 @@ def prompt_agent(agent: str, text: str, hint: str = "", wait: bool = True, timeo
             status = herdr(*args, timeout=timeout_s + 30).get("agent", {}).get("agent_status", "submitted")
     except HerdrError as e:
         if e.code in ("timeout", "agent_prompt_stalled"):
-            _mark_asked(a.pane_id, text)
             return {"agent": a.describe(), "status": e.code, "note": "the prompt may have been delivered; do not resend blindly",
                     "screen": _tail(a)} | ({"view": view} if view else {})
         raise
-    if not (wait and status in ("idle", "done")):          # a reply returned here is told in Auren's answer
-        _mark_asked(a.pane_id, text)
     out = {"agent": a.describe(), "status": status} | ({"view": view} if view else {})
     if wait:
         full = _read(a.pane_id, 200, a.backend)
@@ -762,8 +746,8 @@ def _start_in_app(name: str, kind: str, cwd: str, args: list[str], task: str, wa
                   show: bool, space: str = "") -> dict:
     """start_agent in the Herdr app. The task goes on the agent's command line, as when there's no herdr
     (a prompt sent to an agent that's still starting can be lost), so it starts on it once it's up,
-    even after the trust question. With show the window opens for it (the user watches agents); without (Blindfold)
-    a closed window stays closed and the agent runs in the background."""
+    even after the trust question. With show the window opens for it (the user watches agents); without, a
+    closed window stays closed and the agent runs in the background."""
     from ..integrations import AGENT_COMMANDS, agent_installed
     from .desktop import TASK_FLAG
     if not agent_installed(kind):
@@ -782,21 +766,15 @@ def _start_in_app(name: str, kind: str, cwd: str, args: list[str], task: str, wa
     out = {"job": name, "kind": kind, "cwd": cwd, "tab": tab_id, "pane": pane_id, "status": "started"}
     if show:
         out["view"] = _show_agent(Agent(name, kind, "", pane_id, cwd, "", "", backend="app"))
-    # The task is on its command line, not sent by prompt_agent: its finish is told later unless replied here.
     if kind == "claude" and "--dangerously-skip-permissions" in args and (asks := _asks_to_bypass(pane_id, "app")):
-        if task:
-            _mark_asked(pane_id, task)
         return out | asks
     if task and not wait:
-        _mark_asked(pane_id, task)
         out["status"] = "working on the task"
     elif task:
         status = app.wait_turn(pane_id, timeout_s, started)
         full = app.screen(pane_id, 200)
         out["status"] = status
         out["reply"] = reply_after(full, task) if status in ("idle", "done") else ""
-        if status in ("blocked", "timeout"):
-            _mark_asked(pane_id, task)
         if status in ("blocked", "timeout", "exited"):
             out["note"] = {"blocked": "the agent stopped at an approval or question; ask the user",
                            "timeout": "the agent is still working on it", "exited": "the agent exited"}[status]
