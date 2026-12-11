@@ -15,6 +15,8 @@ The same functions as browser.py (tools.py reaches them through web.py), on abu'
   browser_tabs lists those too, and browser_switch claims one, as does browser_open when one already shows the
   address (never an ordinary tab of the user's). abu works in app windows and background tabs without taking
   the user's focus. Claimed tabs are only ever released, never closed.
+- A tab the user takes back in abu's popup (a tab.released event) is left alone until their next message:
+  it isn't claimed again, and an action on it says why.
 - abu holds the browser's debugger on a tab while it works (the "started debugging" bar). A few seconds
   after the last browser call, Auren ends the turn so abu lets go.
 - Page text is untrusted: the tools layer wraps results. abu's error messages never hold page text.
@@ -52,6 +54,8 @@ _opened: set[tuple[str, int]] = set()                       # (host key, tab) of
 _timers: dict[str, threading.Timer] = {}
 _timer_lock = threading.Lock()
 _cancelled: set[str] = set()                                # hosts where the user pressed Cancel on the debugging bar
+_taken: set[tuple[str, int]] = set()                        # (host key, tab) the user took back in abu's popup
+_events_lock = threading.Lock()                             # an event off the queue is noted before anyone else looks
 _partial: set[tuple[str, int]] = set()                      # tabs whose last read was cut by abu: not the whole page
 _ROLE = re.compile(r"^\s*- (\w+)")
 # abu's interactive roles (extension/src/snapshot.ts)
@@ -157,7 +161,7 @@ def _call(key: str, method: str, timeout: float = 90, **params):
     away; an action never is (it may have happened)."""
     for attempt in (1, 2):
         h = _host(key)
-        _watch_cancel(key)
+        _read_events(key)
         try:
             out = _conn(h).call(method, timeout=timeout, **params)
         except abu_client.NotConnected:
@@ -175,18 +179,35 @@ def _call(key: str, method: str, timeout: float = 90, **params):
     raise AssertionError("unreachable")
 
 
+def _read_events(key: str) -> None:
+    """Note what abu said on its own: the user pressed Cancel on the debugging bar, or took a tab back."""
+    c = _conns.get(key)
+    with _events_lock:
+        while c is not None:
+            try:
+                msg = c.events.get_nowait()
+            except queue.Empty:
+                break
+            event, params = (msg or {}).get("event"), (msg or {}).get("params") or {}
+            if event == "debugger.detached" and params.get("reason") == "canceled_by_user":
+                _cancelled.add(key)
+            elif event == "tab.released" and params.get("by") == "user":
+                _taken.add((key, params.get("tab")))
+
+
 def _watch_cancel(key: str) -> bool:
     """Has the user pressed Cancel on the browser's debugging bar? abu says so in an event. Then Auren must not
     end the turn: that is what lets abu attach again, so it is left to the user's next message."""
-    c = _conns.get(key)
-    while c is not None:
-        try:
-            msg = c.events.get_nowait()
-        except queue.Empty:
-            break
-        if msg and msg.get("event") == "debugger.detached" and (msg.get("params") or {}).get("reason") == "canceled_by_user":
-            _cancelled.add(key)
+    _read_events(key)
     return key in _cancelled
+
+
+def _taken_error(key: str, tab) -> BrowserError | None:
+    """The error for a tab the user took back, which auren leaves alone until their next message; else None."""
+    _read_events(key)
+    if str(tab).strip().isdigit() and (key, int(tab)) in _taken:
+        return BrowserError(f"the user took tab {int(tab)} back from auren: don't go back to it, leave it to them")
+    return None
 
 
 def _quiet(key: str) -> None:
@@ -216,23 +237,25 @@ def _end_turn(key: str, timer: threading.Timer | None = None) -> None:
 
 
 def new_turn() -> None:
-    """The user said something new: let go of the tabs, and a Cancel from the debugging bar is over. Each
-    profile is reset on its own thread, so one that is slow doesn't hold up the others."""
+    """The user said something new: let go of the tabs, and a Cancel from the debugging bar or a tab they took
+    back is over. Each profile is reset on its own thread, so one that is slow doesn't hold up the others."""
     with _timer_lock:
         timers = list(_timers.values())
         _timers.clear()
     for t in timers:
         t.cancel()
-    for key, c in tuple(_conns.items()):
-        if c.closed:
-            continue
-        while True:                              # a Cancel from before is old news
-            try:
-                c.events.get_nowait()
-            except queue.Empty:
-                break
-        _cancelled.discard(key)
-        threading.Thread(target=_reset, args=(c,), daemon=True).start()
+    with _events_lock:
+        for key, c in tuple(_conns.items()):
+            if c.closed:
+                continue
+            while True:                          # a Cancel or a take back from before is old news
+                try:
+                    c.events.get_nowait()
+                except queue.Empty:
+                    break
+            _cancelled.discard(key)
+            threading.Thread(target=_reset, args=(c,), daemon=True).start()
+        _taken.clear()
 
 
 def _reset(c: abu_client.Connection) -> None:
@@ -260,6 +283,8 @@ _HINTS = {
 
 
 def _error(e: abu_client.AbuError, key: str, tab) -> BrowserError:
+    if e.code == "not_held" and (taken := _taken_error(key, tab)):
+        return taken
     if e.code in ("no_tab", "not_held") and tab is not None:
         if _state["tab"] == tab and _state["key"] == key:
             _state["tab"] = None
@@ -306,6 +331,8 @@ def _tab(tab: int | None) -> int:
     t = tab or _state["tab"]
     if not t:
         raise BrowserError(f"no browser tab selected. {_tab_list(_state['key'])}")
+    if taken := _taken_error(_state["key"], t):
+        raise taken
     return int(t)
 
 
@@ -455,7 +482,8 @@ def browser_open(url: str, browser: str = "") -> str:
     if same:
         _state.update(tab=same, key=h.key)
         return f"(tab {same} in {_label(h)}, already open: switched to it)\n" + browser_read(same)
-    app = next((t["tab"] for t in _apps(tabs) if _norm(t.get("url")) == _norm(url)), None)
+    app = next((t["tab"] for t in _apps(tabs)
+                if _norm(t.get("url")) == _norm(url) and not _taken_error(h.key, t["tab"])), None)
     if app:                                      # a web app only: never an ordinary tab of the user's
         _call(h.key, "tabs.claim", tab=app)
         _state.update(tab=app, key=h.key)
@@ -614,7 +642,11 @@ def browser_switch(tab: str, browser: str = "") -> str:
     auren works in it but never closes it."""
     h = _choose(browser or None, start=False) if browser or not _state["key"] else _host(_state["key"])
     tabs = _tabs(h.key)
+    if taken := _taken_error(h.key, tab):        # by number: an ordinary tab taken back isn't there to pick
+        raise taken
     t = _pick(h.key, tab, _mine(tabs) + _apps(tabs))
+    if taken := _taken_error(h.key, t["tab"]):   # by words
+        raise taken
     if not t.get("held"):
         _call(h.key, "tabs.claim", tab=t["tab"])
     _state.update(tab=t["tab"], key=h.key)
@@ -637,6 +669,8 @@ def browser_close_tab(tab: str = "", browser: str = "") -> str:
     which = tab or (_state["tab"] if _state["key"] == key else None)
     if not which:
         raise BrowserError(f"no tab named and none is current. {_tab_list(key)}")
+    if taken := _taken_error(key, which):
+        raise taken
     t = _pick(key, which, _mine(_tabs(key)))
     how = _let_go(key, t)
     if _state["tab"] == t["tab"] and _state["key"] == key:
