@@ -236,6 +236,7 @@ def _start_app() -> None:
     if app is None:
         raise SpotifyError("the Spotify app isn't installed")
     desktop.hide_scratchpad()          # it would open in the scratchpad, where _window() won't use it
+    desktop.make_room()
     desktop.spawn(["uwsm-app", "--", f"{app['id']}.desktop"])
 
 
@@ -264,6 +265,7 @@ def _web_open() -> dict:
         if web is None:
             raise SpotifyError("there's no Spotify web app to open")
         desktop.hide_scratchpad()
+        desktop.make_room()
         desktop.spawn(["omarchy-launch-webapp", web["url"]])
         for _ in range(100):           # 25 s: the browser may have to start first
             time.sleep(0.25)

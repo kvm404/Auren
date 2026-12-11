@@ -462,6 +462,9 @@ class Clock:
         self.now += seconds
 
 
+MAKE_ROOM = desktop.make_room       # the real one: conftest replaces it in every test
+
+
 def use_abu(on=True):
     if on:
         settings.CONFIG_FILE.write_text('[browser]\nuse = "abu"\n')
@@ -1444,9 +1447,9 @@ def moves(world) -> list[str]:
     return [entry[1] for entry in world.log if entry[0] == "dispatch"]
 
 
-def test_a_narrow_window_counts_as_loaded_and_listing_it_moves_nothing(world, rt):
+def test_a_narrow_window_counts_as_loaded_and_reading_its_list_moves_nothing(world, rt):
     narrow(world, person("Sam Lee"), group("Book Club", unread=12))
-    out = call(rt, "chat_open", app="whatsapp")
+    out = call(rt, "chat_open", app="whatsapp", show=False)
     assert out.startswith("WhatsApp's recent chats") and "pass their name as `to`" in out
     assert "12 unread messages Book Club" in out and chat.time.now < 1 and moves(world) == []
 
@@ -1459,11 +1462,34 @@ def test_a_search_in_a_narrow_window_moves_it_to_an_empty_workspace_first(world,
     assert moves(world) == [MOVE] and world.log[-2:] == [("hide",), ("show", f"0x{tab}")]     # moved, then shown
 
 
-def test_a_chat_that_is_already_open_needs_no_move(world, rt):
+def test_a_chat_that_is_already_open_needs_no_move_to_be_read(world, rt):
+    narrow(world, person("Sam Lee"), open="Sam Lee")
+    out = call(rt, "chat_open", app="whatsapp", to="Sam Lee", show=False)
+    assert moves(world) == [] and "workspace" not in out
+
+
+@pytest.mark.parametrize("to", ["Sam Lee", ""])
+def test_a_narrow_whatsapp_that_is_about_to_be_shown_gets_its_own_workspace_first(world, rt, to):
+    _, tab = narrow(world, person("Sam Lee"), open="Sam Lee")
+    out = call(rt, "chat_open", app="whatsapp", to=to)
+    assert moves(world) == [MOVE] and "moved to its own workspace" in out
+    assert world.log == [("dispatch", MOVE), ("hide",), ("show", f"0x{tab}")]
+
+
+def test_a_send_to_the_open_chat_of_a_narrow_window_shows_it_with_room_and_still_sends(world, rt):
     rt.set_level("free")
     page, _ = narrow(world, person("Sam Lee"), open="Sam Lee")
     out = send(rt, "whatsapp", "Sam Lee")
-    assert page.sent == [("Sam Lee", "hello")] and moves(world) == [] and "workspace" not in out
+    assert page.sent == [("Sam Lee", "hello")] and moves(world) == [MOVE] and "moved to its own workspace" in out
+
+
+def test_a_wide_whatsapp_and_discord_are_shown_where_they_are(world, rt):
+    whatsapp(world, person("Sam Lee"), open="Sam Lee")
+    discord(world, people=[SAM], open=("dm", "Sam", "sam123"))
+    world.window("0x1", "foot", "terminal")
+    call(rt, "chat_open", app="whatsapp", to="Sam Lee")
+    call(rt, "chat_open", app="discord", to="Sam")
+    assert moves(world) == []
 
 
 def test_reading_without_showing_moves_the_window_but_not_the_view(world, rt):
@@ -1529,9 +1555,12 @@ def test_an_ordinary_tab_is_activated_so_its_browser_window_can_be_found_and_mov
 
 
 def test_after_the_yes_a_window_that_got_narrow_is_moved_to_reopen_the_chat_and_the_brain_is_told(world, rt):
-    page, _ = narrow(world, person("Sam Lee"), group("Book Club"), open="Sam Lee")
+    page, _ = whatsapp(world, person("Sam Lee"), group("Book Club"), open="Sam Lee")
+    world.window("0x1", "foot", "terminal")
+    world.on_move = lambda: setattr(page, "narrow", False)
     send(rt, "whatsapp", "Sam Lee")
     page.open_chat("Book Club")
+    page.narrow = True                                          # tiled beside something while Auren asked
     [done] = yes(rt)
     assert done.ok and page.sent == [("Sam Lee", "hello")] and moves(world) == [MOVE]
     assert "moved to its own workspace" in done.result and done.say is None        # the brain says what happened
@@ -1616,4 +1645,31 @@ def test_the_direct_messages_carry_their_usernames_and_their_place_in_the_list(w
     out = call(rt, "chat_open", app="discord")
     assert "#2 Sam (sam.lee), unread\n#1 Sam (sam123)\n#3 Odd One\n" in out
     assert "place in the user's list" in out and "pass the username as `to`" in out
+
+
+# --- 16. a new window of the app doesn't go onto a full workspace ----------------------------------------------
+
+def full(world, monkeypatch):
+    monkeypatch.setattr(desktop, "make_room", MAKE_ROOM)
+    monkeypatch.setattr(desktop, "monitors", lambda: [{"focused": True, "activeWorkspace": {"name": "2"}}])
+    world.window("0x1", "foot", "terminal")
+    world.window("0x2", "foot", "another")
+
+
+def test_chat_launching_the_web_app_on_a_full_workspace_switches_first_and_says_so(world, rt, monkeypatch):
+    rt.set_level("free")
+    full(world, monkeypatch)
+    world.apps = {"apps": [], "webapps": [{"name": "WhatsApp", "url": "https://web.whatsapp.com/"}]}
+    world.after_spawn = lambda: whatsapp(world, person("Sam Lee"), open="Sam Lee")
+    out = send(rt, "whatsapp", "Sam Lee")
+    assert [entry[0] for entry in world.log][:3] == ["hide", "dispatch", "spawn"]
+    assert world.log[1] == ("dispatch", 'hl.dsp.focus({ workspace = "empty" })') and "on an empty one" in out
+
+
+def test_chat_with_the_app_open_switches_nothing(world, rt, monkeypatch):
+    rt.set_level("free")
+    full(world, monkeypatch)
+    whatsapp(world, person("Sam Lee"), open="Sam Lee")
+    out = send(rt, "whatsapp", "Sam Lee")
+    assert moves(world) == [] and "empty one" not in out
 

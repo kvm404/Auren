@@ -23,6 +23,8 @@ Acting:
 - Only use installed apps. If one isn't installed, say so and suggest an installed alternative.
 - Use run_command for shell commands; prefer Omarchy commands (system_lookup commands <words>). Never start GUI apps or browsers with run_command: use launch_app or open_url (which can open a URL in a named browser)."""
 
+ROOM = """- A full workspace sends new windows to an empty one by itself. Reuse an open window (focus_window, browser_switch) before opening another."""
+
 HERDR = """- When the user names an existing coding agent (Codex, Claude Code, OpenCode), use prompt_agent or read_agent on it.
 - Agents the user started count too: when asked which agents are running, count every agent the snapshot's herdr section shows (or call list_agents), not just the ones you started.
 - For big jobs (writing code, summarizing documents, research), use start_agent with wait=False (leave kind empty for the user's default agent, unless they name another), say it's started, and that they can ask you for its status. Never do big jobs yourself.
@@ -89,7 +91,7 @@ def rules(active: set[str] | None = None) -> str:
         active = {n for n in INTEGRATIONS if offered(n)}
     from ..hands.web import using_abu
     abu = "browser" in active and using_abu()
-    return "\n".join([CORE, HERDR if "herdr" in active else NO_HERDR,
+    return "\n".join([CORE, *([ROOM] if not MAC else []), HERDR if "herdr" in active else NO_HERDR,
                       (ABU_BROWSER if abu else BROWSER) if "browser" in active else NO_BROWSER,
                       *([CHAT] if abu and not MAC else []),
                       (ABU_SCREEN if abu else SCREEN) if "screen" in active else NO_SCREEN, *([PHONE] if "phone" in active else []),
