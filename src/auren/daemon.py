@@ -1248,7 +1248,8 @@ def _followup(outcomes: list[Outcome], asked: int) -> str:
     lines = [f"- {o.question or 'a question'} -> {'done' if o.ok else 'FAILED'}: {o.result[:1500]}" for o in outcomes]
     if len(outcomes) < asked:
         lines.append(f"- {asked - len(outcomes)} more were not run because of the failure: look again and ask again.")
-    return ("(The user said yes to what you asked. This is what happened:\n" + "\n".join(lines)
+    return ("(The user said yes to what you asked, and it has been run already: don't call confirm_action for it. "
+            "This is what happened:\n" + "\n".join(lines)
             + "\nGo on with their task if there is more to do; otherwise tell them how it went in a sentence or two.)")
 
 

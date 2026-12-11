@@ -411,6 +411,47 @@ def test_confirm_action_takes_several_tokens(rt, shell_log):
     assert _ask(rt, "confirm_action", token="  ").startswith("error:")
 
 
+def test_a_token_the_yes_already_ran_is_not_run_again(rt, shell_log):
+    """The daemon ran it on the spoken yes; the brain, told to, then calls confirm_action for it anyway."""
+    token = json.loads(_ask(rt, "run_command", command="rm a"))["token"]
+    rt.new_turn("daemon", same_task=True)
+    rt.answer("daemon", True)
+    again = _ask(rt, "confirm_action", token=token)
+    assert not again.startswith("error:") and "already run when the user said yes" in again and "ran rm a" in again
+    assert shell_log == ["rm a"]
+
+
+def test_a_second_redeem_of_a_failed_action_still_reads_as_failed(rt, monkeypatch):
+    ran = []
+    monkeypatch.setattr(tools, "_run_command", lambda c, *a: ran.append(c) or json.dumps({"exit_code": 1}))
+    token = json.loads(_ask(rt, "run_command", command="rm a"))["token"]
+    rt.new_turn("daemon")
+    rt.answer("daemon", True)
+    again = _ask(rt, "confirm_action", token=token)
+    assert again.startswith("error:") and "already" in again and '"exit_code": 1' in again
+    assert ran == ["rm a"]
+
+
+def test_the_other_tokens_of_a_repeating_call_are_still_handled(rt, shell_log):
+    old = json.loads(_ask(rt, "run_command", command="rm a"))["token"]
+    rt.new_turn("daemon")
+    rt.answer("daemon", True)
+    new = json.loads(_ask(rt, "run_command", command="rm b"))["token"]
+    rt.new_turn("daemon")
+    out = _ask(rt, "confirm_action", token=f"{old} {new} 000000")
+    assert "already run" in out and "ran rm b" in out and "unknown" in out
+    assert shell_log == ["rm a", "rm b"]
+
+
+def test_what_a_token_did_is_forgotten_with_the_conversation(rt, shell_log):
+    token = json.loads(_ask(rt, "run_command", command="rm a"))["token"]
+    rt.new_turn("daemon")
+    rt.answer("daemon", True)
+    rt.forget("daemon")
+    rt.new_turn("daemon")
+    assert "unknown" in _ask(rt, "confirm_action", token=token) and shell_log == ["rm a"]
+
+
 def test_a_yes_is_only_a_plain_answer_to_the_last_thing_asked(rt, shell_log):
     assert not rt.answerable("daemon")
     _ask(rt, "run_command", command="rm a")
