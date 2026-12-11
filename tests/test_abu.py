@@ -109,6 +109,7 @@ def world(tmp_path, monkeypatch):
     monkeypatch.setattr(abu, "_state", {"tab": None, "key": None})
     monkeypatch.setattr(abu, "_opened", set())
     monkeypatch.setattr(abu, "_cancelled", set())
+    monkeypatch.setattr(abu, "_taken", set(), raising=False)
     monkeypatch.setattr(abu, "_partial", set())
     monkeypatch.setattr(abu, "_conns", {})
     monkeypatch.setattr(abu, "_timers", {})
@@ -1295,6 +1296,83 @@ def test_a_new_turn_cancels_the_timers_ends_the_turn_everywhere_and_forgets_a_ca
     assert timer.finished.is_set() and abu._timers == {} and abu._cancelled == set()
     assert wait_for(lambda: world.fake.sent("turn.end"))
     assert gone.calls == []                          # a connection that is closed isn't asked
+
+
+def _released(n, by="user"):
+    return {"event": "tab.released", "params": {"tab": n, "by": by}}
+
+
+def _took_back(world, n):
+    """The user pressed "Take back" for that tab in abu's popup."""
+    _cancel_pressed(world, _released(n))
+
+
+def test_a_web_app_taken_back_isnt_claimed_again_by_browser_open_which_opens_its_own_tab(world):
+    def listing():                                  # the event comes in just ahead of the list that shows the window free
+        _took_back(world, 6)
+        return {"tabs": [DISCORD]}
+    world.say(tabs_list=listing, tabs_open={"tab": 9})
+    abu.browser_open("discord.com/app")
+    assert "tabs.claim" not in world.fake.methods() and abu._state["tab"] == 9
+
+
+@pytest.mark.parametrize("which", ["6", "discord"])
+def test_a_web_app_taken_back_cant_be_switched_to(world, which):
+    _took_back(world, 6)
+    world.say(tabs_list={"tabs": [DISCORD]})
+    with pytest.raises(abu.BrowserError, match="the user took tab 6 back.*don't go back to it"):
+        abu.browser_switch(which)
+    assert "tabs.claim" not in world.fake.methods()
+
+
+def test_switching_to_an_ordinary_tab_taken_back_says_why(world):
+    _took_back(world, 7)
+    world.say(tabs_list={"tabs": [tab(7)]})
+    with pytest.raises(abu.BrowserError, match="the user took tab 7 back"):
+        abu.browser_switch("7")
+
+
+@pytest.mark.parametrize("action", [
+    lambda: abu.browser_read(), lambda: abu.resolve("e5"), lambda: abu.label_of("e5"), lambda: abu.browser_click("e5"),
+    lambda: abu.browser_type("e5", "hi"), lambda: abu.browser_scroll(), lambda: abu.page(), lambda: abu.browser_close_tab(),
+])
+def test_an_action_on_a_tab_taken_back_fails_and_sends_it_nothing(world, action):
+    at(world, 7)
+    _took_back(world, 7)
+    with pytest.raises(abu.BrowserError, match="the user took tab 7 back"):
+        action()
+    assert world.fake.calls == []
+
+
+def test_a_tab_taken_back_while_an_action_was_on_its_way_says_so_too(world):
+    at(world, 7)
+
+    def scroll(**params):
+        _took_back(world, 7)
+        raise AbuError("not_held", "this session doesn't hold that tab", "no")
+    abu._conns[KEY] = world.fake
+    world.say(input_scroll=scroll)
+    with pytest.raises(abu.BrowserError, match="the user took tab 7 back"):
+        abu.browser_scroll()
+
+
+def test_the_users_next_message_ends_a_take_back_even_one_not_read_yet(world):
+    _took_back(world, 6)
+    abu._call(KEY, "tabs.list")
+    world.fake.events.put(_released(8))
+    abu.new_turn()
+    world.say(tabs_list={"tabs": [DISCORD, {**DISCORD, "tab": 8, "title": "WhatsApp"}]})
+    abu.browser_switch("6")
+    abu.browser_switch("8")
+    assert world.fake.sent("tabs.claim") == [{"tab": 6}, {"tab": 8}]
+
+
+@pytest.mark.parametrize("msg", [_released(6, by="agent"), {"event": "tab.closed", "params": {"tab": 6}}])
+def test_only_the_users_own_take_back_counts(world, msg):
+    _cancel_pressed(world, msg)
+    world.say(tabs_list={"tabs": [DISCORD]})
+    abu.browser_switch("6")
+    assert world.fake.sent("tabs.claim") == [{"tab": 6}]
 
 
 def test_a_new_turn_with_no_connection_does_nothing(world):
