@@ -525,3 +525,13 @@ def test_without_show_a_closed_window_stays_closed_for_a_space(app, monkeypatch,
     with pytest.raises(HerdrError, match="window is closed"):
         herdr.start_agent("claude", space="Socials", show=False)
     assert opened == []
+
+
+def test_a_jobs_file_with_keys_this_build_doesnt_know_still_loads(tmp_path, monkeypatch):
+    """A state file written by another build (it had an `asked` time) must not break every herdr tool."""
+    monkeypatch.setattr(herdr, "STATE", tmp_path / "herdr-jobs.json")
+    herdr.STATE.write_text(json.dumps({"api": {"name": "api", "tab_id": "t1", "pane_id": "p1", "cwd": "/x",
+                                              "kind": "claude", "task": "", "started": 1.0, "backend": "app",
+                                              "asked": 0.0, "something_new": True}}))
+    job = herdr._load_jobs()["api"]
+    assert job.name == "api" and job.backend == "app"
