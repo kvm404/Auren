@@ -58,6 +58,8 @@ _PHRASES = {
     "browser_close": "Closing the tabs",
     "browser_bookmarks": "Looking at bookmarks",
     "recent_downloads": "Checking downloads",
+    "chat_open": "Opening your chats",
+    "chat_send": "Messaging {to}",
     "look_at_screen": "Looking at your screen",
     "click_at": "Clicking {target}",
     "drag_at": "Dragging: {target}",

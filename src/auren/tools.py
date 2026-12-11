@@ -42,8 +42,8 @@ from pathlib import Path
 from typing import Any
 
 from . import integrations, safety
-from .brain.judge import Judge
-from .hands import desktop, excalidraw, herdr, screen, shell, spotify, web
+from .brain.judge import Judge, mentions_self
+from .hands import chat, desktop, excalidraw, herdr, screen, shell, spotify, web
 from .integrations import active, hidden_tools
 from .profile import Profile
 
@@ -179,6 +179,7 @@ class Runtime:
             s.spoke = s.turn
         if not same_task:
             s.acted = False
+            s.redeemed.clear()                    # the brain has no business redeeming the old task's tokens
             self.confirmations.revoke(sid)
         return s.turn
 
@@ -995,6 +996,58 @@ def browser_close(keep_current: bool = False) -> str:
     """Close the browser tabs auren opened (never the user's). keep_current=True leaves the last page open
     for the user to look at."""
     return _web(_run(web.browser_close, keep_current))
+
+
+# --- WhatsApp and Discord (offered only on abu) -------------------------------------------------------
+
+@tool(repeatable=True, lock=BROWSER)
+def chat_open(app: str, to: str = "", server: str = "", show: bool = True) -> str:
+    """Open or read WhatsApp or Discord in one step. app: "whatsapp" or "discord". to: a person or group, "#channel"
+    for a Discord channel (its server in server), "me" for the user's own WhatsApp chat: it is searched for, opened,
+    and its latest messages returned, with refs for browser_click / browser_type (reply, react, delete). To reach
+    someone, always pass their name as to. Without to: only the recent chats and what's unread (Discord: also the
+    servers in sidebar order); never conclude from that that someone isn't there. If it says several chats fit, ask
+    which, then call again with the `to` it shows. show=False leaves the window where it is."""
+    return _run(chat.look, app, to, server, show)
+
+
+@tool(lock=BROWSER)
+def chat_send(app: str, to: str, text: str, server: str = "", replace_draft: bool = False) -> str:
+    """Send a message on WhatsApp or Discord in one step: opens the app and exactly that chat, shows it, types text
+    and presses Enter. app, to, server: as for chat_open; pass the name the user said, it searches. It asks the user
+    itself when needed: just call it. If it says several chats fit, ask which, then call again with the `to` it shows.
+    If it says the message may have been sent, don't send it again. replace_draft=True overwrites unsent text in the
+    box, only when the user said so."""
+    _warm_judge()
+    if not to.strip() or not text.strip():
+        return "error: chat_send needs both to and text"
+    try:
+        c = chat.open_chat(app, to, server)
+        chat.show(c)                                    # before any question: the user sees who it goes to
+        chat.check(c, text, replace_draft, c.page)      # unsent text in the box: say so rather than ask
+    except chat.Outside as e:
+        return f"error: not sent. {e}"
+    except (web.BrowserError, desktop.DesktopError) as e:
+        return f"error: {e}"
+    checked: list = []          # the page the judge's verdict was checked against, so it isn't read twice
+    short = text if len(text) <= 60 else text[:57] + "…"
+    who = c.label[:60]
+
+    def not_stopped() -> None:
+        now = _call.get()
+        if now.runtime.cancelled(now.session):
+            raise PermissionError("the user cancelled this request")
+    # The user's own chat is proven by its "(You)" header, and told to the judge in Auren's words, not the page's.
+    # Another chat is never given that wording: if its name could pass for it ("yourself"), the user is asked.
+    box, how = (("Message yourself", "by pressing Enter, in the user's own chat with themselves") if c.own
+                else (c.box, "by pressing Enter"))
+    message = "" if not c.own and mentions_self(c.name) else _message(text, box, {"title": c.page.title, "url": c.url}, how)
+    return _gate({safety.SEND}, f"Send “{short}” to {who} on {c.app.name}?",
+                 lambda: chat.send(c, text, replace_draft, checked.pop() if checked else None, not_stopped),
+                 # A window that was moved is something to tell: then the brain gets the result and says it.
+                 say=lambda result: None if c.moved else f"Sent it to {who}.",
+                 message=message,
+                 same=lambda: checked.append(chat.check(c, text, replace_draft)))
 
 
 @tool(repeatable=True)

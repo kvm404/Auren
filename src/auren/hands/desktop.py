@@ -174,17 +174,22 @@ def open_herdr(timeout: float = 8) -> dict | None:
     return None
 
 
-def show_herdr(w: dict | None = None) -> bool:
-    """Bring herdr's window into view and focus it, showing the special workspace it lives on (the
-    scratchpad) if that's hidden. w: the window, if known. False if herdr's window can't be found."""
-    w = w or herdr_window()
-    if w is None:
-        return False
+def show_window(w: dict) -> None:
+    """Bring a window into view and focus it, showing the special workspace it lives on (the scratchpad)
+    if that's hidden."""
     ws = w["workspace"]["name"]
     showing = {(m.get("specialWorkspace") or {}).get("name") for m in monitors()}
     if ws.startswith("special:") and ws not in showing:     # already showing on some monitor: leave it there
         dispatch(f"hl.dsp.workspace.toggle_special({_lua(ws.removeprefix('special:'))})")
     dispatch(f"hl.dsp.focus({{ window = {_lua('address:' + w['address'])} }})")
+
+
+def show_herdr(w: dict | None = None) -> bool:
+    """Bring herdr's window into view and focus it. w: the window, if known. False if it can't be found."""
+    w = w or herdr_window()
+    if w is None:
+        return False
+    show_window(w)
     return True
 
 
@@ -281,8 +286,9 @@ def focus_window(window: str) -> str:
     return f"focused {_describe(w)}"
 
 
-def move_window(window: str, workspace: str | int, follow: bool = False) -> str:
-    w = find_window(window)
+def move_window(window: str | dict, workspace: str | int, follow: bool = False) -> str:
+    """window: words to find it by, or the window itself."""
+    w = window if isinstance(window, dict) else find_window(window)
     ws = str(workspace).strip().lower().replace("workspace", "").strip()
     ws = {"scratchpad": "special:scratchpad"}.get(ws, ws)
     dispatch(f"hl.dsp.window.move({{ workspace = {_lua(ws)}, follow = {'true' if follow else 'false'}, "

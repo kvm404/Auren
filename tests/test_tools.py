@@ -437,10 +437,21 @@ def test_the_other_tokens_of_a_repeating_call_are_still_handled(rt, shell_log):
     rt.new_turn("daemon")
     rt.answer("daemon", True)
     new = json.loads(_ask(rt, "run_command", command="rm b"))["token"]
-    rt.new_turn("daemon")
+    rt.new_turn("daemon", same_task=True)
     out = _ask(rt, "confirm_action", token=f"{old} {new} 000000")
     assert "already run" in out and "ran rm b" in out and "unknown" in out
     assert shell_log == ["rm a", "rm b"]
+
+
+def test_what_a_token_did_is_answered_for_the_rest_of_the_task_and_forgotten_at_the_next_one(rt, shell_log):
+    token = json.loads(_ask(rt, "run_command", command="rm a"))["token"]
+    rt.new_turn("daemon", same_task=True)
+    rt.answer("daemon", True)
+    rt.new_turn("daemon", same_task=True)                        # the brain goes on with the same task
+    assert "already run" in _ask(rt, "confirm_action", token=token)
+    rt.new_turn("daemon")                                        # the user said something else: a new task
+    assert "unknown, expired or already used" in _ask(rt, "confirm_action", token=token)
+    assert shell_log == ["rm a"]
 
 
 def test_what_a_token_did_is_forgotten_with_the_conversation(rt, shell_log):

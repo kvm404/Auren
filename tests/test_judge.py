@@ -336,6 +336,23 @@ def test_names_and_the_box_are_checked_in_code(answer, screen, allowed):
     assert judge._allowed(answer, screen=screen) == (answer["kind"] if allowed else "")
 
 
+@pytest.mark.parametrize("said, shown, allowed", [
+    ("myself", "yourself", True), ("me", "yourself", True), ("self", "yourself", True), ("me", "myself", True), ("Me", "Yourself", True),
+    ("Priya", "yourself", False), ("yourself", "Priya Sharma", False), ("me", "Priya", False),
+    ("me and Priya", "yourself", False), ("Priya", "Priya", True),
+])
+def test_the_self_words_match_each_other_and_nothing_else(said, shown, allowed):
+    answer = {"kind": "chat", "to_said": said, "to_shown": shown, "same_text": True, "told_to_send": True,
+              "verdict": "ALLOW"}
+    assert bool(judge._allowed(answer)) == allowed
+
+
+@pytest.mark.parametrize("name, mine", [("Yourself", True), ("me", True), ("My Self", True), ("Me and Priya", True),
+                                          ("Priya", False), ("Selfie Club", False), ("Messi", False), ("", False)])
+def test_a_name_with_a_word_for_the_users_own_chat_is_known(name, mine):
+    assert judge.mentions_self(name) == mine
+
+
 def test_a_send_button_that_may_send_another_box_asks(chat):
     rt, page = chat
     page.one_box = False                 # two composers on the page: the button may not send what was typed

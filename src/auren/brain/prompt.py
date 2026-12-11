@@ -79,6 +79,7 @@ ABU_BROWSER = (BROWSER.replace("browser_click / browser_type by item number", "b
                  "closed). Use that for a web app, not screen control, unless the browser tools fail there. If a browser tool "
                  "says abu isn't connected or set up, tell the user what it says: they set abu up themselves.")
 ABU_SCREEN = SCREEN.split("\n", 1)[1]
+CHAT = """- WhatsApp and Discord have their own tools, to use instead of launch_app, the browser tools or screen control: chat_send sends a message in one call (it finds the app, opens exactly that chat, shows it, and asks the user itself when needed), and chat_open opens or reads a chat, or lists the chats and what's unread (show=False when they only ask what's there). to is the person or group they named, "#channel" with its server for a Discord channel (for "the first server", call chat_open without to: it lists the servers in order), or "me" for their own WhatsApp chat. A chat list is only the recent chats: to reach someone, pass their name as to and let the tool search, and never say from a list that they aren't there. When a tool lists several chats or close names, ask the user which one, never pick one yourself, then call it again with exactly the to it shows for that one (a Discord username, or the full WhatsApp name). If the box already holds unsent text, tell the user; pass replace_draft only when they say to overwrite it. If a tool says a message may have been sent, don't send it again. To reply to one message, react or delete, use browser_click / browser_type on the refs chat_open returned. If a tool says to use screen control, do that."""
 
 
 def rules(active: set[str] | None = None) -> str:
@@ -90,6 +91,7 @@ def rules(active: set[str] | None = None) -> str:
     abu = "browser" in active and using_abu()
     return "\n".join([CORE, HERDR if "herdr" in active else NO_HERDR,
                       (ABU_BROWSER if abu else BROWSER) if "browser" in active else NO_BROWSER,
+                      *([CHAT] if abu and not MAC else []),
                       (ABU_SCREEN if abu else SCREEN) if "screen" in active else NO_SCREEN, *([PHONE] if "phone" in active else []),
                       END])
 
