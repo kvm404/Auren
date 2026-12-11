@@ -1,4 +1,4 @@
-# Vendored from github.com/kvm404/auren-browser-use python/abu_client.py at fd87f96 (branch hardening). Update it from there, not here.
+# Vendored from github.com/kvm404/auren-browser-use python/abu_client.py at baedb8a (main). Update it from there, not here.
 """Python client for abu (auren-browser-use): talks to `abu host` sockets directly. Stdlib only.
 
     from abu_client import connect, connections
