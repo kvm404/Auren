@@ -737,6 +737,15 @@ def test_a_tab_opened_for_a_page_is_remembered_as_auren_s_own(world):
     assert abu._opened == {(KEY, 12)}
 
 
+def test_a_tab_auren_already_held_that_abu_hands_back_isnt_counted_as_just_opened(world):
+    # a newer abu: the held tab's address differs (a redirect), but tabs.open knows it is that page
+    world.say(tabs_list={"tabs": [tab(5, url="https://example.com/home", held=OPENED)]}, tabs_open={"tab": 5, "reused": "held"})
+    abu.browser_open("example.com")
+    abu.browser_close_tab()
+    assert abu._opened == set()
+    assert world.fake.sent("tabs.release") == [{"tab": 5}] and "tabs.close" not in world.fake.methods()
+
+
 def test_a_full_address_is_opened_as_it_is(world):
     world.say(tabs_list={"tabs": []}, tabs_open={"tab": 12})
     abu.browser_open("http://localhost:3000/app")
