@@ -453,7 +453,7 @@ def browser_open(url: str, browser: str = "") -> str:
     if same:
         _state.update(tab=same, key=h.key)
         return f"(tab {same} in {_label(h)}, already open: switched to it)\n" + browser_read(same)
-    r = _call(h.key, "tabs.open", url=url)
+    r = _call(h.key, "tabs.open", url=url, group=False)      # not in a tab group (an older abu ignores it)
     _opened.add((h.key, r["tab"]))
     _state.update(tab=r["tab"], key=h.key)
     return f"(tab {r['tab']} in {_label(h)})\n" + browser_read(r["tab"])

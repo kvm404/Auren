@@ -726,7 +726,7 @@ def test_typing_is_never_sent_again_either(world):
 def test_opening_a_bare_host_uses_https_and_makes_the_new_tab_current(world):
     world.say(tabs_list={"tabs": []}, tabs_open={"tab": 12}, page_snapshot={"title": "Example", "snapshot": "- text"})
     out = abu.browser_open("example.com")
-    assert world.fake.sent("tabs.open") == [{"url": "https://example.com"}]
+    assert world.fake.sent("tabs.open") == [{"url": "https://example.com", "group": False}]
     assert out.startswith("(tab 12 in Brave (Me))\n") and "Title: Example" in out
     assert abu._state == {"tab": 12, "key": KEY}
 
@@ -740,7 +740,7 @@ def test_a_tab_opened_for_a_page_is_remembered_as_auren_s_own(world):
 def test_a_full_address_is_opened_as_it_is(world):
     world.say(tabs_list={"tabs": []}, tabs_open={"tab": 12})
     abu.browser_open("http://localhost:3000/app")
-    assert world.fake.sent("tabs.open") == [{"url": "http://localhost:3000/app"}]
+    assert world.fake.sent("tabs.open") == [{"url": "http://localhost:3000/app", "group": False}]
 
 
 def test_a_page_already_open_in_an_auren_tab_is_reused_not_opened_twice(world):
@@ -760,7 +760,7 @@ def test_a_page_already_open_in_an_auren_tab_is_reused_not_opened_twice(world):
 def test_a_different_query_fragment_or_path_is_a_different_page(world, open_tab, wanted):
     world.say(tabs_list={"tabs": [tab(5, url=open_tab, held=OPENED)]}, tabs_open={"tab": 6})
     abu.browser_open(wanted)
-    assert world.fake.sent("tabs.open") == [{"url": "https://" + wanted}]
+    assert world.fake.sent("tabs.open") == [{"url": "https://" + wanted, "group": False}]
     assert abu._state["tab"] == 6
 
 
@@ -768,7 +768,7 @@ def test_a_page_open_in_a_tab_that_isnt_auren_s_is_not_reused(world):
     world.say(tabs_list={"tabs": [tab(5, url="https://example.com/", held=None), tab(6, url="https://example.com/", held=OTHER)]},
               tabs_open={"tab": 9})
     abu.browser_open("example.com")
-    assert world.fake.sent("tabs.open") == [{"url": "https://example.com"}]
+    assert world.fake.sent("tabs.open") == [{"url": "https://example.com", "group": False}]
 
 
 def _bookmarks(tmp_path, **marks):
@@ -783,7 +783,7 @@ def test_a_bookmark_is_found_in_the_profiles_bookmarks_file(world, tmp_path):
     world.hosts = [_bookmarks(tmp_path, Gmail="https://mail.google.com/mail/u/0/", Maps="https://maps.test/")]
     world.say(tabs_list={"tabs": []}, tabs_open={"tab": 3})
     abu.browser_open("bookmark:gmail")
-    assert world.fake.sent("tabs.open") == [{"url": "https://mail.google.com/mail/u/0/"}]
+    assert world.fake.sent("tabs.open") == [{"url": "https://mail.google.com/mail/u/0/", "group": False}]
 
 
 def test_a_bookmark_that_doesnt_exist_is_an_error(world, tmp_path):
