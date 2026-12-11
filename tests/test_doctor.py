@@ -66,3 +66,31 @@ def test_the_package_s_services_are_found_and_an_old_one_is_named(tmp_path, monk
     (own / "auren.service").write_text("[Service]\nExecStart=/old/venv/bin/auren daemon\n")
     first = doctor.units()[0]
     assert first.status == WARN and "install.sh" in first.detail and first.fix.startswith("auren setup")
+
+
+def abu_line(monkeypatch, in_shell, in_services, hosts):
+    from auren import doctor, integrations
+    from auren.hands import abu_client, web
+    monkeypatch.setattr(web, "using_abu", lambda: True)
+    monkeypatch.setattr(integrations, "INTEGRATIONS", {"browser": integrations.INTEGRATIONS["browser"]})
+    monkeypatch.setattr(integrations, "state", lambda name: ("on", ""))
+    monkeypatch.setattr(doctor.shutil, "which", lambda cmd, mode=0, path=None:
+                        f"/bin/{cmd}" if cmd == "abu" and (in_services if path else in_shell) else None)
+    monkeypatch.setattr(abu_client, "connections", lambda: hosts)
+    [line] = [c for c in doctor._shared("/services") if c.group == "Optional" and
+              c.name in ("abu", "browser tools (abu)", "browser tools (Open Browser Use)")]
+    return line
+
+
+def test_on_abu_a_connected_browser_is_named_without_the_account(monkeypatch):
+    from auren.hands.abu_client import Host
+    host = Host("k", "brave", "Brave", "Default", "Me", "me@example.com", "/udd", True, 1, "/sock")
+    line = abu_line(monkeypatch, True, True, [host])
+    assert (line.name, line.status, line.detail) == ("browser tools (abu)", OK, "Brave, profile Me (connected)")
+
+
+def test_on_abu_what_s_wrong_is_about_abu_not_open_browser_use(monkeypatch):
+    for in_shell, in_services, says in [(False, False, "not installed"), (True, False, "not in the PATH"),
+                                        (True, True, "no browser is connected to abu")]:
+        line = abu_line(monkeypatch, in_shell, in_services, [])
+        assert line.status == WARN and says in line.detail and "auren browser setup" not in line.fix

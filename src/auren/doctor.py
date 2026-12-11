@@ -232,7 +232,7 @@ def _shared(svc: str | None, mac: bool = False) -> list[Check]:
 
     # --- optional integrations ------------------------------------------------------------------------
     from . import integrations
-    from .hands import obu
+    from .hands import obu, web
 
     g = "Optional"
     fixes = {"herdr": "https://herdr.dev, or turn it off: auren config set integrations.herdr false",
@@ -247,6 +247,8 @@ def _shared(svc: str | None, mac: bool = False) -> list[Check]:
         st, why = integrations.state(name)
         if st == "off":
             out.append(Check(g, i.what, OK, "turned off"))
+        elif name == "browser" and web.using_abu():
+            out.append(_abu_check(g, svc))
         elif st == "missing":
             wanted = integrations.settings()[i.setting] is True
             left = ("its tools offer to set it up" if i.offer_unset and integrations._can_set_up(name)
@@ -275,6 +277,21 @@ def _shared(svc: str | None, mac: bool = False) -> list[Check]:
                      "" if folders else 'auren config set projects.folders "~/where/they/are"'))
 
     return out
+
+
+def _abu_check(g: str, svc: str | None) -> Check:
+    """The browser tools when browser.use is abu: Open Browser Use's checks and fixes don't apply."""
+    from .hands import abu_client
+    found = _command(g, "abu", "browser.use is abu", svc, required=False,
+                     fix="install abu (https://github.com/kvm404/auren-browser-use), or: auren config set browser.use obu")
+    if found.status != OK:
+        return found
+    what = "browser tools (abu)"
+    hosts = abu_client.connections()
+    if not hosts:
+        return Check(g, what, WARN, "no browser is connected to abu right now",
+                     "open your browser, or check abu's extension with: abu doctor")
+    return Check(g, what, OK, ", ".join(f"{h.browser_name}, profile {h.profile_name}" for h in hosts) + " (connected)")
 
 
 def _herdr_check(g: str, what: str, mac: bool) -> Check:
