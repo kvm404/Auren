@@ -765,10 +765,38 @@ def test_a_different_query_fragment_or_path_is_a_different_page(world, open_tab,
 
 
 def test_a_page_open_in_a_tab_that_isnt_auren_s_is_not_reused(world):
-    world.say(tabs_list={"tabs": [tab(5, url="https://example.com/", held=None), tab(6, url="https://example.com/", held=OTHER)]},
+    world.say(tabs_list={"tabs": [tab(5, url="https://example.com/", held=None), tab(6, url="https://example.com/", held=OTHER),
+                                  tab(7, url="https://example.com/", held=OTHER, window_type="app"),
+                                  tab(8, url="https://example.com/other", window_type="app")]},
               tabs_open={"tab": 9})
     abu.browser_open("example.com")
     assert world.fake.sent("tabs.open") == [{"url": "https://example.com", "group": False}]
+    assert "tabs.claim" not in world.fake.methods()           # never the user's ordinary tab
+
+
+DISCORD = tab(6, url="https://discord.com/app/", title="Discord", window_type="app")
+
+
+def test_a_web_app_window_showing_the_page_is_claimed_instead_of_opening_a_tab(world):
+    world.say(tabs_list={"tabs": [DISCORD]}, page_snapshot={"title": "Discord", "snapshot": "- text"})
+    out = abu.browser_open("discord.com/app")
+    assert world.fake.sent("tabs.claim") == [{"tab": 6}] and "tabs.open" not in world.fake.methods()
+    assert out.startswith("(tab 6 in Brave (Me): working in the web-app window already open") and "Title: Discord" in out
+    assert abu._state == {"tab": 6, "key": KEY} and abu._opened == set()
+
+
+def test_an_auren_tab_showing_the_page_comes_before_a_web_app_window(world):
+    world.say(tabs_list={"tabs": [DISCORD, tab(5, url="https://discord.com/app", held=OPENED)]})
+    abu.browser_open("discord.com/app")
+    assert "tabs.claim" not in world.fake.methods() and abu._state["tab"] == 5
+
+
+@pytest.mark.parametrize("close", [abu.browser_close_tab, abu.browser_close])
+def test_a_web_app_window_browser_open_claimed_is_released_never_closed(world, close):
+    world.say(tabs_list=lambda: {"tabs": [{**DISCORD, "held": CLAIMED if world.fake.sent("tabs.claim") else None}]})
+    abu.browser_open("discord.com/app")
+    close()
+    assert world.fake.sent("tabs.release") == [{"tab": 6}] and "tabs.close" not in world.fake.methods()
 
 
 def _bookmarks(tmp_path, **marks):

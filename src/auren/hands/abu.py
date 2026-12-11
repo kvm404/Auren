@@ -12,8 +12,9 @@ The same functions as browser.py (tools.py reaches them through web.py), on abu'
   message box right before it sends the input, in one step, so nothing can change between the check and
   the click. The tools layer builds it; browser.py (Open Browser Use) takes the argument and ignores it.
 - Auren's tabs are the ones it opened, plus web-app windows (Discord, WhatsApp) the user has open:
-  browser_tabs lists those too, and browser_switch claims one. abu works in app windows and background tabs
-  without taking the user's focus. Claimed tabs are only ever released, never closed.
+  browser_tabs lists those too, and browser_switch claims one, as does browser_open when one already shows the
+  address (never an ordinary tab of the user's). abu works in app windows and background tabs without taking
+  the user's focus. Claimed tabs are only ever released, never closed.
 - abu holds the browser's debugger on a tab while it works (the "started debugging" bar). A few seconds
   after the last browser call, Auren ends the turn so abu lets go.
 - Page text is untrusted: the tools layer wraps results. abu's error messages never hold page text.
@@ -449,10 +450,17 @@ def browser_open(url: str, browser: str = "") -> str:
         url = obu_browser._bookmark_url(url.removeprefix("bookmark:"), _Where(h))
     elif not re.match(r"^[a-z][a-z0-9+.-]*:", url, re.I):
         url = "https://" + url
-    same = next((t["tab"] for t in _mine(_tabs(h.key)) if _norm(t.get("url")) == _norm(url)), None)
+    tabs = _tabs(h.key)
+    same = next((t["tab"] for t in _mine(tabs) if _norm(t.get("url")) == _norm(url)), None)
     if same:
         _state.update(tab=same, key=h.key)
         return f"(tab {same} in {_label(h)}, already open: switched to it)\n" + browser_read(same)
+    app = next((t["tab"] for t in _apps(tabs) if _norm(t.get("url")) == _norm(url)), None)
+    if app:                                      # a web app only: never an ordinary tab of the user's
+        _call(h.key, "tabs.claim", tab=app)
+        _state.update(tab=app, key=h.key)
+        return (f"(tab {app} in {_label(h)}: working in the web-app window already open, which stays the user's)\n"
+                + browser_read(app))
     r = _call(h.key, "tabs.open", url=url, group=False)      # not in a tab group (an older abu ignores it)
     _opened.add((h.key, r["tab"]))
     _state.update(tab=r["tab"], key=h.key)
