@@ -244,12 +244,14 @@ class Discord(Site):
     """People are (display, username[, kind, unread]); folders are (server names, note); marks put an
     "unread" or "1 mention" before a server's name in the sidebar, as the real page does."""
 
-    def __init__(self, servers=None, people=(), groups=(), open=None, fuzzy=False, folders=(), marks=None):
+    def __init__(self, servers=None, people=(), groups=(), open=None, fuzzy=False, folders=(), marks=None, dms=None):
         super().__init__()
         self.servers = servers if servers is not None else {"Book Club": ["general", "random"], "Chess": ["general"]}
         self.marks = {"Book Club": "3 mentions"} if marks is None else marks
         self.folders = list(folders)
         self.people, self.groups, self.fuzzy = list(people), list(groups), fuzzy
+        self.dms = dms                          # usernames the user has a chat with (None: everyone listed)
+        self.dm_lag, self.dm_filling = 0, False     # reads of the DM page before its list has entries
         self.open, self.switcher, self.escapes, self.escaped = open, None, 1, 0
         self.wrong_open = None
         self.options_ref = {}
@@ -260,6 +262,8 @@ class Discord(Site):
     def read(self) -> dict:
         self.filling = bool(self.switcher) and self.lag > 0
         self.lag -= self.filling
+        self.dm_filling = self.url.startswith("https://discord.com/channels/@me") and self.dm_lag > 0
+        self.dm_lag -= self.dm_filling
         return super().read()
 
     @property
@@ -329,7 +333,8 @@ class Discord(Site):
             add(5, f"treeitem {q(', '.join([*names, 'folder']) + (f' , {note}' if note else ''))} [ref=e{310 + j}] [level=1]")
         if self.url.startswith("https://discord.com/channels/@me"):
             add(0, 'list "Direct Messages" [ref=e150]')
-            for i, (display, user, *more) in enumerate(self.people):
+            mine = [p for p in self.people if self.dms is None or p[1] in self.dms]
+            for i, (display, user, *more) in enumerate([] if self.dm_filling else mine):
                 unread = more[1] if len(more) > 1 else 0
                 add(1, "listitem")
                 add(2, f'link {q(display + " (direct message)" + (", unread" if unread else ", online"))} '
@@ -380,6 +385,9 @@ class Discord(Site):
                     self.switcher, self.escaped = None, 0
             return {}
         if kind == "click":
+            if ref == "e6":                             # "Direct Messages" in the sidebar: the DM page
+                self.open = None
+                return {}
             if ref not in self.options_ref:
                 raise self.stale()
             self.open, self.switcher = self.wrong_open or self.options_ref[ref], None
@@ -1222,7 +1230,7 @@ def test_a_web_app_window_is_found_by_its_title_when_its_class_isnt_the_usual(wo
     page, tab = whatsapp(world, person("Sam Lee"), open="Sam Lee", windowed=False)
     page.title = "(2) WhatsApp"
     world.window("0x1", "brave-browser", "Inbox - Brave")
-    world.window("0x4", "chrome-something-Default", "(2) WhatsApp")
+    world.window("0x4", "brave-something-Default", "(2) WhatsApp")
     send(rt, "whatsapp", "Sam Lee")
     assert world.log[-1] == ("show", "0x4")
 
@@ -1673,3 +1681,259 @@ def test_chat_with_the_app_open_switches_nothing(world, rt, monkeypatch):
     out = send(rt, "whatsapp", "Sam Lee")
     assert moves(world) == [] and "empty one" not in out
 
+
+# --- 17. of several people with that name, the one the user has a chat with ----------------------------------
+
+MIRAS = [("Mira", "mira_old"), ("Mira", "mira_40512"), ("Mira", "mira7")]
+
+
+def dm_clicks(world) -> int:
+    return sum(p.get("ref") == "e6" for p in world.inputs("click"))
+
+
+def test_the_one_with_a_chat_is_opened_and_named_by_username(world, rt):
+    page, _ = discord(world, people=[*MIRAS, SAM], dms={"mira_40512", "sam123"}, open=None)
+    asked = json.loads(send(rt, "discord", "Mira"))
+    assert asked["ask_user"] == "Send “hello” to Mira (mira_40512) on Discord?"
+    assert page.open == ("dm", "Mira", "mira_40512") and dm_clicks(world) == 0          # the list was right there
+    [done] = yes(rt)
+    assert done.say == "Sent it to Mira (mira_40512)." and page.sent == [("@Mira", "hello")]
+    assert world.boxes()[0]["expect"]["name"] == "Message @Mira"                     # the proof is the box as ever
+
+
+def test_the_judge_still_sees_the_box_as_it_is(world, rt):
+    rt.set_level("free")
+    discord(world, people=MIRAS, dms={"mira_40512"}, open=None)
+    assert send(rt, "discord", "Mira").startswith("sent:")
+    [(_, action)] = rt.judge.calls
+    assert "“Message @Mira”" in action and "mira_40512" not in action
+
+
+def test_away_from_the_dm_page_it_goes_there_for_the_list_and_searches_again(world, rt):
+    rt.set_level("free")
+    page, _ = discord(world, people=MIRAS, dms={"mira_40512"}, open=("channel", "Chess", "general"))
+    page.dm_lag = 3                                             # the list arrives a moment after the page
+    out = send(rt, "discord", "Mira")
+    assert out.startswith("sent:") and "mira_40512" in out and page.open == ("dm", "Mira", "mira_40512")
+    assert dm_clicks(world) == 1 and page.pressed.count("Control+K") == 2 and page.switcher is None
+    assert [p["text"] for p in world.inputs("type") if p["ref"] == "e101"] == ["@Mira", "@Mira"]
+
+
+def test_several_with_a_chat_ask_with_those_first_and_marked(world, rt):
+    rt.set_level("free")
+    page, _ = discord(world, people=MIRAS, dms={"mira7", "mira_40512"}, open=None)
+    out = send(rt, "discord", "Mira")
+    assert out.startswith("error: several chats fit") and passed(out) == ["mira_40512", "mira7", "mira_old"]
+    marked = [line for line in out.splitlines() if "[you have a chat with them]" in line]
+    assert len(marked) == 2 and "mira_old" not in "".join(marked)
+    assert page.sent == [] and page.switcher is None and page.open is None
+
+
+def test_none_with_a_chat_asks_as_before(world, rt):
+    rt.set_level("free")
+    page, _ = discord(world, people=[*MIRAS, SAM], dms={"sam123"}, open=None)
+    out = send(rt, "discord", "Mira")
+    assert passed(out) == ["mira_old", "mira_40512", "mira7"] and "[you have a chat" not in out
+    assert page.sent == [] and page.open is None
+
+
+def test_a_dm_list_that_cant_be_read_asks_as_before(world, rt):
+    rt.set_level("free")
+    page, _ = discord(world, people=MIRAS, dms=set(), open=("channel", "Chess", "general"))
+    out = send(rt, "discord", "Mira")
+    assert out.startswith("error: several chats fit") and dm_clicks(world) == 1 and page.sent == [] and page.switcher is None
+
+
+def test_one_fit_or_a_near_miss_never_goes_looking_at_the_dms(world, rt):
+    rt.set_level("free")
+    page, _ = discord(world, people=[("Mira", "mira_40512"), SAM], open=("channel", "Chess", "general"), fuzzy=True)
+    send(rt, "discord", "Mira")
+    assert page.sent == [("@Mira", "hello")] and dm_clicks(world) == 0
+    rt.new_turn("daemon", said="send hello to miro")
+    page.open = ("channel", "Chess", "general")
+    out = send(rt, "discord", "Miro")
+    assert "Close names" in out and dm_clicks(world) == 0 and len(page.sent) == 1
+
+
+def test_a_group_chat_among_the_equal_fits_is_never_passed_over(world, rt):
+    rt.set_level("free")
+    page, _ = discord(world, people=[("Mira", "mira_40512")], groups=["Mira"], open=None)
+    out = send(rt, "discord", "Mira")
+    assert out.startswith("error: several chats fit") and page.sent == [] and dm_clicks(world) == 0
+
+
+def test_channels_of_the_same_name_arent_settled_by_the_dms(world, rt):
+    rt.set_level("free")
+    page, _ = discord(world, people=[SAM], open=("dm", "Sam", "sam123"))
+    assert send(rt, "discord", "#general").startswith("error: several chats fit") and dm_clicks(world) == 0
+
+
+def test_after_the_yes_the_same_person_is_reopened_by_username(world, rt):
+    page, _ = discord(world, people=MIRAS, dms={"mira_40512"}, open=None)
+    send(rt, "discord", "Mira")
+    page.open, page.dms = ("channel", "Chess", "general"), {"mira7"}        # things changed while Auren asked
+    [done] = yes(rt)
+    assert done.ok and page.open == ("dm", "Mira", "mira_40512") and page.sent == [("@Mira", "hello")]
+    assert [p["text"] for p in world.inputs("type") if p["ref"] == "e101"][-1] == "@mira_40512"
+
+
+def test_chat_open_names_the_picked_person_by_username_too(world, rt):
+    discord(world, people=MIRAS, dms={"mira_40512"}, open=None)
+    out = call(rt, "chat_open", app="discord", to="Mira")
+    assert "Chat: Mira" in out and "Username: mira_40512" in out
+
+
+def test_someone_asked_for_by_username_is_named_by_it_in_the_question(world, rt):
+    """After "which Mira?" the answer is a username: the question must show that it's that one."""
+    page, _ = discord(world, people=MIRAS, dms={"mira7", "mira_40512"}, open=None)
+    asked = json.loads(send(rt, "discord", "mira7"))
+    assert asked["ask_user"] == "Send “hello” to Mira (mira7) on Discord?"
+    assert page.open == ("dm", "Mira", "mira7")
+
+
+# --- 18. a long list of fits is cut ------------------------------------------------------------------------------
+
+def test_fifteen_people_of_a_name_are_cut_to_six_with_those_the_user_talks_to_first(world, rt):
+    rt.set_level("free")
+    discord(world, people=[("Mira", f"mira{i}") for i in range(15)], dms={"mira12", "mira14"}, open=None)
+    out = send(rt, "discord", "Mira")
+    assert passed(out)[:2] == ["mira12", "mira14"] and len(passed(out)) == 6 and "and 9 more" in out
+
+
+def test_whatsapp_cuts_a_long_list_too(world, rt):
+    rt.set_level("free")
+    whatsapp(world, *[person(f"Sam {i}") for i in range(8)], person("Priya"), open="Priya")
+    out = send(rt, "whatsapp", "Sam")
+    assert len(passed(out)) == 6 and "and 2 more" in out
+
+
+# --- 19. what counts as already open on Discord ----------------------------------------------------------------
+
+def test_a_username_is_not_taken_for_the_open_chat_of_a_similar_name(world, rt):
+    rt.set_level("free")
+    page, _ = discord(world, people=[("Sam Lee", "slee"), ("Sam", "sam.lee")], open=("dm", "Sam Lee", "slee"))
+    send(rt, "discord", "sam.lee")
+    assert page.open == ("dm", "Sam", "sam.lee") and page.sent == [("@Sam", "hello")] and "Control+K" in page.pressed
+
+
+@pytest.mark.parametrize("open_name, said, searched", [("Sam Lee", "sam lee", False), ("Sam Lee", "@Sam Lee", False),
+                                                        ("Sam 🎉", "Sam", True), ("The Sam", "Sam", True)])
+def test_a_person_counts_as_open_only_letter_for_letter(world, rt, open_name, said, searched):
+    rt.set_level("free")
+    page, _ = discord(world, people=[(open_name, "someone")], open=("dm", open_name, "someone"))
+    call(rt, "chat_open", app="discord", to=said, show=False)
+    assert ("Control+K" in page.pressed) is searched
+
+
+def test_a_channel_with_its_server_still_counts_as_open_past_filler_words(world, rt):
+    page, _ = discord(world, open=("channel", "Book Club", "general"))
+    call(rt, "chat_open", app="discord", to="the general channel", server="the book club", show=False)
+    assert page.pressed == []
+
+
+# --- 20. the DM list right after a start ----------------------------------------------------------------------
+
+def test_listing_waits_a_moment_for_the_dm_list(world, rt):
+    page, _ = discord(world, people=[SAM], open=None)
+    page.dm_lag = 3
+    out = call(rt, "chat_open", app="discord")
+    assert "#1 Sam (sam123)" in out
+
+
+def test_a_dm_page_with_no_chats_is_listed_without_them(world, rt):
+    discord(world, people=[SAM], dms=set(), open=None)
+    out = call(rt, "chat_open", app="discord")
+    assert "1. Book Club" in out and "Direct messages" not in out and chat.time.now <= chat.STEP_WAIT
+
+
+# --- 21. only the browser's own windows ----------------------------------------------------------------------
+
+def test_a_terminal_titled_like_the_tab_is_never_focused(world, rt):
+    rt.set_level("free")
+    page, _ = whatsapp(world, person("Sam Lee"), open="Sam Lee", window_type="normal", windowed=False)
+    world.window("0x1", "foot", "web.whatsapp.com notes")
+    send(rt, "whatsapp", "Sam Lee")
+    assert page.sent and not [e for e in world.log if e[0] == "show"]
+    world.window("0x2", "brave-browser", "web.whatsapp.com - Brave")
+    rt.new_turn("daemon", said="send hello to sam lee")
+    send(rt, "whatsapp", "Sam Lee")
+    assert [e for e in world.log if e[0] == "show"] == [("show", "0x2")]
+
+
+def test_a_terminal_titled_like_a_narrow_whatsapp_tab_is_never_moved(world, rt):
+    rt.set_level("free")
+    narrow(world, person("Sam Lee"), window_type="normal", windowed=False)
+    world.window("0x7", "foot", "web.whatsapp.com notes")
+    assert "too narrow to search" in send(rt, "whatsapp", "Sam Lee") and moves(world) == []
+
+
+def test_a_web_apps_title_fallback_is_only_the_browsers_too(world, rt):
+    rt.set_level("free")
+    page, _ = whatsapp(world, person("Sam Lee"), open="Sam Lee", windowed=False)
+    world.window("0x1", "foot", "web.whatsapp.com")
+    send(rt, "whatsapp", "Sam Lee")
+    assert not [e for e in world.log if e[0] == "show"]
+
+
+@pytest.mark.parametrize("browser, cls", [("brave", "Brave-browser"), ("chrome", "google-chrome"), ("chromium", "chromium"),
+                                          ("helium", "helium"), ("edge", "microsoft-edge"), ("vivaldi", "Vivaldi-stable")])
+def test_each_browsers_window_class_holds_its_name(world, browser, cls):
+    world.window("0x1", "foot", "Inbox")
+    world.window("0x2", cls, "Inbox - Browser")
+    t = {"tab": 1, "title": "Inbox", "url": "https://x.example/", "window_type": "normal"}
+    assert chat._window_of(t, browser)["address"] == "0x2"
+
+
+def test_abu_says_which_browser_a_profile_is_in(world):
+    assert abu.browser_of(KEY) == "brave"
+
+
+
+# --- 22. telling apart who was asked for ----------------------------------------------------------------------
+
+@pytest.mark.parametrize("user", ["mira_b", "mira.b", "mira92"])
+@pytest.mark.parametrize("opened", [False, True])
+def test_a_username_beats_someone_displayed_as_that_very_string(world, rt, user, opened):
+    rt.set_level("free")
+    people = [(user, "stranger"), ("Mira", user)]
+    page, _ = discord(world, people=people, dms={"stranger"}, open=("dm", user, "stranger") if opened else None)
+    assert send(rt, "discord", user.upper()).startswith("sent:")
+    assert page.open == ("dm", "Mira", user) and page.sent == [("@Mira", "hello")]
+
+
+def test_a_plain_word_that_is_a_strangers_username_doesnt_beat_the_one_with_a_chat(world, rt):
+    rt.set_level("free")
+    page, _ = discord(world, people=[("Someone Else", "mira"), ("Mira", "mira_40512")], dms={"mira_40512"}, open=None)
+    send(rt, "discord", "mira")
+    assert page.open == ("dm", "Mira", "mira_40512")
+
+
+def test_an_open_dm_doesnt_settle_it_when_the_list_holds_two_of_that_name(world, rt):
+    rt.set_level("free")
+    page, _ = discord(world, people=MIRAS, dms={"mira_old", "mira7"}, open=("dm", "Mira", "mira_old"))
+    out = send(rt, "discord", "Mira")
+    assert out.startswith("error: several chats fit") and passed(out)[:2] == ["mira_old", "mira7"] and page.sent == []
+
+
+def test_a_group_chat_that_shows_up_on_the_second_search_is_not_passed_over(world, rt, monkeypatch):
+    rt.set_level("free")
+    page, _ = discord(world, people=MIRAS, dms={"mira_40512"}, open=("channel", "Chess", "general"))
+    real = page.input
+
+    def input_(kind, ref=None, **kw):
+        if ref == "e6":                                     # a group of that name is listed once on the DM page
+            page.groups = ["Mira"]
+        return real(kind, ref, **kw)
+
+    monkeypatch.setattr(page, "input", input_)
+    out = send(rt, "discord", "Mira")
+    assert out.startswith("error: several chats fit") and dm_clicks(world) == 1 and page.sent == []
+
+
+def test_a_long_display_name_never_cuts_off_the_username(world, rt):
+    name, user = "Mira Northern Lighthouse Keepers", "mira_northern_lighthouse_keepers"      # 32 each: Discord's most
+    discord(world, people=[(name, user), (name, "mira7")], dms={user}, open=None)
+    asked = json.loads(send(rt, "discord", name))
+    assert asked["ask_user"] == f"Send “hello” to Mira Northern Lighthouse… ({user}) on Discord?"
+    [done] = yes(rt)
+    assert done.say == f"Sent it to Mira Northern Lighthouse… ({user})."

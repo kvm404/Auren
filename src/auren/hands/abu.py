@@ -21,7 +21,7 @@ The same functions as browser.py (tools.py reaches them through web.py), on abu'
   after the last browser call, Auren ends the turn so abu lets go.
 - Page text is untrusted: the tools layer wraps results. abu's error messages never hold page text.
 - chat.py (WhatsApp and Discord in one step) works in these tabs through profiles(), tabs(), taken(), use() and
-  request(), so it shares this connection, these errors and the end of the turn.
+  request() (and browser_of() for its windows), so it shares this connection, these errors and the end of the turn.
 """
 
 from __future__ import annotations
@@ -388,6 +388,11 @@ def _pick(key: str, which, tabs: list[dict]) -> dict:
 def profiles() -> list[str]:
     """The connected browser profiles auren may work in, the preferred first. Starts nothing."""
     return [h.key for h in _connected(*_wanted(None))]
+
+
+def browser_of(key: str) -> str:
+    """Which browser a profile is in (brave, chrome, …): its windows' class holds that name."""
+    return _host(key).browser
 
 
 def tabs(key: str) -> list[dict]:
