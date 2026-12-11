@@ -298,6 +298,10 @@ class WhatsApp:
     def named(self, box: str) -> str:
         return box.removeprefix(self._BOX).removeprefix("group ")
 
+    def narrow(self, page: Page) -> bool:
+        """Too narrow to be of use: no search box, the chats shrunk to avatars."""
+        return self._search_box(page) is None
+
     def server_of(self, page: Page, box: str) -> str:
         return ""
 
@@ -410,7 +414,7 @@ class WhatsApp:
         return page, hit
 
     def _search_wider(self, where: Tab, said: str) -> tuple[Page, Hit]:
-        if not _make_room(where):
+        if not _widen(where):
             raise ChatError(NARROW)
         try:
             page, box = where.wait(self._search_box, STEP_WAIT)
@@ -484,6 +488,9 @@ class Discord:
 
     def named(self, box: str) -> str:
         return box.removeprefix("Message ").removeprefix("@")
+
+    def narrow(self, page: Page) -> bool:
+        return False
 
     def server_of(self, page: Page, box: str) -> str:
         """A channel's server, from the title "Discord | #general | Book Club" (its box doesn't say)."""
@@ -731,6 +738,7 @@ def _start(app: WhatsApp | Discord) -> Tab:
     apps = Profile().static()["apps"]
     if web := next((a for a in apps.get("webapps", []) if urlsplit(a.get("url", "")).netloc == app.host), None):
         desktop.hide_scratchpad()
+        desktop.make_room()
         # Not launch-or-focus: that takes any window with the app's name in its title for the app.
         desktop.spawn(["omarchy-launch-webapp", web["url"], *web.get("flags", [])])
         return _arrived(app)
@@ -816,7 +824,7 @@ def _window(where: Tab) -> dict | None:
     return None
 
 
-def _make_room(where: Tab) -> bool:
+def _widen(where: Tab) -> bool:
     """Give the tab's window the screen's width: a tiled window that shares its workspace goes to an empty one.
     The view stays where it is (show() goes there). False when nothing was moved."""
     try:
@@ -834,8 +842,11 @@ def _make_room(where: Tab) -> bool:
 
 
 def show(c: Chat) -> None:
-    """Bring the window with the chat to the front. A nicety: it never fails what was asked for."""
+    """Bring the window with the chat to the front, a narrow WhatsApp on a workspace of its own first (the user
+    could not use it as it is). A nicety: it never fails what was asked for."""
     try:
+        if c.app.narrow(c.page):
+            c.moved = _widen(c.where) or c.moved
         desktop.hide_scratchpad()
         if window := _window(c.where):
             desktop.show_window(window)
@@ -855,7 +866,7 @@ def look(app: str, to: str = "", server: str = "", show_it: bool = True) -> str:
         show(c)
     if not c.name:
         return (f"{c.app.name}'s recent chats, not everyone (to reach someone, pass their name as `to`):\n"
-                + safety.untrusted(c.app.listing(c.where, c.page), c.app.name))
+                + safety.untrusted(c.app.listing(c.where, c.page), c.app.name) + c.note)
     page = c.page
     if not c.app.latest(page):                      # they can arrive a moment after the box
         page, _ = c.where.wait(c.app.latest, STEP_WAIT / 2)

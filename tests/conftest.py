@@ -58,6 +58,14 @@ def _both_brains(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def _no_room_making(monkeypatch):
+    """Opening something in a test never looks at, or switches, the developer's workspaces. Tests of
+    desktop.make_room keep the real one from before this and fake Hyprland."""
+    from auren.hands import desktop
+    monkeypatch.setattr(desktop, "make_room", lambda: None)
+
+
+@pytest.fixture(autouse=True)
 def _no_judge(monkeypatch):
     """No real Claude Code judge starts in tests: with none, every message asks (test_judge covers it)."""
     from auren.brain import judge

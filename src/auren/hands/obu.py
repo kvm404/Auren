@@ -674,6 +674,8 @@ def open_in(kind: browsers.Kind, profile: Profile | None, url: str | None = None
         args.append(url)
     from . import desktop
     desktop.hide_scratchpad()
+    if url is None or not browsers.running(kind):       # else just a tab in the browser's window
+        desktop.make_room()
     desktop.spawn(args)
 
 

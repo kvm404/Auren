@@ -264,6 +264,7 @@ class Runtime:
                 outcomes.append(Outcome("", False, f"error: {e}"))
                 break
             with p.lock or contextlib.nullcontext(), self._as_call(sid, p.lock):
+                desktop.room_note()                    # one from before isn't this action's
                 try:
                     if s.cancelled:                    # stopped while waiting for the browser or the screen
                         raise PermissionError("the user cancelled this request")
@@ -274,8 +275,10 @@ class Runtime:
                     result = _run(p.run)
                 except _TARGET_ERRORS as e:
                     result = f"error: {e}"
-            ok = not _failed(result)
-            outcomes.append(Outcome(p.question, ok, result, p.say(result) if ok and p.say else None))
+                room = desktop.room_note()
+            ok = not _failed(result)                   # read before anything is added to it
+            result += room                             # a switched workspace is for the brain to tell
+            outcomes.append(Outcome(p.question, ok, result, p.say(result) if ok and p.say and not room else None))
             s.redeemed[token] = outcomes[-1]
             if not ok:
                 log.warning("approved action failed: %s %s", p.question[:200], result.splitlines()[0][:300])
@@ -312,6 +315,7 @@ class Runtime:
             return [f"error: {name} isn't available on this machine (see auren doctor)"]
         c = _Call(self, sid, t.lock)
         token = _call.set(c)
+        desktop.room_note()                         # one from before isn't this call's
         try:
             with t.lock or contextlib.nullcontext():
                 out = t.fn(**args)
@@ -327,6 +331,8 @@ class Runtime:
             log.warning("tool %s %s: %s", name, _loggable(args), first.splitlines()[0][:300])
         if not t.repeatable and not c.asked:
             s.acted = True
+        if isinstance(out, str):
+            out += desktop.room_note()              # a window went to an empty workspace: say so
         return out if isinstance(out, list) else [out]
 
     # --- socket ------------------------------------------------------------------------------
@@ -543,8 +549,8 @@ def system_info(what: str) -> str:
 
 @tool(repeatable=True)
 def launch_app(app: str, workspace: str = "", follow: bool = True) -> str:
-    """Open an installed app or web app by name (focuses it if already open). Optional workspace number:
-    the window is put there and the user's view goes with it. Use follow=False only when the user asks to
+    """Open an installed app or web app by name (focuses it if already open). Optional workspace number (or
+    "empty"): the window is put there and the user's view goes with it. Use follow=False only when the user asks to
     stay where they are ("but keep me here"). Says so if the app isn't installed."""
     return _run(desktop.launch_app, app, workspace or None, follow)
 
@@ -557,7 +563,7 @@ def focus_window(window: str) -> str:
 
 @tool(repeatable=True)
 def move_window(window: str, workspace: str, follow: bool = False) -> str:
-    """Move a window (app name or title words) to a workspace number (or 'scratchpad')."""
+    """Move a window (app name or title words) to a workspace number (or 'scratchpad', or 'empty')."""
     return _run(desktop.move_window, window, workspace, follow)
 
 

@@ -207,3 +207,227 @@ def test_the_launchers_flags_are_collected_with_its_address(tmp_path, monkeypatc
     assert web["WhatsApp"]["url"] == "https://web.whatsapp.com/" and web["WhatsApp"]["flags"] == ["--profile-directory=Default"]
     assert "flags" not in web["Music"]
     assert web["Plain"]["flags"] == ["--user-data-dir=/x"]
+
+
+# --- a new window doesn't go onto a full workspace ------------------------------------------------------------
+
+MAKE_ROOM = d.make_room           # the real one: conftest replaces it in every test
+EMPTY = 'hl.dsp.focus({ workspace = "empty" })'
+
+
+def _win(address, ws="2", cls="foot", title="shell", **more):
+    return {"address": address, "class": cls, "initialClass": cls, "title": title, "mapped": True, "floating": False,
+            "focusHistoryID": 3, "workspace": {"name": ws}, **more}
+
+
+class Hypr:
+    """Hyprland faked: what is open, which workspace is in front, and (in order) what was dispatched and started."""
+
+    def __init__(self, monkeypatch, *windows, special="", running=()):
+        self.windows, self.log, self.running = list(windows), [], set(running)
+        monkeypatch.setattr(d, "make_room", MAKE_ROOM)
+        monkeypatch.setattr(d, "windows", lambda: list(self.windows))
+        monkeypatch.setattr(d, "monitors", lambda: [{"focused": False, "activeWorkspace": {"name": "7"}},
+                                                    {"focused": True, "activeWorkspace": {"name": "2"},
+                                                     "specialWorkspace": {"name": special}}])
+        monkeypatch.setattr(d, "dispatch", lambda lua: self.log.append(lua))
+        monkeypatch.setattr(d, "hide_scratchpad", lambda: False)
+        monkeypatch.setattr(d, "spawn", lambda cmd: self.log.append(cmd[0]))
+        monkeypatch.setattr(d.time, "sleep", lambda s: None)
+        from auren.hands import browsers
+        monkeypatch.setattr(browsers, "running", lambda kind: kind.key in self.running)
+        monkeypatch.setattr(browsers, "default_kind", lambda: browsers.BY_KEY["brave"])
+        monkeypatch.setattr(browsers, "command", lambda kind: kind.key)
+        d.room_note()
+
+
+FULL = (_win("0xa"), _win("0xb"))
+
+
+@pytest.mark.parametrize("windows, switches", [
+    ((), False),
+    ((_win("0xa"),), False),
+    (FULL, True),
+    ((*FULL, _win("0xc")), True),
+    ((_win("0xa"), _win("0xb", floating=True)), False),           # a floating window takes no tile
+    ((_win("0xa"), _win("0xb", mapped=False)), False),
+    ((_win("0xa"), _win("0xb", ws="3")), False),                  # another workspace
+    ((_win("0xa", ws="7"), _win("0xb", ws="7")), False),          # another monitor's, not the focused one
+])
+def test_only_a_workspace_with_two_tiled_windows_is_full(monkeypatch, windows, switches):
+    h = Hypr(monkeypatch, *windows)
+    d.make_room()
+    assert h.log == ([EMPTY] if switches else [])
+    assert d.room_note() == ("\n(the workspace was full, so it's on an empty one)" if switches else "")
+    assert d.room_note() == ""                                    # said once
+
+
+def test_with_the_scratchpad_showing_nothing_is_switched(monkeypatch):
+    h = Hypr(monkeypatch, *FULL, special="special:scratchpad")    # the window would open in the scratchpad
+    d.make_room()
+    assert h.log == []
+
+
+def test_a_hyprland_that_cant_be_asked_switches_nothing_and_fails_nothing(monkeypatch):
+    Hypr(monkeypatch, *FULL)
+    monkeypatch.setattr(d, "monitors", lambda: (_ for _ in ()).throw(d.DesktopError("no hyprland")))
+    d.make_room()
+    assert d.room_note() == ""
+
+
+def test_on_a_mac_there_are_no_workspaces_to_switch(monkeypatch):
+    h = Hypr(monkeypatch, *FULL)
+    monkeypatch.setattr(d.sys, "platform", "darwin")
+    d.make_room()
+    assert h.log == []
+
+
+APPS = {"apps": [{"name": "Obsidian", "id": "md.obsidian.Obsidian"}],
+        "webapps": [{"name": "WhatsApp", "id": "WhatsApp", "url": "https://web.whatsapp.com/"},
+                    {"name": "YT Music", "id": "YT Music", "url": "https://music.youtube.com/"}],
+        "tuis": [{"name": "Btop", "id": "btop", "command": "btop"}]}
+
+
+def _apps(monkeypatch):
+    monkeypatch.setattr(d, "Profile", lambda: type("P", (), {"static": lambda self: {"apps": APPS, "defaults": {}}})())
+
+
+@pytest.mark.parametrize("app, launcher", [("obsidian", "omarchy-launch-or-focus"),
+                                           ("whatsapp", "omarchy-launch-or-focus-webapp"),
+                                           ("btop", "omarchy-launch-or-focus-tui")])
+def test_launching_on_a_full_workspace_switches_first_then_starts_the_app(monkeypatch, app, launcher):
+    _apps(monkeypatch)
+    h = Hypr(monkeypatch, *FULL)
+    d.launch_app(app)
+    assert h.log == [EMPTY, launcher]
+
+
+@pytest.mark.parametrize("app, window", [
+    ("obsidian", _win("0xc", cls="obsidian")),
+    ("obsidian", _win("0xc", cls="x", title="notes - Obsidian")),          # launch-or-focus takes the title too
+    ("whatsapp", _win("0xc", ws="3", cls="brave-web.whatsapp.com__-Default", title="(2) chats")),
+    ("btop", _win("0xc", cls="org.omarchy.btop")),
+    ("yt music", _win("0xc", cls="brave-music.youtube.com__-Default", title="My songs")),   # only the class tells
+])
+def test_an_app_that_is_open_already_is_only_focused(monkeypatch, app, window):
+    _apps(monkeypatch)
+    h = Hypr(monkeypatch, *FULL, window)
+    d.launch_app(app)
+    assert EMPTY not in h.log
+
+
+def test_a_named_workspace_is_used_as_before(monkeypatch):
+    _apps(monkeypatch)
+    h = Hypr(monkeypatch, *FULL)
+    monkeypatch.setattr(d, "_wait_new_window", lambda before: _win("0xn"))
+    d.launch_app("obsidian", "3")
+    assert h.log == ["omarchy-launch-or-focus", 'hl.dsp.window.move({ workspace = "3", follow = true, window = "address:0xn" })']
+
+
+@pytest.mark.parametrize("said", ["empty", "an empty workspace", "Empty Workspace", "a new workspace"])
+def test_an_empty_workspace_can_be_named(monkeypatch, said):
+    _apps(monkeypatch)
+    h = Hypr(monkeypatch, _win("0xc", cls="obsidian"))
+    monkeypatch.setattr(d, "_wait_new_window", lambda before: _win("0xn"))
+    d.launch_app("obsidian", said)
+    d.move_window("obsidian", said)
+    assert [x for x in h.log if "window.move" in x] == [
+        'hl.dsp.window.move({ workspace = "empty", follow = true, window = "address:0xn" })',
+        'hl.dsp.window.move({ workspace = "empty", follow = false, window = "address:0xc" })']
+
+
+@pytest.mark.parametrize("args, running, switches", [
+    ({"app_mode": True}, ("brave",), True),              # a web-app window is always a new one
+    ({"app_mode": True, "browser": "brave"}, ("brave",), True),
+    ({}, (), True),                                      # a closed browser opens a window
+    ({}, ("brave",), False),                             # a running one a tab
+    ({"browser": "chrome"}, ("brave",), True),
+    ({"browser": "brave"}, ("brave",), False),
+])
+def test_opening_an_address_switches_only_when_a_window_is_sure_to_appear(monkeypatch, args, running, switches):
+    h = Hypr(monkeypatch, *FULL, running=running)
+    d.open_url("example.com", **args)
+    assert (h.log[0] == EMPTY) is switches
+
+
+def test_with_a_default_browser_auren_doesnt_know_a_tab_is_assumed(monkeypatch):
+    from auren.hands import browsers
+    h = Hypr(monkeypatch, *FULL)
+    monkeypatch.setattr(browsers, "default_kind", lambda: None)       # Firefox, say: can't tell if it runs
+    d.open_url("example.com")
+    assert EMPTY not in h.log
+
+
+def test_opening_a_file_never_switches(monkeypatch, tmp_path):
+    h = Hypr(monkeypatch, *FULL)
+    d.open_path(str(tmp_path))
+    assert h.log == ["xdg-open"]
+
+
+@pytest.mark.parametrize("url, running, switches", [(None, ("brave",), True), (None, (), True),
+                                                     ("https://x.example/", ("brave",), False),
+                                                     ("https://x.example/", (), True)])
+def test_the_browser_auren_starts_for_its_tools_gets_room_too(monkeypatch, url, running, switches):
+    from auren.hands import browsers, obu
+    h = Hypr(monkeypatch, *FULL, running=running)
+    monkeypatch.setattr(obu.shutil, "which", lambda cmd: None)
+    obu.open_in(browsers.BY_KEY["brave"], None, url)
+    assert h.log == ([EMPTY, "brave"] if switches else ["brave"])
+
+
+def test_a_new_terminal_window_gets_room(monkeypatch, tmp_path):
+    from auren import integrations
+    from auren.hands import herdr
+    h = Hypr(monkeypatch, *FULL)
+    monkeypatch.setattr(integrations, "agent_installed", lambda kind: True)
+    monkeypatch.setattr(herdr, "trust_folder", lambda kind, path: None)
+    d.start_in_terminal("claude", str(tmp_path))
+    assert h.log == [EMPTY, "omarchy-launch-terminal"]
+
+
+def test_herdrs_window_and_the_herdr_apps_get_room_when_they_are_opened(monkeypatch):
+    h = Hypr(monkeypatch, *FULL)
+    monkeypatch.setattr(d, "herdr_is_open", lambda: True)
+    d.open_herdr(timeout=0)
+    d.open_herdr_app()
+    assert h.log[:2] == [EMPTY, "omarchy-launch-terminal"] and h.log[2] == EMPTY and h.log[3] in ("uwsm-app", "systemd-run")
+
+
+def test_spotifys_windows_get_room_too(monkeypatch):
+    from auren.hands import spotify
+    h = Hypr(monkeypatch, *FULL)
+    monkeypatch.setattr(spotify, "_entries", lambda: ({"id": "spotify"}, {"url": "https://open.spotify.com/"}))
+    spotify._start_app()
+    monkeypatch.setattr(spotify.time, "sleep", lambda s: None)
+    with pytest.raises(spotify.SpotifyError):
+        spotify._web_open()
+    assert h.log == [EMPTY, "uwsm-app", EMPTY, "omarchy-launch-webapp"]
+
+
+def test_a_tools_result_says_the_window_went_to_an_empty_workspace(monkeypatch, tmp_path):
+    from auren import tools
+    _apps(monkeypatch)
+    Hypr(monkeypatch, *FULL)
+    rt = tools.Runtime(tmp_path / "t.sock")
+    rt.new_turn("daemon")
+    out = rt.call("daemon", "launch_app", {"app": "obsidian"})[0]
+    assert out == "opened Obsidian\n(the workspace was full, so it's on an empty one)"
+    assert "empty" not in rt.call("daemon", "open_path", {"path": str(tmp_path)})[0]
+
+
+def test_an_approved_action_that_switched_says_so_to_the_brain(monkeypatch, tmp_path):
+    from auren import tools
+    Hypr(monkeypatch, *FULL)
+    rt = tools.Runtime(tmp_path / "t.sock")
+    rt.new_turn("daemon")
+    rt.confirmations.request("daemon", 1, "Open it?", lambda: (d.make_room(), '{"exit_code": 1}')[1],
+                             kinds={"window"}, say=lambda r: "Done.")
+    rt.confirmations.request("daemon", 1, "Open that too?", lambda: (d.make_room(), "opened")[1], kinds={"window"},
+                             say=lambda r: "Done.")
+    rt.new_turn("daemon", same_task=True)
+    [failed] = rt.answer("daemon", True)
+    assert not failed.ok and "on an empty one" in failed.result           # still read as the failure it is
+    rt.confirmations.request("daemon", 2, "Open it?", lambda: (d.make_room(), "opened")[1], say=lambda r: "Done.")
+    rt.new_turn("daemon", same_task=True)
+    [done] = rt.answer("daemon", True)
+    assert done.ok and "on an empty one" in done.result and done.say is None

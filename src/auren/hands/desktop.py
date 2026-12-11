@@ -23,8 +23,10 @@ import shutil
 import subprocess
 import sys
 import time
+from contextvars import ContextVar
 from datetime import datetime
 from pathlib import Path
+from urllib.parse import urlsplit
 
 from .. import notice
 from ..profile import Profile
@@ -92,6 +94,36 @@ def hide_scratchpad() -> bool:
         time.sleep(0.15)
         return True
     return False
+
+
+# --- room for a new window --------------------------------------------------------
+
+ROOM_MADE = "(the workspace was full, so it's on an empty one)"
+_room: ContextVar[bool] = ContextVar("auren_room", default=False)      # make_room switched, and it isn't said yet
+
+
+def make_room() -> None:
+    """Called just before Auren opens a window it knows will be new, with no workspace named: on a workspace that
+    already holds two tiled windows, switch to an empty one, so the window opens there."""
+    if sys.platform == "darwin":
+        return
+    try:
+        if _showing_special():          # the window would open in the scratchpad, wherever the view went
+            return
+        here = next(m for m in monitors() if m.get("focused"))["activeWorkspace"]["name"]
+        if sum(w.get("mapped", True) and not w.get("floating") and w["workspace"]["name"] == here for w in windows()) < 2:
+            return
+        dispatch('hl.dsp.focus({ workspace = "empty" })')
+    except Exception:  # noqa: BLE001 - a nicety: the window then opens where the user is
+        return
+    _room.set(True)
+
+
+def room_note() -> str:
+    """What to add to a tool's result if make_room() switched since this was last asked, else ""."""
+    made = _room.get()
+    _room.set(False)
+    return f"\n{ROOM_MADE}" if made else ""
 
 
 # --- herdr's window ----------------------------------------------------------------
@@ -162,6 +194,7 @@ def open_herdr(timeout: float = 8) -> dict | None:
     The new window is told apart by its address, which works even when the terminal runs all its
     windows in one process."""
     hide_scratchpad()
+    make_room()
     before = {w["address"] for w in windows()}
     spawn(["omarchy-launch-terminal", "herdr"])
     end = time.time() + timeout
@@ -197,6 +230,7 @@ def open_herdr_app() -> None:
     """Start the Herdr app's window on the user's workspace, in a scope of its own (uwsm-app), so restarting
     auren.service doesn't close it."""
     hide_scratchpad()
+    make_room()
     spawn(["uwsm-app", "--", "herdr-app"] if shutil.which("uwsm-app")
           else ["systemd-run", "--user", "--scope", "herdr-app"])
 
@@ -211,6 +245,7 @@ def terminal_run(command: str, folder: str | Path = "~", title: str = "") -> str
     """Open a new terminal window running `command` (a shell line) in `folder`, as Omarchy's Super+Return
     does: omarchy-launch-terminal starts it in a scope of its own (uwsm-app), so restarting auren.service
     doesn't close it. The window closes when the command ends. title: macOS only."""
+    make_room()
     spawn(["omarchy-launch-terminal", f"--dir={Path(str(folder)).expanduser()}", "-e", "sh", "-c", command])
     return "terminal"
 
@@ -286,11 +321,18 @@ def focus_window(window: str) -> str:
     return f"focused {_describe(w)}"
 
 
+def _workspace(said: str | int) -> str:
+    """The workspace as Hyprland names it, from how it was said ("workspace 3", "an empty workspace")."""
+    ws = str(said).strip().lower().replace("workspace", "").strip()
+    if re.fullmatch(r"(an? |the )?(empty|new)( one)?", ws):
+        return "empty"
+    return {"scratchpad": "special:scratchpad"}.get(ws, ws)
+
+
 def move_window(window: str | dict, workspace: str | int, follow: bool = False) -> str:
     """window: words to find it by, or the window itself."""
     w = window if isinstance(window, dict) else find_window(window)
-    ws = str(workspace).strip().lower().replace("workspace", "").strip()
-    ws = {"scratchpad": "special:scratchpad"}.get(ws, ws)
+    ws = _workspace(workspace)
     dispatch(f"hl.dsp.window.move({{ workspace = {_lua(ws)}, follow = {'true' if follow else 'false'}, "
              f"window = {_lua('address:' + w['address'])} }})")
     return f"moved {w.get('class')} to workspace {ws}"
@@ -366,12 +408,32 @@ def _wait_new_window(before: set[str], timeout: float = 15) -> dict | None:
     return None
 
 
+def _is_open(a: dict, wins: list[dict]) -> bool:
+    """Would the launcher only focus a window? The match omarchy-launch-or-focus makes (the pattern as a word in a
+    window's class or title), and a web app also by its window's class ("…-web.whatsapp.com__-Default")."""
+    if a["kind"] == "webapp":
+        pattern, web = a["name"], f"-{urlsplit(a['url']).netloc}__"
+    elif a["kind"] == "tui":
+        pattern, web = f"org.omarchy.{Path(a['command'].split()[0]).name}", ""
+    else:
+        pattern, web = a.get("wmclass") or a["name"].split()[0], ""
+    try:
+        word = re.compile(rf"\b{pattern}\b", re.I)
+    except re.error:
+        return False
+    return any(word.search(w.get("class") or "") or word.search(w.get("title") or "")
+               or bool(web) and web in (w.get("class") or "") for w in wins)
+
+
 def launch_app(app: str, workspace: str | int | None = None, follow: bool = True) -> str:
     """Open an app (or focus it if it's already open). With a workspace, the window is moved there
     (and the view follows it unless follow=False)."""
     a = find_app(app)
     hide_scratchpad()
-    before = {w["address"] for w in windows()}
+    wins = windows()
+    before = {w["address"] for w in wins}
+    if workspace is None and not _is_open(a, wins):
+        make_room()
     if a["kind"] == "webapp":
         spawn(["omarchy-launch-or-focus-webapp", a["name"], a["url"], *a.get("flags", [])])
     elif a["kind"] == "tui":
@@ -387,7 +449,7 @@ def launch_app(app: str, workspace: str | int | None = None, follow: bool = True
                 w = find_window(a.get("wmclass") or a["name"])
             except DesktopError:
                 return msg + f" (couldn't find its window to move to workspace {workspace})"
-        dispatch(f"hl.dsp.window.move({{ workspace = {_lua(str(workspace))}, follow = {'true' if follow else 'false'}, "
+        dispatch(f"hl.dsp.window.move({{ workspace = {_lua(_workspace(workspace))}, follow = {'true' if follow else 'false'}, "
                  f"window = {_lua('address:' + w['address'])} }})")
         msg += f" on workspace {workspace}"
     return msg
@@ -407,8 +469,12 @@ def open_url(url: str, app_mode: bool = False, browser: str = "") -> str:
         exe = browsers.command(kind)
         if exe is None:
             raise DesktopError(f"{kind.name} is not installed")
+        if app_mode or not browsers.running(kind):       # a running browser only gets a tab
+            make_room()
         spawn(["uwsm-app", "--", exe, *([f"--app={url}"] if app_mode else [url])])
         return f"opened {url} in {browser}"
+    if app_mode or (kind := browsers.default_kind()) is not None and not browsers.running(kind):
+        make_room()
     spawn(["omarchy-launch-webapp" if app_mode else "omarchy-launch-browser", url])
     return f"opened {url}"
 
