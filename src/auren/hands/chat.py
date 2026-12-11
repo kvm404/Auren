@@ -173,6 +173,7 @@ def _fit(lines: list[str]) -> list[str]:
 _ARTICLES = {"the", "a", "an", "my", "our"}
 _KINDS = {"group", "chat", "channel", "dm", "conversation", "server"}
 _ME = {"me", "myself", "self", "my chat", "my own chat", "own chat", "self chat", "note to self", "message yourself"}
+_HANDLE = re.compile(r"[_.\d]")     # in what was asked: a username, not a name anyone says
 
 
 def _words(s: str) -> list[str]:
@@ -225,9 +226,14 @@ class Hit:
     strict: bool = False            # a group named by its members: one member's name doesn't mean the group
     again: str = ""                 # what to pass to get exactly this one: to="…" (and server="…")
     moved: bool = False             # its window was moved to its own workspace to search it
+    username: str = ""              # Discord: a person's
+    chats: bool = False             # the user has a direct message chat with them
+    picked: bool = False            # taken for being the only one of that name the user has a chat with
 
 
 def _score(said: str, hit: Hit) -> int:
+    if _HANDLE.search(said) and said.strip().casefold() == hit.username.casefold():
+        return 7                    # a username is one person's, a display name anyone's
     best = max(_rank(said, n) for n in hit.names)
     return best if best >= 3 or not hit.strict else 0
 
@@ -241,7 +247,18 @@ def _to(name: str) -> str:
 
 
 def _choices(hits: list[Hit]) -> str:
-    return _listed([f"{h.again}  (listed as: {h.shown})" for h in hits])
+    """What to pass back for each, six at most (put those the user has a chat with first)."""
+    lines = [f"{h.again}  (listed as: {h.shown})" + ("  [you have a chat with them]" if h.chats else "") for h in hits[:6]]
+    if len(hits) > 6:
+        lines.append(f"and {len(hits) - 6} more")
+    return _listed(lines)
+
+
+def _tied(said: str, hits: list[Hit]) -> list[Hit]:
+    """The hits that fit best, when more than one does."""
+    best = max((_score(said, h) for h in hits), default=0)
+    fits = [h for h in hits if best and _score(said, h) == best]
+    return fits if len(fits) > 1 else []
 
 
 def _pick(said: str, hits: list[Hit], others: list[str] = ()) -> Hit:
@@ -513,7 +530,12 @@ class Discord:
         mark, want = _mark(said)
         for box in reversed(self.boxes(page)):
             shown_mark, name = _mark(box.name.removeprefix("Message "))
-            if (mark and mark != shown_mark) or _rank(want, name) < 3:
+            # A person or group only by the very name: "sam.lee" isn't an open "Sam Lee". When unsure, search.
+            if (mark and mark != shown_mark) or _rank(want, name) < (3 if shown_mark == "#" else 6):
+                continue
+            # The box only shows a display name: it can't prove a username, nor which of two chats of that name.
+            if shown_mark == "@" and (_HANDLE.search(want)
+                                      or sum(n.casefold() == name.casefold() for n, *_ in self._dm_entries(page)) > 1):
                 continue
             at = self.server_of(page, box.name)
             # Many servers have a #general and its box says nothing of which: a channel is only taken as open
@@ -545,7 +567,8 @@ class Discord:
         parts = base.split(", ")
         if kinds := [i for i, p in enumerate(parts[1:-1], 1) if p in ("User", "Bot")]:      # a person: name, kind, username
             names = tuple(p for i, p in enumerate(parts) if i not in kinds)                 # the kind is no name
-            return Hit(option.name, names, tuple(f"Message @{p}" for p in names), option.ref, again=_to(names[-1]))
+            return Hit(option.name, names, tuple(f"Message @{p}" for p in names), option.ref, again=_to(names[-1]),
+                       username=names[-1])
         return Hit(option.name, (base,), (f"Message @{base}", f"Message {base}"), option.ref, strict=len(parts) > 1,
                    again=_to(base))
 
@@ -560,16 +583,8 @@ class Discord:
         else:
             queries = [f"@{typed}"]
         try:
-            if self._switcher(page) is None:
-                where.act("press", keys="Control+K")
-                page, _ = where.wait(lambda p: self._switcher(p) is not None, STEP_WAIT)
             for query in queries:
-                i = self._switcher(page)
-                combo = next((n for n in _under(page.nodes, i) if n.role == "combobox"), None) if i is not None else None
-                if combo is None:
-                    raise ChatError(f"couldn't open Discord's quick switcher: {ELSEWHERE}")
-                where.act("type", ref=combo.ref, text=query, replace=True)
-                page, hits = where.settled(lambda p, mark=query[0]: self._options(p, mark))
+                page, hits = self._ask_switcher(where, page, query)
                 there = hits
                 if server:
                     best = max((_rank(server, h.server) for h in hits), default=0)
@@ -579,6 +594,7 @@ class Discord:
             if server and hits and not there:
                 raise ChatError(f"no channel like that in a server called “{server}”, so none was opened. There are:\n"
                                 + _choices(hits))
+            page, there = self._prefer_chats(where, page, queries[0], want, there)
             try:
                 hit = _pick(want, there)
             except ChatError as e:
@@ -594,6 +610,56 @@ class Discord:
             self._close(where)
             raise
         return page, hit
+
+    def _ask_switcher(self, where: Tab, page: Page, query: str) -> tuple[Page, list[Hit]]:
+        """Type a query into the quick switcher, opening it if needed, and give what it lists."""
+        if self._switcher(page) is None:
+            where.act("press", keys="Control+K")
+            page, _ = where.wait(lambda p: self._switcher(p) is not None, STEP_WAIT)
+        i = self._switcher(page)
+        combo = next((n for n in _under(page.nodes, i) if n.role == "combobox"), None) if i is not None else None
+        if combo is None:
+            raise ChatError(f"couldn't open Discord's quick switcher: {ELSEWHERE}")
+        where.act("type", ref=combo.ref, text=query, replace=True)
+        return where.settled(lambda p: self._options(p, query[0]))
+
+    def _prefer_chats(self, where: Tab, page: Page, query: str, want: str, hits: list[Hit]) -> tuple[Page, list[Hit]]:
+        """Several people fit equally (half a server can be called the same). The user means one they talk with, and
+        the direct message list says who: exactly one such is taken. Else they are asked, those listed first."""
+        tied = _tied(want, hits)
+        # Only between people (channels have no username); a group chat among them isn't Auren's to pass over.
+        if not tied or not all(h.username for h in tied):
+            return page, hits
+        users = self._dm_users(page)
+        if not users:                                           # not the DM page behind the switcher: go there
+            self._close(where)
+            users = self._visit_dms(where)
+            if not users:
+                return page, hits
+            page, hits = self._ask_switcher(where, where.read(), query)
+            tied = _tied(want, hits)
+            if not all(h.username for h in tied):               # the same goes for what it lists now
+                return page, hits
+        theirs = [h for h in tied if h.username in users]
+        for h in theirs:
+            h.chats = True
+        if len(theirs) == 1:
+            theirs[0].picked = True
+            return page, theirs
+        return page, theirs + [h for h in hits if h not in theirs]
+
+    def _visit_dms(self, where: Tab) -> set[str]:
+        """Show the direct message page and give the usernames in its list (empty if that can't be done)."""
+        with contextlib.suppress(BrowserError):
+            page = where.read()
+            bar = _find(page.nodes, "navigation", "Servers sidebar")
+            inside = _under(page.nodes, bar) if bar is not None else []
+            i = _find(inside, "clickable", r"(.*, )?Direct Messages")
+            if i is not None:
+                _go(where, "click", ref=inside[i].ref)
+                _, users = where.wait(self._dm_users, STEP_WAIT / 2)
+                return users
+        return set()
 
     def _close(self, where: Tab) -> None:
         """Never leave the switcher open. Escape can take two presses."""
@@ -637,24 +703,36 @@ class Discord:
             out.append(f"{len(out) + 1}. {label}" + (f" ({marks})" if marks else ""))
         return out
 
-    def _dms(self, page: Page) -> list[str]:
-        """The direct messages list (`link "Mira (direct message), unread"`, its avatar `image "mira_40512, online"`):
-        unread first, 30 at most, each with its username and its place from the top ("he's the second one")."""
+    def _dm_entries(self, page: Page) -> list[tuple[str, str, bool, bool]]:
+        """(name, username, unread, is a group) of each chat in the direct message list, top first: `link "Mira
+        (direct message), unread"`, its avatar `image "mira_40512, online"`."""
         i = _find(page.nodes, "list", "Direct Messages")
         inside = _under(page.nodes, i) if i is not None else []
-        found = []
+        out = []
         for j, n in enumerate(inside):
-            if n.role != "link" or not (m := re.match(r"(.+?) \((?:direct|group)[^()]*\)(.*)$", n.name, re.I)):
+            if n.role != "link" or not (m := re.match(r"(.+?) \((direct|group)[^()]*\)(.*)$", n.name, re.I)):
                 continue
             avatar = next((x.name.split(",")[0] for x in _under(inside, j) if x.role in ("image", "img")), "")
-            user = f" ({avatar})" if re.fullmatch(r"[a-z0-9._]{2,32}", avatar) else ""
-            unread = "unread" in m[2].lower()
-            found.append((not unread, len(found) + 1, f"{m[1]}{user}" + (", unread" if unread else "")))
+            user = avatar if re.fullmatch(r"[a-z0-9._]{2,32}", avatar) else ""
+            out.append((m[1], user, "unread" in m[3].lower(), m[2].lower() == "group"))
+        return out
+
+    def _dm_users(self, page: Page) -> set[str]:
+        return {user for _, user, _, group in self._dm_entries(page) if user and not group}
+
+    def _dms(self, page: Page) -> list[str]:
+        """The direct message list for the user: unread first, 30 at most, each with its username and its place from
+        the top ("he's the second one")."""
+        found = [(not unread, place, name + (f" ({user})" if user else "") + (", unread" if unread else ""))
+                 for place, (name, user, unread, _) in enumerate(self._dm_entries(page), 1)]
         return [f"#{place} {text}" for _, place, text in sorted(found)[:30]]
 
     def listing(self, where: Tab, page: Page) -> str:
         out = ["Servers and folders, in sidebar order:", *self._servers(page)]
-        if urlsplit(page.url).path.startswith("/channels/@me") and (dms := self._dms(page)):
+        on_dms = urlsplit(page.url).path.startswith("/channels/@me")
+        if on_dms and not self._dm_entries(page):           # right after a start the list comes a moment later
+            page, _ = where.wait(self._dm_entries, STEP_WAIT / 2)
+        if on_dms and (dms := self._dms(page)):
             out += ["Direct messages, unread first (#n is its place in the user's list from the top; to open one, pass the "
                     "username as `to`):", *dms]
         return "\n".join(_fit(out))
@@ -675,6 +753,8 @@ class Chat:
     server: str = ""
     own: bool = False
     moved: bool = False     # its window was moved to its own workspace: said with every result
+    username: str = ""      # Discord: the person's, to open exactly them again
+    picked: bool = False    # one of several of that name, or asked for by username: say which
 
     @property
     def note(self) -> str:
@@ -689,6 +769,10 @@ class Chat:
         """Who it goes to, for the user."""
         if self.own:
             return "yourself"
+        if self.picked:
+            room = 57 - len(self.username)      # chat_send cuts at 60: shorten the name, never the username
+            name = self.name if len(self.name) <= room else self.name[:room - 1] + "…"
+            return f"{name} ({self.username})"
         return f"{self.name} in {self.server}" if self.server else self.name
 
 
@@ -794,14 +878,18 @@ def open_chat(app: str, to: str = "", server: str = "") -> Chat:
     if hit is None:
         page, hit = a.search(where, page, to, server)
     box = a.shows(page, hit).name
-    return Chat(a, where, page, a.named(box), box, a.server_of(page, box), hit.own, hit.moved)
+    return Chat(a, where, page, a.named(box), box, a.server_of(page, box), own=hit.own, moved=hit.moved,
+                username=hit.username,
+                picked=hit.picked or hit.username.casefold() == to.lstrip("@").casefold() != "")
 
 
-def _window_of(t: dict) -> dict | None:
-    """The Hyprland window showing that tab: a web app's by its class (then title), a browser's by its title."""
+def _window_of(t: dict, browser: str) -> dict | None:
+    """The Hyprland window showing that tab: a web app's by its class (then title), a browser's by its title. By
+    title only that browser's windows count: a terminal titled like the tab is never touched."""
     title = t.get("title") or ""
     windows = [w for w in desktop.windows() if w.get("mapped", True)]
-    by_title = [w for w in windows if title and (w.get("title") or "").startswith(title)]
+    by_title = [w for w in windows if title and (w.get("title") or "").startswith(title)
+                and browser in (w.get("class") or "").lower()]
     if t.get("window_type") == "app":
         mark = f"-{urlsplit(t.get('url') or '').netloc}__"
         hits = [w for w in windows if mark in (w.get("class") or "")] or by_title
@@ -818,7 +906,7 @@ def _window(where: Tab) -> dict | None:
     if t.get("window_type") != "app":
         where.ask("tabs.activate")
     for _ in range(3):                              # the window's title follows the tab a moment later
-        if window := _window_of(t):
+        if window := _window_of(t, abu.browser_of(where.key)):
             return window
         time.sleep(POLL)
     return None
@@ -875,6 +963,7 @@ def look(app: str, to: str = "", server: str = "", show_it: bool = True) -> str:
         raise ChatError(f"{c.app.name} moved on to something else while auren was reading: try again")
     messages = _fit([n.line for n in reversed(c.app.latest(page))])[::-1]
     lines = [f"Chat: {c.name}", *([f"Server: {c.server}"] if c.server else []),
+             *([f"Username: {c.username}"] if c.picked else []),
              *(['(the user\'s own chat: to="me")'] if c.own else []),
              "Latest messages, oldest first:", *(messages or ["(none shown)"]), box.line.strip()]
     return (f"{c.app.name}: that chat is open. chat_send takes the same name as `to`. To reply to a message, react "
@@ -948,7 +1037,7 @@ def send(c: Chat, text: str, replace_draft: bool = False, page: Page | None = No
     if page is None:
         page = c.where.read()
         if c.app.box_of(page, c) is None:
-            page, hit = c.app.search(c.where, page, "me" if c.own else c.name, c.server)
+            page, hit = c.app.search(c.where, page, "me" if c.own else c.username or c.name, c.server)
             c.moved = c.moved or hit.moved
         check(c, text, replace_draft, page)
     box = c.app.box_of(page, c)

@@ -93,3 +93,4 @@ as `treeitem`, and abu's link lines end in `→ "address"`.
 - A non-own chat whose name holds me, myself, yourself or self is never described to the judge as the user's own, so at Auto it asks the user.
 - The Discord DM list (names and usernames) is only read when Discord is on the direct-messages page.
 - Making room for a narrow WhatsApp window moves the whole window: for an ordinary tab, the user's browser window with all its tabs.
+- Discord's direct-message list only draws the chats in view: of two same-named contacts, one far down the list isn't seen, and the one in view is taken (the question names the username).
