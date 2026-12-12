@@ -1,10 +1,11 @@
 """The daemon reads a plain yes or no itself: no brain turn, and only for what was asked last."""
 
 import asyncio
+import time
 from pathlib import Path
 
 from auren import daemon, settings
-from auren.tools import Runtime
+from auren.tools import TOOLS, Runtime, Tool
 
 SESSION = daemon.SESSION
 
@@ -390,3 +391,34 @@ def test_fresh_while_someone_talks_keeps_the_listen_going(tmp_path):
 
     d = _run(tmp_path, scenario)
     assert d.during == "listening" and d.brain.forgot == 2 and d.state == "idle"
+
+
+def test_a_request_keeps_how_long_each_tool_call_took_in_its_history_record(tmp_path, monkeypatch):
+    """think_s less these is the model's share; a request with no tool calls has no steps."""
+    def step(seconds):
+        return lambda: time.sleep(seconds) or "ok"
+
+    monkeypatch.setitem(TOOLS, "step_one", Tool(step(0.03), True))
+    monkeypatch.setitem(TOOLS, "step_two", Tool(step(0.02), True))
+    calls = ["step_one", "step_two", "step_one"]
+
+    async def scenario(d):
+        def ask(text):
+            while calls:
+                name = calls.pop(0)
+                d.tools.call(SESSION, name, {})
+                yield ("tool", name, {})
+            yield ("say", "done")
+
+        d.brain.ask = ask
+        await d.respond("do it twice over", source="voice", heard_s=0.4)
+        await d.respond("what time is it", source="voice")
+
+    d = _run(tmp_path, scenario)
+    with_tools, without = d.history
+    steps = with_tools["steps"]
+    assert [name for name, _ in steps] == ["step_one", "step_two", "step_one"]
+    assert steps[0][1] >= 0.03 and steps[1][1] >= 0.02 and all(sec == round(sec, 2) for _, sec in steps)
+    assert sum(sec for _, sec in steps) <= with_tools["think_s"]
+    assert with_tools["tools"] == ["step_one", "step_two", "step_one"] and with_tools["brain"] == "claude"
+    assert "steps" not in without and without["tools"] == []

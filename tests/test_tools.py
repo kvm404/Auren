@@ -2,6 +2,7 @@
 
 import json
 import os
+import time
 
 import pytest
 
@@ -168,6 +169,57 @@ def test_cancel_refuses_further_tools_until_the_next_message(rt, monkeypatch):
     assert "cancelled" in _ask(rt, "system_info", what="battery")
     rt.new_turn("daemon")
     assert _ask(rt, "system_info", what="battery") == "battery 80%"
+
+
+def test_each_tool_call_is_timed_in_order_failures_too_and_reading_clears_it(rt, monkeypatch):
+    def slow(ms: int = 20) -> str:
+        time.sleep(ms / 1000)
+        return "ok"
+
+    def broken() -> str:
+        raise RuntimeError("boom")
+
+    monkeypatch.setitem(tools.TOOLS, "slow", tools.Tool(slow, True))
+    monkeypatch.setitem(tools.TOOLS, "broken", tools.Tool(broken, True))
+    _ask(rt, "slow", ms=30)
+    assert "boom" in _ask(rt, "broken")
+    _ask(rt, "slow")
+    assert "no tool" in _ask(rt, "nothing_like_it")                   # a call that never ran isn't timed
+    done = rt.take_timings("daemon")
+    assert [n for n, _ in done] == ["slow", "broken", "slow"]
+    assert done[0][1] >= 0.03 and done[2][1] >= 0.02 and done[1][1] < 0.02
+    assert rt.take_timings("daemon") == [] and rt.take_timings("chat-1") == []
+
+
+def test_timings_start_over_with_each_request_and_a_cancelled_session_records_none(rt, monkeypatch):
+    monkeypatch.setitem(tools.TOOLS, "quick", tools.Tool(lambda: "ok", True))
+    _ask(rt, "quick")
+    rt.new_turn("daemon")
+    assert rt.take_timings("daemon") == []
+    rt.cancel("daemon")
+    assert "cancelled" in _ask(rt, "quick")
+    assert rt.take_timings("daemon") == []
+
+
+def test_a_call_that_ends_after_the_next_request_began_isnt_timed_into_it(rt, monkeypatch):
+    import threading
+    started, release = threading.Event(), threading.Event()
+
+    def straggler() -> str:
+        started.set()
+        release.wait(5)
+        return "late"
+
+    monkeypatch.setitem(tools.TOOLS, "straggler", tools.Tool(straggler, True))
+    monkeypatch.setitem(tools.TOOLS, "quick", tools.Tool(lambda: "ok", True))
+    late = threading.Thread(target=rt.call, args=("daemon", "straggler", {}))
+    late.start()
+    assert started.wait(5)
+    rt.new_turn("daemon")                                   # the next request begins while it still runs
+    _ask(rt, "quick")
+    release.set()
+    late.join(5)
+    assert [n for n, _ in rt.take_timings("daemon")] == ["quick"]      # only the new request's own call
 
 
 def test_acted_counts_only_what_shouldnt_be_repeated(rt, monkeypatch):
