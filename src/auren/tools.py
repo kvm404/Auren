@@ -93,6 +93,7 @@ class Session:
     keyed: dict[str, Keyed] = field(default_factory=dict)     # by window: what the brain typed there and hasn't sent
     waiting: dict[str, int] = field(default_factory=dict)     # by window: the turn the user was asked about it in
     redeemed: dict[str, Outcome] = field(default_factory=dict)    # by token: what a yes ran, so it never runs twice
+    timings: list[tuple[str, float]] = field(default_factory=list)    # this request's tool calls, (name, seconds), in order
 
 
 @dataclass
@@ -172,7 +173,7 @@ class Runtime:
         said: what the user said, which the judge reads (empty for text the user didn't say). own_words: False
         when `said` carries text the user only passed on (shared from the phone): it can never be their yes."""
         s = self._session(sid)
-        s.turn, s.cancelled = s.turn + 1, False
+        s.turn, s.cancelled, s.timings = s.turn + 1, False, []
         if not same_task:                         # abu lets go of the tabs (a yes or an answer goes on with the task)
             with contextlib.suppress(Exception):  # never fails a turn
                 web.new_turn()
@@ -186,6 +187,12 @@ class Runtime:
             s.redeemed.clear()                    # the brain has no business redeeming the old task's tokens
             self.confirmations.revoke(sid)
         return s.turn
+
+    def take_timings(self, sid: str) -> list[tuple[str, float]]:
+        """The tool calls made since the request began, (name, seconds) in call order, for the history. Reading clears them."""
+        s = self._session(sid)
+        done, s.timings = s.timings, []
+        return done
 
     def replied(self, sid: str, text: str) -> None:
         """What Auren said back. The judge reads it only to know what a following "yes" answers."""
@@ -330,6 +337,8 @@ class Runtime:
         c = _Call(self, sid, t.lock)
         token = _call.set(c)
         desktop.room_note()                         # one from before isn't this call's
+        bucket = s.timings                          # a call still running when the next request begins ends in this one's list
+        t0 = time.monotonic()                       # from before the lock: waiting for another tool is waiting for the user too
         try:
             with t.lock or contextlib.nullcontext():
                 out = t.fn(**args)
@@ -340,6 +349,7 @@ class Runtime:
             out = f"error: unexpected {type(e).__name__}: {e}"
         finally:
             _call.reset(token)
+            bucket.append((name, time.monotonic() - t0))
         first = out[0] if isinstance(out, list) and out else out
         if isinstance(first, str) and first.startswith("error:"):     # the brain only says "it failed": keep why
             log.warning("tool %s %s: %s", name, _loggable(args), first.splitlines()[0][:300])

@@ -919,7 +919,7 @@ class Daemon:
             log.info("cancelled while %s", "working" if tools else "thinking")
             self._history({"at": time.time(), "source": source, "transcript": text, "reply": "(cancelled)",
                            "tools": tools, "heard_s": heard_s, "think_s": round(time.perf_counter() - t0, 2),
-                           "brain": "codex" if self.brain.using_backup else "claude"})
+                           "brain": "codex" if self.brain.using_backup else "claude", **self._steps()})
             if not self.listening:            # the talk key may already have started the next listen
                 self.idle("cancelled")
             return
@@ -934,7 +934,7 @@ class Daemon:
         self.tools.replied(SESSION, reply)
         self._history({"at": time.time(), "source": source, "transcript": text, "reply": reply, "tools": tools,
                        "heard_s": heard_s, "think_s": round(think_s, 2),
-                       "brain": "codex" if self.brain.using_backup else "claude"})
+                       "brain": "codex" if self.brain.using_backup else "claude", **self._steps()})
         if reply:
             await self._say(reply, turn)
         else:
@@ -981,6 +981,12 @@ class Daemon:
                            ask=ask_id(self.tools.confirmations.batch(SESSION)))
         else:
             self.set_state("idle", detail)
+
+    def _steps(self) -> dict:
+        """For the history record of a request that just ended: how long each tool call took ({"steps": [[tool,
+        seconds], ...]}), or nothing if it made none. think_s less these is the time the model took."""
+        steps = [[name, round(sec, 2)] for name, sec in self.tools.take_timings(SESSION)]
+        return {"steps": steps} if steps else {}
 
     def _history(self, record: dict) -> None:
         STATE_DIR.mkdir(parents=True, exist_ok=True)
@@ -1270,7 +1276,7 @@ def take_lock():
 
 def main(speak: bool = True) -> int:
     STATE_DIR.mkdir(parents=True, exist_ok=True)
-    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(message)s", datefmt="%H:%M:%S",
+    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(message)s", datefmt="%Y-%m-%d %H:%M:%S",
                         handlers=[logging.StreamHandler(), logging.FileHandler(STATE_DIR / "daemon.log")])
     lock = take_lock()
     if lock is None:
