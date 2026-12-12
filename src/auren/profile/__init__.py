@@ -14,7 +14,9 @@ call. All output is passed through `redact` first.
 
 from __future__ import annotations
 
+import contextlib
 import json
+import re
 import time
 from pathlib import Path
 
@@ -30,11 +32,30 @@ WATCHED = [  # a change to any of these rebuilds the static part
     Path.home() / ".config/hypr",
     Path.home() / ".bashrc",
     Path.home() / ".config/omarchy/defaults",
+    Path.home() / ".config/omarchy/themes",
     Path.home() / ".local/state/omarchy/defaults",
     Path.home() / ".config/obsidian/obsidian.json",
     Path("/usr/share/omarchy/bin"),
 ]
+# Words that don't narrow a lookup down when a query has no exact match.
+GENERIC_WORDS = {"the", "and", "for", "with", "from", "into", "that", "this", "please", "open", "launch", "start",
+                 "change", "switch", "set", "turn", "show"}
 RECHECK = 30          # seconds between checks whether the static part went stale
+
+
+_NAME_END = re.compile(r" <| \[|  # ")      # where a command's name ends: its arguments or its summary start
+
+
+def _name_rank(row: str, words: list[str]) -> tuple[int, int]:
+    """Sort key for a lookup hit: rows with every word in their name (the text before its arguments and "  # ")
+    come first, the earliest match first, so `omarchy theme set` beats a command that only has --theme among its
+    options. Rows without a "  # " (not commands) keep their order."""
+    row = row.lower()
+    if "  # " not in row:
+        return (1, 0)
+    name = row[:m.start()] if (m := _NAME_END.search(row)) else row
+    spots = [name.find(w) for w in words]
+    return (0, max(spots, default=0)) if min(spots, default=0) >= 0 else (1, 0)
 
 
 def _watched() -> list[Path]:
@@ -49,7 +70,10 @@ def _fingerprint() -> dict[str, float]:
         if p.exists():
             mtimes = [p.stat().st_mtime]
             if p.is_dir():
-                mtimes += [c.stat().st_mtime for c in p.iterdir() if not c.name.startswith(".")]
+                for c in p.iterdir():
+                    if not c.name.startswith("."):
+                        with contextlib.suppress(OSError):      # a dangling symlink, or gone since it was listed
+                            mtimes.append(c.stat().st_mtime)
             out[str(p)] = max(mtimes)
     return out
 
@@ -120,10 +144,21 @@ class Profile:
                                  for p in s["projects"]],
         }.get(topic, lambda: [])()
         if isinstance(rows, dict):   # a collector failed
-            return f"{topic}: unavailable ({rows.get('error')})"
+            return redact(f"{topic}: unavailable ({rows.get('error')})")
         words = query.lower().split()
         hits = [r for r in rows if all(w in r.lower() for w in words)]
+        head = ""
+        if hits:
+            hits.sort(key=lambda r: _name_rank(r, words))
+        else:      # no row has every word: the rows with the most of the words that say something
+            usable = list(dict.fromkeys(w for w in words if len(w) >= 3 and w not in GENERIC_WORDS))     # a repeat counts once
+            scored = [(sum(w in r.lower() for w in usable), r) for r in rows]
+            best = max((n for n, _ in scored), default=0)
+            hits = [r for n, r in scored if best and n == best]
+            hits.sort(key=lambda r: _name_rank(r, [w for w in usable if w in r.lower()]))
+            head = f"No {topic} match all of '{query}'. Closest:\n"
         more = f"\n… {len(hits) - limit} more" if len(hits) > limit else ""
-        return redact("\n".join(hits[:limit]) + more) if hits else f"No {topic} match '{query}'."
+        # all of it: the query is echoed too, and a spoken or typed one can hold a secret
+        return redact(head + "\n".join(hits[:limit]) + more if hits else f"No {topic} match '{query}'.")
 
     TOPICS = ("commands", "keys", "aliases", "functions", "apps", "webapps", "tuis", "packages", "projects")

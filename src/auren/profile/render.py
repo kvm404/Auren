@@ -24,6 +24,33 @@ def _err(section) -> str | None:
     return f"(unavailable: {section['error']})" if isinstance(section, dict) and "error" in section else None
 
 
+# The commands for "change the wallpaper / theme / font", named in the context so the brain needn't look them up.
+LOOK_AND_FEEL = ["omarchy theme list", "omarchy theme set", "omarchy theme bg next", "omarchy font list",
+                 "omarchy font set", "omarchy bar position"]
+MAX_THEMES = 40
+
+
+def _look_and_feel(s: dict) -> str | None:
+    """One line with the look-and-feel commands this Omarchy has (none if it has none of them)."""
+    cmds = s.get("omarchy_commands", [])
+    have = {} if _err(cmds) else {c["route"]: f"{c['route']} {c['args']}".strip() for c in cmds}
+    if position := re.search(r"position \[[^\]]*\]", have.pop("omarchy bar", "")):   # one route holds all the bar's actions
+        have["omarchy bar position"] = "omarchy bar " + position.group()
+    found = [have[r] for r in LOOK_AND_FEEL if r in have]
+    if not found:
+        return None
+    line = "- Look and feel, no lookup needed, run with run_command: " + ", ".join(f"`{c}`" for c in found) + "."
+    if "omarchy theme bg next" in have:
+        line += " Omarchy calls wallpapers backgrounds: `omarchy theme bg next` changes the wallpaper."
+    names = s.get("themes")
+    if "omarchy theme set" in have and names and not _err(names):
+        example = next((n for n in names if " " in n), names[0])
+        rest = " … (`omarchy theme list` for the rest)" if len(names) > MAX_THEMES else ""
+        line += (f" Installed themes (give the name as listed, in quotes: `omarchy theme set \"{example}\"`; "
+                 f"a misheard name means the closest of these): {', '.join(names[:MAX_THEMES])}{rest}.")
+    return line
+
+
 def _windows(h: dict) -> list[str]:
     if e := _err(h):
         return [e]
@@ -171,6 +198,7 @@ def render_static(s: dict) -> str:
               "toggle, reminder, webapp, system, ...). Prefer it over raw tools; look up exact commands first.",
               "- Web apps are launchers that run `omarchy-launch-webapp <url>`; `omarchy webapp install` creates new ones.",
               "- `omarchy launch or focus <window-pattern> <command>` focuses an app if it is open, else starts it.",
+              *([look] if (look := _look_and_feel(s)) else []),
               f"- The user's shell has {n_alias} aliases and some functions (e.g. agent launchers); look them up before guessing.",
               "", "More detail on request (lookup): " + ", ".join(
                   ["commands", "keys", "aliases", "functions", "apps", "webapps", "tuis", "packages", "projects"]) + "."]

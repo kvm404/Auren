@@ -205,6 +205,13 @@ def omarchy_commands() -> list[dict]:
             for c in data.get("commands", []) if not c.get("hidden")]
 
 
+@soft
+def themes() -> list[str]:
+    """The installed Omarchy themes, by the names `omarchy theme set` takes."""
+    lines = run(["omarchy", "theme", "list"], timeout=10).splitlines()
+    return [t.strip() for t in lines if re.search(r"\w", t)]       # not the stray "*" that an unset OMARCHY_PATH prints
+
+
 def project_folders() -> list[Path]:
     from ..settings import current
     configured = current()["projects.folders"]
@@ -411,7 +418,7 @@ def now() -> dict:
 
 STATIC = {
     "machine": machine, "defaults": defaults, "apps": apps, "keybindings": keybindings, "shell": shell,
-    "omarchy_commands": omarchy_commands, "projects": projects, "obsidian_vaults": obsidian,
+    "omarchy_commands": omarchy_commands, "themes": themes, "projects": projects, "obsidian_vaults": obsidian,
     "services": services, "packages": packages, "bookmarks": bookmarks,
 }
 LIVE = {"now": now, "hyprland": hyprland, "herdr": herdr, "audio": audio, "media": media, "power": power,
@@ -434,6 +441,7 @@ if sys.platform == "darwin":                 # the macOS collectors (mac/profile
     DESKTOP_DIRS = _mac.APP_DIRS
     STATIC = {**STATIC, "machine": _mac.machine, "defaults": _mac.defaults, "apps": _mac.apps,
               "keybindings": _mac.keybindings, "shell": _mac.shell, "omarchy_commands": _mac.omarchy_commands,
-              "services": _mac.services, "packages": _mac.packages, "obsidian_vaults": _mac.obsidian}
+              "themes": _mac.themes, "services": _mac.services, "packages": _mac.packages,
+              "obsidian_vaults": _mac.obsidian}
     LIVE = {"now": now, "desktop": _mac.desktop, "herdr": herdr, "audio": _mac.audio, "media": _mac.media,
             "power": _mac.power, "memory": _mac.memory}

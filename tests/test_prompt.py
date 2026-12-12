@@ -119,3 +119,127 @@ def test_the_brain_is_told_to_ask_once_for_a_whole_task():
     rules = prompt.rules(set())
     assert "Don't ask the user for permission in words before using a tool" in rules
     assert "ask the user once about everything waiting" in rules and "all the tokens" in rules
+
+
+def _cmd(route, args="", summary="x"):
+    return {"route": route, "args": args, "summary": summary, "sudo": False}
+
+
+LOOK_COMMANDS = [_cmd("omarchy theme list", "[--folders]"), _cmd("omarchy theme set", "<theme-name>"),
+                 _cmd("omarchy theme bg next"), _cmd("omarchy font list"), _cmd("omarchy font set", "<font-name>"),
+                 _cmd("omarchy bar", "use <id> | reset | defaults | position [top|bottom|left|right] | "
+                                     "background [opaque|glassy|none|cycle] | put <id> [placement] | get <id> <key>"),
+                 _cmd("omarchy webapp install", "<name> <url>")]
+
+
+def _static(commands, themes=("Aether", "Tokyo Night", "Rose Pine"), machine=None):
+    s = {"machine": machine or {"omarchy": "4.6.1", "user": "u", "home": "/home/u"},
+         "apps": {"apps": [], "webapps": [], "tuis": []}, "shell": {"aliases": [], "functions": []},
+         "omarchy_commands": commands}
+    if themes is not None:
+        s["themes"] = themes
+    return s
+
+
+def _look_line(s):
+    lines = [l for l in render.render_static(s).splitlines() if l.startswith("- Look and feel")]
+    assert len(lines) <= 1
+    return lines[0] if lines else None
+
+
+def test_the_static_context_names_the_look_and_feel_commands():
+    line = _look_line(_static(LOOK_COMMANDS))
+    for command in ("`omarchy theme list [--folders]`", "`omarchy theme set <theme-name>`", "`omarchy theme bg next`",
+                    "`omarchy font list`", "`omarchy font set <font-name>`", "`omarchy bar position [top|bottom|left|right]`"):
+        assert command in line
+    assert "omarchy bar use" not in line and "background [" not in line and "put <id>" not in line   # only the position
+    assert "omarchy webapp install" not in line                      # only the look-and-feel ones
+    assert "run_command" in line and "no lookup" in line
+    assert "wallpapers backgrounds" in line and "`omarchy theme bg next` changes the wallpaper" in line
+    assert "Aether, Tokyo Night, Rose Pine" in line and 'omarchy theme set "Tokyo Night"' in line
+    text = render.render_static(_static(LOOK_COMMANDS))
+    assert text.index("How things work here") < text.index("Look and feel") < text.index("The user's shell has")
+
+
+def test_the_look_and_feel_line_only_names_commands_this_omarchy_has():
+    old = _look_line(_static([_cmd("omarchy theme list"), _cmd("omarchy theme set", "<theme-name>")]))
+    assert "`omarchy theme set <theme-name>`" in old and "Tokyo Night" in old
+    assert "font" not in old and "bar" not in old and "wallpaper" not in old      # no bg next: no wallpaper claim
+    fonts_only = _look_line(_static([_cmd("omarchy font list")], themes=["Aether"]))
+    assert "`omarchy font list`" in fonts_only and "theme" not in fonts_only      # no theme set: no theme names
+
+
+def test_the_bar_is_named_only_when_its_route_has_a_position():
+    others = [_cmd("omarchy theme set", "<theme-name>")]
+    assert "bar" not in _look_line(_static([*others, _cmd("omarchy bar", "use <id> | reset | defaults")]))
+    assert "position" not in _look_line(_static([*others, _cmd("omarchy bar", "position")]))
+    assert "`omarchy bar position [left|right]`" in _look_line(_static([*others, _cmd("omarchy bar", "position [left|right]")]))
+
+
+def test_no_look_and_feel_line_without_the_commands():
+    assert _look_line(_static([_cmd("omarchy webapp install")])) is None
+    assert _look_line(_static([])) is None
+    assert _look_line(_static({"error": "RuntimeError: omarchy exited 1"})) is None
+    text = render.render_static(_static({"error": "RuntimeError: omarchy exited 1"}))           # and no crash
+    assert "Look and feel" not in text and "How things work here" in text
+
+
+def test_the_look_and_feel_line_copes_with_missing_theme_names():
+    for themes in (None, [], {"error": "RuntimeError: omarchy exited 1"}):
+        line = _look_line(_static(LOOK_COMMANDS, themes=themes))
+        assert "`omarchy theme set <theme-name>`" in line and "Installed themes" not in line
+
+
+def test_a_mac_gets_no_look_and_feel_line():
+    mac = {"macos": "15.1", "user": "u", "home": "/Users/u", "cpu": "M2", "threads": 8, "ram_gb": 16}
+    text = render.render_static(_static(LOOK_COMMANDS, machine=mac))
+    assert "Look and feel" not in text and "omarchy" not in text.lower()
+
+
+def test_theme_names_are_capped_at_forty():
+    names = [f"Theme {i}" for i in range(55)]
+    line = _look_line(_static(LOOK_COMMANDS, themes=names))
+    assert "Theme 39" in line and "Theme 40" not in line
+    assert "`omarchy theme list` for the rest" in line
+    exactly = _look_line(_static(LOOK_COMMANDS, themes=names[:40]))
+    assert "Theme 39" in exactly and "for the rest" not in exactly
+
+
+def test_the_themes_collector_reads_omarchy_theme_list(monkeypatch):
+    from auren.profile import collect
+    calls = []
+    monkeypatch.setattr(collect, "run", lambda cmd, **kw: calls.append(cmd) or "Aether\nCatppuccin Latte\n\nTokyo Night\n")
+    assert collect.themes() == ["Aether", "Catppuccin Latte", "Tokyo Night"]
+    assert calls == [["omarchy", "theme", "list"]]
+    assert "themes" in collect.STATIC
+
+    def boom(cmd, **kw):
+        raise RuntimeError("omarchy exited 127")
+    monkeypatch.setattr(collect, "run", boom)
+    assert "error" in collect.themes()
+
+
+def test_the_themes_collector_drops_the_star_an_unset_omarchy_path_prints(monkeypatch):
+    from auren.profile import collect
+    monkeypatch.setattr(collect, "run", lambda cmd, **kw: "*\nAether\n  \nTokyo Night\n")
+    assert collect.themes() == ["Aether", "Tokyo Night"]
+
+
+def test_installing_a_theme_rebuilds_the_cached_static_part():
+    from auren import profile
+    assert Path.home() / ".config/omarchy/themes" in profile.WATCHED
+
+
+def test_a_dangling_link_in_a_watched_folder_doesnt_stop_the_fingerprint(tmp_path, monkeypatch):
+    import os
+
+    from auren import profile
+    themes = tmp_path / "themes"
+    themes.mkdir()
+    (themes / "gone").symlink_to(tmp_path / "nowhere")                  # a theme link whose target was removed
+    (themes / ".hidden").write_text("x")
+    kept = themes / "tokyo"
+    kept.write_text("x")
+    os.utime(kept, (3_000_000_000, 3_000_000_000))
+    monkeypatch.setattr(profile, "_watched", lambda: [themes, tmp_path / "missing"])
+    assert profile._fingerprint() == {str(themes): 3_000_000_000}

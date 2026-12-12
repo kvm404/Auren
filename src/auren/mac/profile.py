@@ -18,7 +18,7 @@ from pathlib import Path
 
 from ..profile.collect import COMMON_APPS, HOME, run, soft
 
-__all__ = ["APP_DIRS", "machine", "defaults", "apps", "keybindings", "shell", "omarchy_commands", "services",
+__all__ = ["APP_DIRS", "machine", "defaults", "apps", "keybindings", "shell", "omarchy_commands", "themes", "services",
            "packages", "obsidian", "desktop", "audio", "media", "power", "memory", "default_handler", "app_name"]
 
 APP_DIRS = [Path("/System/Applications"), Path("/System/Applications/Utilities"), Path("/Applications"),
@@ -145,6 +145,11 @@ def shell() -> dict:
 
 @soft
 def omarchy_commands() -> list[dict]:
+    return []
+
+
+@soft
+def themes() -> list[str]:
     return []
 
 
