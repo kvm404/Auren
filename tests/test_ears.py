@@ -76,18 +76,19 @@ class Socket:
                 yield json.dumps({"type": "Turn", "transcript": m[0], "end_of_turn": m[1:] == ("final",)})
 
 
-def test_live_text_holds_back_new_words_until_they_hold_or_nothing_newer_comes(monkeypatch):
+def test_live_text_shows_a_first_guess_then_only_what_holds_until_nothing_newer_comes(monkeypatch):
     monkeypatch.setattr(ears, "SETTLE", 0.05)
     seen = []
 
     async def listen():
         session = ears.Listening([])
         session.on_partial = lambda _text: seen.append(session.text)
-        await session._receive(Socket(("Prompt cloud",), ("Prompt Cloud code to",), ("Prompt Cloud Code to fix",), 0.1,
+        await session._receive(Socket(("Prom",), ("Prompt cloud",), ("Prompt Cloud code to",), ("Prompt Cloud Code to fix",), 0.1,
                                       ("Prompt Claude Code to fix it.", "final"), 0.1))
         return session
 
     session = asyncio.run(listen())
-    assert seen == ["", "Prompt", "Prompt Claude Code to", "Prompt Claude Code to fix"]     # the last: it settled
+    assert seen == ["Prom", "Prompt cloud",          # nothing to agree with: the guess, never an empty screen
+                    "Prompt", "Prompt Claude Code to", "Prompt Claude Code to fix"]        # the last: it settled
     assert session.text == "Prompt Claude Code to fix it."
     assert session.words == 6                                                               # counted from all of it

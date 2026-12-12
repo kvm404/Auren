@@ -46,8 +46,10 @@ too" is in it because "workspace 2" was heard that way, by both models, and open
 
 A partial transcript is a guess the service revises, and about one update in four showed a word the final one
 didn't have. The screen now gets the words two partials in a row agree on, and all of the latest once no newer
-one has come for 1.5 s. On the replayed messages that is about one update in fifty, with the text about a
-second behind the voice. The auto-send timer still counts every partial's words.
+one has come for 1.5 s. When nothing agrees (a turn's first guess, or its first word revised) it gets the guess
+itself. Holding the first one back too kept the screen empty for about 1.2 s, and short questions were said
+twice. On the replayed messages about one update in twelve shows a wrong word. The auto-send timer still counts
+every partial's words.
 
 ## Connection behavior
 
