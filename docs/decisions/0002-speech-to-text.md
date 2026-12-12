@@ -21,6 +21,34 @@ of daily use, came back in Hindi script (3.6 Pro had, which ruled it out earlier
 No `prompt` (a description of the audio, charged extra): with one it got 5 words wrong, and the same name
 came out right in one run and wrong in the next.
 
+### Settings tried (2026-12-12)
+
+After daily use heard worse than the old model, the 20 commands (214 words) were replayed through each
+setting. A second run of the shipped settings and the old model gave the same text.
+
+| Setting | Wrong words |
+|---|---|
+| `universal-3-5-pro`, the old model | 8 |
+| The new model as shipped | 12 |
+| `mode` `manual` or `max_accuracy` | 12 |
+| Only the hand-picked vocabulary, not the names from the laptop | 13 |
+| `voice_focus`, or a `prompt` (each charged extra) | 11 |
+| Both, with "Claude Code" as a term (charged extra) | 10 |
+| No vocabulary at all | 18 |
+| `assemblyai-stt-3-7-realtime` (live text far worse) | 11 |
+
+The gap is names ("herdr" as "Herder", "Claude Code" as "Cloud Code") that the vocabulary already holds, so
+no setting was changed. Auren puts the known ones right itself (`FIXES` in `ears.py`), which brings the same
+transcripts to 7. That figure flatters the list, which was written with these clips' errors in view. "workspace
+too" is in it because "workspace 2" was heard that way, by both models, and opened the wrong workspace.
+
+## Live text
+
+A partial transcript is a guess the service revises, and about one update in four showed a word the final one
+didn't have. The screen now gets the words two partials in a row agree on, and all of the latest once no newer
+one has come for 1.5 s. On the replayed messages that is about one update in fifty, with the text about a
+second behind the voice. The auto-send timer still counts every partial's words.
+
 ## Connection behavior
 
 - PipeWire supplies 16 kHz, mono, signed 16-bit PCM audio.
