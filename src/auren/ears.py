@@ -13,8 +13,9 @@ Connection settings (see docs/decisions/0002-speech-to-text.md):
 - audio messages 50-1000 ms; the connection is open only while the key is held (billed per second)
 
 What comes back is corrected() before anything reads it. A live (partial) transcript is a guess the service
-may still revise, so `text`, what the screen shows, has only the words two partials in a row agree on, and
-the whole of the latest once no newer one has come for SETTLE seconds.
+may still revise, so `text`, what the screen shows, has the words two partials in a row agree on. It has the
+whole of the latest when nothing agrees (a turn's first guess: a screen still empty reads as not heard) and
+once no newer one has come for SETTLE seconds.
 
 `quiet_seconds` is how long no new words have come in (since the start, before the first word). The daemon
 uses it to remind the user to send, or to send by itself (auto-send). It counts words, not loudness, so a
@@ -243,7 +244,7 @@ class Listening:
                         self.on_end()
                 elif text:
                     self._unsettle()
-                    self.shown, self.partial = agreed(self.partial, text), text
+                    self.shown, self.partial = agreed(self.partial, text) or text, text
                     self._heard_live(text)
                     if self.on_partial:          # after counting: the daemon reads quiet_seconds
                         self.on_partial(text)
@@ -281,7 +282,7 @@ class Listening:
 
     @property
     def text(self) -> str:
-        """What the screen shows: the final turns, and of the one in progress the words that have held."""
+        """What the screen shows: the final turns, and self.shown of the one in progress."""
         return " ".join(t for t in (*self.finals, self.shown) if t).strip()
 
     def _hear_level(self, level: float) -> None:
