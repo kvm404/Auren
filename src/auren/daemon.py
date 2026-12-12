@@ -49,13 +49,13 @@ import threading
 import time
 from dataclasses import dataclass
 
-from . import notice
+from . import notice, quick
 from .brain import Brain, BrainError, Interrupted
 from .config import LOCK, MAC, RUNTIME_DIR, SOCKET, STATE_DIR, STATE_FILE, TOOLS_SOCKET
 from .ears import Listening, vocabulary
 from .hands.herdr import installed_backends
 from .live import Level, describe, notice_kind
-from .profile import Profile
+from .profile import Profile, collect
 from .safety import LEVELS, TOKEN_TTL, parse_answer
 from .settings import BY_FLAT as SETTING_KEYS
 from .settings import HERDR_USES
@@ -809,6 +809,8 @@ class Daemon:
                 # from the phone isn't their words: it never answers a question, whatever it says.
                 if source != "phone-share" and self.tools.answerable(SESSION) and (answer := parse_answer(text)):
                     await self._answer(answer == "yes", source, text, heard_s, turn=turn)
+                elif source != "phone-share" and (fast := quick.match(text)):
+                    await self._quick(fast, text, source, heard_s, turn)
                 else:
                     await self._think(text, source, heard_s, turn=turn)
         finally:
@@ -865,12 +867,64 @@ class Daemon:
         await self._think(said, source, heard_s, brain_text=_followup(outcomes, len(batch)), same_task=True,
                           already=["confirm_action"], turn=turn)
 
+    async def _quick(self, fast: quick.Quick, text: str, source: str, heard_s: float | None, turn: Turn) -> None:
+        """An exact command (quick.match) is done here, without the brain. If it can't be done, the brain gets the
+        request as if this never ran (and says nothing of it)."""
+        t0 = time.perf_counter()
+        self.tools.new_turn(SESSION, said=text)             # counted once: the brain's turn below doesn't count it again
+        doing, _ = describe(fast.tool, fast.args)
+        self.set_state("working", doing, tool=fast.tool, transcript=text)
+        if kind := notice_kind(fast.tool):
+            self._show(doing, kind, always=True)
+        result = await asyncio.to_thread(self._run_quick, fast)
+        if self.tools.cancelled(SESSION):                   # stopped meanwhile: what was running finished, nothing more
+            self._earlier += (f"The user said {text!r} and then stopped you; it may have been done.",)
+            self._history({"at": time.time(), "source": source, "transcript": text, "reply": "(cancelled)",
+                           "tools": [fast.tool], "heard_s": heard_s, "brain": "none", **self._steps()})
+            return
+        if result is None:                                  # mute or unmute, and it already is
+            state = "muted" if fast.muted else "unmuted"
+            reply = f"It's already {state}."
+            self._earlier += (f"The user said {text!r}; the sound was already {state}, so nothing was done.",)
+            await self._finish_answer(text, source, heard_s, t0, reply, [], turn)
+        elif quick.done(result):
+            self._earlier += (f"The user said {text!r} and it was done ({result.splitlines()[0]}).",)
+            await self._finish_answer(text, source, heard_s, t0, fast.reply, [fast.tool], turn)
+        else:
+            failed = result.splitlines()[0]
+            log.info("quick %s %s didn't work (%s): to the brain", fast.tool, fast.args, failed[:200])
+            # Any failure but "no player is open" may have changed something first (a step, then the read-back failed).
+            if not failed.startswith(quick.NOTHING_PLAYING):
+                self._earlier += (f"The user said {text!r}; Auren's own shortcut for it failed ({failed[:120]}), so it "
+                                  "may or may not have been done: check before repeating it.",)
+            waiting = {t for t, _ in self.tools.confirmations.batch(SESSION)}      # older questions stay as they were
+            # A new task as any message starts one (a failed try isn't part of it); the user's words were counted above.
+            await self._think(text, source, heard_s, brain_text=text, turn=turn)
+            # _think leaves _request alone when it has a brain_text, but a question it asked now is about this request
+            now = {t for t, _ in self.tools.confirmations.batch(SESSION)}
+            if not self.tools.cancelled(SESSION) and (not now or now - waiting):
+                self._request = text if now else ""
+
+    def _run_quick(self, fast: quick.Quick) -> str | None:
+        """(In a worker.) The tool's result, or None if there is nothing to do. Mute and unmute only toggle, so
+        they look at the state first; if it can't be read, that is an error like any other."""
+        if fast.muted is not None:
+            # From the default sink, the one the volume tool reports too (a virtual sink as the default is a known limit).
+            muted = collect.LIVE["audio"]().get("muted")
+            if not isinstance(muted, bool):
+                return "error: can't tell if the sound is muted"
+            if muted == fast.muted:
+                return None
+        out = self.tools.call(SESSION, fast.tool, fast.args)
+        return (out[0] if out and isinstance(out[0], str) else "") or "error: no result"
+
     async def _finish_answer(self, said: str, source: str, heard_s: float | None, t0: float, reply: str,
                              tools: list[str], turn: Turn | None = None) -> None:
         log.info("answered %r without the brain (%.2fs): %s", said, time.perf_counter() - t0, reply)
         self.tools.replied(SESSION, reply)
         self._history({"at": time.time(), "source": source, "transcript": said, "reply": reply, "tools": tools,
-                       "heard_s": heard_s, "think_s": round(time.perf_counter() - t0, 2), "brain": "none"})
+                       "heard_s": heard_s, "think_s": round(time.perf_counter() - t0, 2), "brain": "none",
+                       **self._steps()})
         await self._say(reply, turn)
 
     async def _think(self, text: str, source: str, heard_s: float | None = None, brain_text: str | None = None,

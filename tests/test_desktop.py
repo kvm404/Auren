@@ -431,3 +431,33 @@ def test_an_approved_action_that_switched_says_so_to_the_brain(monkeypatch, tmp_
     rt.new_turn("daemon", same_task=True)
     [done] = rt.answer("daemon", True)
     assert done.ok and "on an empty one" in done.result and done.say is None
+
+
+def test_media_the_player_cant_do_is_an_error_even_though_the_command_exits_cleanly(monkeypatch):
+    """The shell's media service answers "unhandled" (exit 0) when the player has no such control."""
+    calls, reply = [], ["unhandled\n"]
+
+    def sh(cmd, **kw):
+        calls.append(cmd)
+        return '{"hasPlayer": true, "identity": "Brave"}' if cmd[2] == "status" else reply[0]
+
+    monkeypatch.setattr(d, "sh", sh)
+    assert d.media("next") == "error: the player can't next"
+    reply[0] = "  Unhandled \n"
+    assert d.media("pause") == "error: the player can't pause"
+    reply[0] = "ok\n"
+    assert d.media("play_pause") == "playPause sent to Brave"
+    assert calls[1] == ["omarchy-shell", "media", "next"] and calls[-1] == ["omarchy-shell", "media", "playPause"]
+
+
+def test_set_volume_rounds_the_level_it_starts_from(monkeypatch):
+    """0.29 is 28.999999999999996 as a float: truncated, it was 28, and setting 30 stepped +2 to land on 31."""
+    calls = []
+
+    def sh(cmd, **kw):
+        calls.append(cmd)
+        return "Volume: 0.29\n"
+
+    monkeypatch.setattr(d, "sh", sh)
+    assert d.volume("set", 30) == "volume volume: 0.29"
+    assert ["omarchy-audio-output-volume", "+1"] in calls
