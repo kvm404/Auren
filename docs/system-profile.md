@@ -11,7 +11,7 @@ uv run auren-profile --refresh              # rebuild the cache now
 
 ## How it works
 
-- **Static facts** are cached in `~/.cache/auren/profile-static.json`. They are rebuilt automatically when a source changes: launcher folders, `~/.config/hypr`, `~/.bashrc`, the Omarchy defaults, the Obsidian config, the project folders, the browser's bookmarks, `config.toml`, or the Omarchy version. They are also rebuilt after 6 hours.
+- **Static facts** are cached in `~/.cache/auren/profile-static.json`. They are rebuilt automatically when a source changes: launcher folders, `~/.config/hypr`, `~/.bashrc`, the Omarchy defaults, the installed themes, the Obsidian config, the project folders, the browser's bookmarks, `config.toml`, or the Omarchy version. They are also rebuilt after 6 hours.
 - **Live facts** are read on every request: windows, herdr panes, volume, battery, memory and time. The whole snapshot takes ~70 ms.
 - **The brain gets a compact summary** (`context()`) with every request. Long lists stay out of the prompt and are searched on demand with `lookup(topic, words)`.
 - **Secrets are masked** in every output (`redact.py`, tested):
@@ -27,6 +27,7 @@ uv run auren-profile --refresh              # rebuild the cache now
 | Fact | Source |
 |---|---|
 | Omarchy version, available commands (route, args, summary, needs sudo) | `omarchy version`, `omarchy commands --json` |
+| Installed themes | `omarchy theme list`. The context names them and the look-and-feel commands (theme, wallpaper, font, bar), so changing the look needs no lookup |
 | Key bindings as "keys → action" | `omarchy-menu-keybindings --print`. This is a hidden flag; `hyprctl binds` alone shows Lua binds as `__lua` with no action, and keycode binds with no key name |
 | Apps, web apps, terminal apps | `.desktop` files in `/usr/share/applications`, Flatpak exports and `~/.local/share/applications` (user files win). Entries marked NoDisplay or Hidden are skipped |
 | Web apps | launchers whose Exec is `omarchy-launch-webapp <url>` (created by `omarchy webapp install`). They open in the default browser's app mode (`--app=<url>`) |
