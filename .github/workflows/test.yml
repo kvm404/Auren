@@ -8,9 +8,49 @@ on:
 permissions:
   contents: read
 
+# A new push to a pull request stops the run it replaces. Every run on main stays (the run's own id is its group).
+concurrency:
+  group: ${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
+  # Which of the slower jobs below a pull request needs, from the files it changes (.github/ci-paths.sh). A job
+  # it skips shows as skipped, which is not a failure. Pushes to main, a change to this workflow, and any error
+  # here run them all.
+  changes:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      android: ${{ steps.paths.outputs.android }}
+      mascot: ${{ steps.paths.outputs.mascot }}
+      brew: ${{ steps.paths.outputs.brew }}
+      macos: ${{ steps.paths.outputs.macos }}
+      arch: ${{ steps.paths.outputs.arch }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 2                 # a pull request is checked out as the merge of it into its base: HEAD^1 is the base
+          persist-credentials: false
+      - id: paths
+        shell: bash
+        run: |
+          paths="$RUNNER_TEMP/paths"
+          everything() { printf '%s=true\n' android mascot brew macos arch >"$paths"; }
+          if [[ $GITHUB_EVENT_NAME != pull_request ]]; then
+            everything
+          elif git diff -z --name-only --no-renames HEAD^1 HEAD >"$RUNNER_TEMP/changed"; then
+            echo "Changed in this pull request:"
+            tr '\0' '\n' <"$RUNNER_TEMP/changed" | sed 's/^/  changed: /'     # a name can't start a workflow command
+            bash .github/ci-paths.sh <"$RUNNER_TEMP/changed" >"$paths" || everything   # a broken filter never skips a job
+          else
+            everything
+          fi
+          cat "$paths"
+          cat "$paths" >>"$GITHUB_OUTPUT"
+
   test:
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
       - uses: astral-sh/setup-uv@v6
@@ -21,7 +61,10 @@ jobs:
       - run: uv run pytest -q
 
   mascot-drag:
+    needs: changes
+    if: needs.changes.outputs.mascot == 'true'
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
       - run: |
@@ -34,7 +77,10 @@ jobs:
       - run: python3 tests/test_mascot_bubble.py
 
   macos:
+    needs: changes
+    if: needs.changes.outputs.macos == 'true'
     runs-on: macos-latest
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
       - uses: astral-sh/setup-uv@v6
@@ -91,7 +137,10 @@ jobs:
   # The Homebrew formula's rename from auren (0.1.8) to auren-macos, on real Homebrew: a 0.1.8 install
   # gets across with the one brew trust command docs/macos.md gives (tests/brew_rename.sh).
   brew-rename:
+    needs: changes
+    if: needs.changes.outputs.brew == 'true'
     runs-on: macos-latest
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
         with:
@@ -104,7 +153,10 @@ jobs:
   # The Arch package, built from this commit the way the AUR builds a release, installed in a clean Arch,
   # then set up and removed for a user (no systemd user session or Omarchy here: setup says so and goes on).
   arch-package:
+    needs: changes
+    if: needs.changes.outputs.arch == 'true'
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     container: archlinux:base-devel
     steps:
       - run: pacman -Syu --noconfirm --needed git uv python namcap hyprland quickshell pipewire pipewire-audio wireplumber grim wtype wl-clipboard libnotify gum
@@ -139,7 +191,10 @@ jobs:
   # The phone app: it builds, and its unit tests pass. Without Phonon's library (android/native/build-phonon.sh,
   # built for releases only) the app reads replies with Android's own voice, which is fine here.
   android:
+    needs: changes
+    if: needs.changes.outputs.android == 'true'
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     defaults:
       run:
         working-directory: android
@@ -157,11 +212,15 @@ jobs:
 
   # The full phone app, to try a PR on a real phone: Phonon's library (Auren's own voice), signed with the
   # release key, so the real release later installs over it. A download on the run (auren-phone-test),
-  # kept 14 days. Only for PRs from this repository: a fork's PR gets no secrets (and no key).
+  # kept 14 days. Only for PRs from this repository: a fork's PR gets no secrets (and no key). After the android
+  # job, which validates Gradle's wrapper before anything runs with the release key.
   android-apk:
-    needs: android
-    if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository
+    needs: [changes, android]
+    if: >-
+      needs.changes.outputs.android == 'true' && github.event_name == 'pull_request'
+      && github.event.pull_request.head.repo.full_name == github.repository
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
         with:

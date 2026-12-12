@@ -31,11 +31,16 @@ QT_QPA_PLATFORM=offscreen QT_QUICK_BACKEND=software /usr/lib/qt6/bin/qmltestrunn
 
 To build the Arch package from your checkout (committed files at `HEAD`), run
 `packaging/arch/build-local.sh [out-dir]`, then `sudo pacman -U` the package it prints. CI builds and
-installs it in a clean Arch container on every PR.
+installs it in a clean Arch container on every PR that changes something it installs.
 
 The Qt executable's path can vary by distribution. CI runs Python lint/tests and the Qt interaction
 tests. Python tests replace configuration, notices, and the send judge so they do not use your API
 keys or start the real judge. Live desktop, browser, microphone, and provider checks are separate.
+
+The Python tests and lint run on every PR. The slower jobs (the phone app, the Arch package, macOS, the
+Homebrew rename, the mascot's Qt tests) run only when the PR changes files they check, which
+`.github/ci-paths.sh` decides: a file in a folder it doesn't know makes the program's jobs run, never skip.
+Pushes to `main` run all of them, and so does a PR that changes `.github/workflows/test.yml`.
 
 For changes affecting tools or installation, run `auren doctor` on an Omarchy machine and include
 relevant results in the PR. Strip personal details before sharing output. Do not restart services
