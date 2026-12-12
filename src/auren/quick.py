@@ -102,3 +102,5 @@ NOTHING_PLAYING = "nothing is playing"      # what the media tool says when no p
 def done(result: str) -> bool:
     """Did the tool do it? Not if it says error, or says no player is open."""
     return not result.startswith(("error:", NOTHING_PLAYING))
+
+# ci filter try
