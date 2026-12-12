@@ -12,6 +12,10 @@ Connection settings (see docs/decisions/0002-speech-to-text.md):
 - keyterms_prompt (≤100 terms) in the URL
 - audio messages 50-1000 ms; the connection is open only while the key is held (billed per second)
 
+What comes back is corrected() before anything reads it. A live (partial) transcript is a guess the service
+may still revise, so `text`, what the screen shows, has only the words two partials in a row agree on, and
+the whole of the latest once no newer one has come for SETTLE seconds.
+
 `quiet_seconds` is how long no new words have come in (since the start, before the first word). The daemon
 uses it to remind the user to send, or to send by itself (auto-send). It counts words, not loudness, so a
 fan or music in the room doesn't keep a turn open. Only live (partial) words count: a final transcript comes
@@ -26,6 +30,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import json
+import re
 import signal
 import time
 from collections.abc import Callable
@@ -43,6 +48,37 @@ MIN_SEND, MAX_SEND = 1600, 32000           # AssemblyAI wants 50-1000 ms per mes
 URL = "wss://streaming.assemblyai.com/v3/ws"
 TAIL = 2.5                                 # seconds after the last new word in which a loud mic still counts as talking
 SPEECH_ABOVE = 0.2                         # loudness over the quietest moment so far that counts as speech (8 dB)
+SETTLE = 1.5                               # seconds without a newer partial before all of it is shown (they come ~1 s apart)
+
+# What the service keeps writing wrong, whatever vocabulary it is given (decision 0002). It writes the name
+# "Cloud Code", capitalized: "the cloud code in this repo" is left alone. "workspace too" is the number only
+# first, or right after a preposition: "on this workspace too" means "also".
+FIXES = [(re.compile(pattern), written) for pattern, written in (
+    (r"\b[Hh]erder\b", "herdr"),
+    (r"\bCloud [Cc]ode\b", "Claude Code"),
+    (r"\b[Hh]yperland\b", "Hyprland"),
+    (r"(?i)(^|\b(?:in|on|to|into|onto|from) )(workspace) too\b", r"\1\2 2"),
+)]
+
+
+def corrected(text: str) -> str:
+    """A transcript with the words the service keeps getting wrong put right."""
+    for pattern, written in FIXES:
+        text = pattern.sub(written, text)
+    return text
+
+
+def agreed(previous: str, latest: str) -> str:
+    """The words `latest` starts with that `previous` had too. Case, and punctuation around a word, aren't a change."""
+    def bare(word: str) -> str:
+        return word.strip(".,?!;:\"'…").lower()
+
+    words, same = latest.split(), 0
+    for a, b in zip(previous.split(), words, strict=False):
+        if bare(a) != bare(b):
+            break
+        same += 1
+    return " ".join(words[:same])
 
 
 def read_terms(path) -> list[str]:
@@ -103,6 +139,8 @@ class Listening:
         self.queue: asyncio.Queue[bytes | None] = asyncio.Queue()
         self.finals: list[str] = []
         self.partial = ""                    # the turn in progress (empty again once it's final)
+        self.shown = ""                      # as much of it as the screen shows
+        self._settle: asyncio.TimerHandle | None = None
         self.opened_at = 0.0
         self.words = 0                       # words heard so far: the final turns' and the most of the live one's
         self.last_word_at = 0.0              # when a live word last came in
@@ -193,24 +231,37 @@ class Listening:
         async for raw in ws:
             msg = json.loads(raw)
             if msg.get("type") == "Turn":
-                text = msg.get("transcript", "")
+                text = corrected(msg.get("transcript", ""))
                 if msg.get("end_of_turn"):
+                    self._unsettle()
                     self.finals.append(text.strip())
-                    self.partial = ""
+                    self.partial = self.shown = ""
                     self._turn_ended(text)
                     if self.released_at:
                         self._final.set()
                     elif self.on_end and text.strip():
                         self.on_end()
                 elif text:
-                    self.partial = text
+                    self._unsettle()
+                    self.shown, self.partial = agreed(self.partial, text), text
                     self._heard_live(text)
                     if self.on_partial:          # after counting: the daemon reads quiet_seconds
                         self.on_partial(text)
+                    self._settle = asyncio.get_running_loop().call_later(SETTLE, self._settled)
             elif msg.get("type") == "Termination":
                 break
             elif msg.get("type") == "Error" or "error" in msg:
                 self.error = str(msg)[:200]
+
+    def _settled(self) -> None:
+        """No newer partial for a while: this one is as good as it gets until the final, so show all of it."""
+        self.shown = self.partial
+        if self.on_partial:
+            self.on_partial(self.partial)
+
+    def _unsettle(self) -> None:
+        if self._settle:
+            self._settle.cancel()
 
     def _heard_live(self, text: str) -> None:
         """A live transcript of the turn in progress. More words than it had reset the quiet clock; a partial
@@ -230,8 +281,8 @@ class Listening:
 
     @property
     def text(self) -> str:
-        """Everything heard so far: the final turns and the one in progress."""
-        return " ".join(t for t in (*self.finals, self.partial) if t).strip()
+        """What the screen shows: the final turns, and of the one in progress the words that have held."""
+        return " ".join(t for t in (*self.finals, self.shown) if t).strip()
 
     def _hear_level(self, level: float) -> None:
         if level > 0:                        # exact zeros are digital silence (the stream starting), not the room
@@ -282,6 +333,7 @@ class Listening:
         for t in self._tasks:
             if not t.done():
                 t.cancel()
+        self._unsettle()                     # after them: a last partial can come while the mic stops
 
     @property
     def held_seconds(self) -> float:

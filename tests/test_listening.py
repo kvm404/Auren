@@ -51,10 +51,10 @@ def _heard(session, partial="", final=None):
     """A Turn message: live text, or (final=) the end of the turn."""
     if final is not None:
         session.finals.append(final)
-        session.partial = ""
+        session.partial = session.shown = ""
         session._turn_ended(final)
     else:
-        session.partial = partial
+        session.partial = session.shown = partial      # held: the screen has all of it
         session._heard_live(partial)
 
 
