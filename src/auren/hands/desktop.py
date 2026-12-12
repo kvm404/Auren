@@ -522,7 +522,7 @@ def volume(action: str, amount: int | None = None) -> str:
     """action: up, down, mute (toggle) or set (to amount %)."""
     action = action.lower()
     if action == "set":
-        cur = int(float(re.search(r"([\d.]+)", sh(["wpctl", "get-volume", "@DEFAULT_AUDIO_SINK@"])).group(1)) * 100)
+        cur = round(float(re.search(r"([\d.]+)", sh(["wpctl", "get-volume", "@DEFAULT_AUDIO_SINK@"])).group(1)) * 100)
         delta = int(amount or 0) - cur
         arg = f"{delta:+d}"
     else:
@@ -551,7 +551,8 @@ def media(action: str) -> str:
     status = json.loads(sh(["omarchy-shell", "media", "status"]))
     if not status.get("hasPlayer"):
         return "nothing is playing (no media player open)"
-    sh(["omarchy-shell", "media", method])
+    if sh(["omarchy-shell", "media", method]).strip().lower() == "unhandled":     # exit 0, but the player has no such control
+        return f"error: the player can't {method}"
     return f"{method} sent to {status.get('identity') or 'the player'}"
 
 

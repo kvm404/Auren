@@ -1201,3 +1201,12 @@ def test_the_watchdog_drops_the_keys_only_when_a_new_process_agrees_accessibilit
         return d
     d = asyncio.run(go())
     assert stopped == [1] and d._hotkeys is None and not fresh     # a stale no alone (the first) kept them
+
+
+@pytest.mark.parametrize("said, muted", [("40,true", True), ("40,false", False), ("40,missing value", None),
+                                         ("missing value,missing value", None), ("40,", None)])
+def test_the_live_audio_says_muted_only_when_the_mac_says_so(monkeypatch, said, muted):
+    """An output with no mute switch answers "missing value": that is not "not muted"."""
+    from auren.mac import profile
+    monkeypatch.setattr(profile, "run", lambda cmd, **kw: said + "\n")
+    assert profile.audio()["muted"] is muted

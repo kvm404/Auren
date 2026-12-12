@@ -191,7 +191,8 @@ def audio() -> dict:
     out = run(["osascript", "-e", 'set s to get volume settings\nreturn (output volume of s as text) & "," & '
                '(output muted of s as text)']).strip()
     vol, _, muted = out.partition(",")
-    return {"volume_percent": int(float(vol)) if vol and vol != "missing value" else None, "muted": muted == "true"}
+    return {"volume_percent": int(float(vol)) if vol and vol != "missing value" else None,
+            "muted": {"true": True, "false": False}.get(muted.strip())}       # None: the output has no mute (or it can't say)
 
 
 @soft
