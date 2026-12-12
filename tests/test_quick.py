@@ -62,8 +62,6 @@ _LINUX_MEDIA = hands_desktop.media         # the real one, before the fakes belo
       for noun in ("music", "song", "playback", "media")],
     ("resume", "media", {"action": "play"}),
     ("play", "media", {"action": "play"}),
-    ("play music", "media", {"action": "play"}),
-    ("play the music", "media", {"action": "play"}),
     *[(f"{head} {noun}", "media", {"action": action})
       for head, action in (("next", "next"), ("skip", "next"), ("skip this", "next"), ("previous", "previous"))
       for noun in ("song", "track")],
@@ -103,6 +101,8 @@ def test_lead_ins_punctuation_and_case_dont_matter(text, tool, args):
 @pytest.mark.parametrize("text", [
     "shut up", "don't mute", "turn down the offer", "why did the volume go down?", "next",
     "volume down and play jazz", "mute the call", "pause the agent", "play some music", "set volume to 150",
+    # "play music" would resume whatever the shell's player is, a paused video too: the brain picks what to play
+    "play music", "play the music", "Hey Auren, play music please", "play some music in the code workspace",
     "volume up by a lot", "skip", "turn it up", "stop",
     # anything a sentence adds, or leaves out, goes to the brain
     "", "please", "hey auren", "volume", "brightness", "the volume", "mute it", "mute that", "unmute the call",

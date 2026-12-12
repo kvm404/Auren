@@ -11,9 +11,10 @@ in "set volume to -35%"): the brain gets those. A wrong match is worse than a mi
                         set|increase|raise|turn up|decrease|lower|reduce|turn down [the] X to N [percent]
                         [set|increase|raise|turn up] [the] X to full|max|maximum
     volume              mute, unmute, mute|unmute [the] volume|sound
-    media               pause|resume [the music|song|playback|media], play, play [the] music,
+    media               pause|resume [the music|song|playback|media], play,
                         next song|track, skip [this] song|track, previous song|track
-                        (a bare "next", "skip" or "previous" goes to the brain)
+                        (a bare "next", "skip" or "previous" goes to the brain, and so does "play music":
+                        the media tool resumes whatever player is paused, a video included)
 
 N is digits, 0 to 100 (up and down need at least 1: the volume tool takes 0 for "the usual step").
 """
@@ -41,7 +42,7 @@ _MUTE = re.compile(r"(?P<mute>mute|unmute)(?: (?:the )?(?:volume|sound))?")
 _PLAYER = r"(?: the (?:music|song|playback|media))?"             # not "video": the tool acts on the active player
 _MEDIA = (
     (re.compile(rf"pause{_PLAYER}"), "pause"),
-    (re.compile(rf"resume{_PLAYER}|play(?: (?:the )?music)?"), "play"),
+    (re.compile(rf"resume{_PLAYER}|play"), "play"),
     (re.compile(r"(?:next|skip(?: this)?) (?:song|track)"), "next"),
     (re.compile(r"previous (?:song|track)"), "previous"),
 )
