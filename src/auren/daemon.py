@@ -1,11 +1,11 @@
-"""The auren daemon: push-to-talk → ears → brain → voice.
+"""The auren daemon: talk key → ears → brain → voice.
 
     auren daemon            # run in the foreground (later: a systemd user service)
     auren-ctl talk          # Super+A: start listening; press again to stop and send
     auren-ctl talk-fresh    # Super+Shift+A: the same, in a fresh conversation
     auren-ctl listen        # hands-free (a phone button): start listening; it sends when you stop talking
     auren-ctl listen-fresh  # the same, in a fresh conversation
-    auren-ctl start|stop    # push-to-talk (press / release), used by holding the mascot
+    auren-ctl start|stop    # press / release, for a hold-to-talk binding of your own
     auren-ctl ask <text>    # a typed request through the same pipeline (spoken reply)
     auren-ctl say <text> | cancel | status | quit
     auren-ctl forget        # a fresh conversation (also by voice: "start fresh", "forget everything")

@@ -1,16 +1,16 @@
-"""The ears: AssemblyAI streaming (STT 3.7 Realtime Agent), push-to-talk (decision 0002).
+"""The ears: AssemblyAI streaming (STT 3.7 Realtime Agent), one turn at a time (decision 0002).
 
     session = Listening(vocab)
-    await session.start()        # key pressed: mic + websocket open, partial text arrives
-    text = await session.finish()  # key released: ForceEndpoint, final text in ~0.4 s
+    await session.start()        # a turn starts: mic + websocket open, partial text arrives
+    text = await session.finish()  # sent (the talk key again, auto-send): final text in ~0.4 s
 
 Connection settings (see docs/decisions/0002-speech-to-text.md):
 - speech_model assemblyai-stt-3-7-realtime-agent, without a `prompt` (see the decision)
 - language_codes ["en"]: Auren is English-only. It only biases the model, so another script can still come back
-- min/max_turn_silence 10000 so pauses never end the turn; the key release does (ForceEndpoint). A hands-free
+- min/max_turn_silence 10000 so pauses never end the turn; sending it does (ForceEndpoint). A hands-free
   turn (one tap, from the phone) uses short silences instead, and its first finished sentence ends it
 - keyterms_prompt (≤100 terms) in the URL
-- audio messages 50-1000 ms; the connection is open only while the key is held (billed per second)
+- audio messages 50-1000 ms; the connection is open only while a turn is listening (billed per second)
 
 What comes back is corrected() before anything reads it. A live (partial) transcript is a guess the service
 may still revise, so `text`, what the screen shows, has the words two partials in a row agree on. It has the
@@ -20,7 +20,7 @@ once no newer one has come for SETTLE seconds.
 `quiet_seconds` is how long no new words have come in (since the start, before the first word). The daemon
 uses it to remind the user to send, or to send by itself (auto-send). It counts words, not loudness, so a
 fan or music in the room doesn't keep a turn open. Only live (partial) words count: a final transcript comes
-only after the key (ForceEndpoint) or 10 s of silence (the turn-silence setting), and the words it adds were
+only on sending (ForceEndpoint) or after 10 s of silence (the turn-silence setting), and the words it adds were
 said before that silence. Those last words of a sentence often show up only in the final (~2 s of speech,
 measured on the user's clips), so for up to TAIL seconds after the last new word, a mic that still sounds
 like speech holds the clock too.
@@ -125,7 +125,7 @@ def connection_params(vocab: list[str], hands_free: bool = False) -> dict:
 
 
 class Listening:
-    """One push-to-talk turn. With on_end it is hands-free: on_end is called when the user stops talking.
+    """One turn of listening. With on_end it is hands-free: on_end is called when the user stops talking.
     With `audio`, the sound comes from that queue (16 kHz mono s16le chunks, then None at the end: the phone's
     microphone) instead of this PC's microphone."""
 
@@ -152,7 +152,7 @@ class Listening:
         self.released_at = 0.0
         self._tasks: list[asyncio.Task] = []
         self._done = asyncio.Event()
-        self._final = asyncio.Event()     # a final turn arrived after the key was released
+        self._final = asyncio.Event()     # a final turn arrived after the turn was sent
         self.error: str | None = None
 
     async def start(self) -> None:
@@ -274,7 +274,7 @@ class Listening:
 
     def _turn_ended(self, text: str) -> None:
         """A final transcript: counted as it is written (it may add the turn's last words, or write "twenty five"
-        as "25"), but it doesn't reset the clock. It comes after the key or 10 s of silence, so its words were
+        as "25"), but it doesn't reset the clock. It comes on sending or after 10 s of silence, so its words were
         said before that."""
         self._final_words += len(text.split())
         self._live_words = 0
@@ -301,7 +301,7 @@ class Listening:
         return time.perf_counter() - max(self.last_word_at, talking)
 
     async def finish(self, timeout: float = 8) -> str:
-        """Key released: stop the mic, let the last audio and ForceEndpoint through, return the text."""
+        """The turn is sent: stop the mic, let the last audio and ForceEndpoint through, return the text."""
         self.released_at = time.perf_counter()
         if self.mic and self.mic.returncode is None:
             self.mic.send_signal(signal.SIGINT)
