@@ -103,3 +103,4 @@ and common project folders. Use `auren config` to override what it detects.
 
 - Telling the user when a background job (a Codex agent in herdr) finishes.
 - A wake word; dictation mode.
+
