@@ -1,5 +1,33 @@
 # Changelog
 
+## 0.1.13
+
+### Added
+
+- **Volume, brightness and media commands happen at once.** Say "volume down", "set the brightness to 80%",
+  "mute", "pause" or "next song" and Auren does it without asking a model first. Only the exact command counts:
+  anything longer ("volume down and play jazz", "pause the video") goes to the model as before.
+
+### Changed
+
+- **Changing the theme, wallpaper or font is quicker (Omarchy).** Auren knows the commands and your installed
+  themes up front, so it no longer searches for them first.
+- **A "yes" only approves what Auren has just asked.** It has to be your very next message and a clear yes:
+  "yes", or "yes, and …". If you say something else first, or change what you asked for, Auren asks again. The
+  Yes and No buttons work as before.
+- **Steadier words on screen while you talk.** The first words show at once; after that a word appears when two
+  live guesses agree on it, so the text rewrites itself far less. New words can trail your voice by about a
+  second.
+
+### Fixed
+
+- "herdr", "Claude Code" and "Hyprland" are no longer written as "Herder", "Cloud Code" and "Hyperland", and
+  "workspace 2" is no longer taken as "workspace too".
+- "Play some music" no longer resumes a paused browser video. Auren resumes your paused music, or starts a
+  song in Spotify and says what it is.
+- When a player can't pause, play or skip, Auren says so instead of saying it did (Linux).
+- Setting the volume to an exact level no longer lands 1% off (Linux).
+
 ## 0.1.12
 
 Update before 1 February 2027: AssemblyAI plans to retire the speech model that earlier versions use.

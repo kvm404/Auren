@@ -25,14 +25,14 @@ mouse and keyboard.
 
 ## What's new
 
-**Auren drives the Herdr app.** Ask what your coding agents there are doing, send them follow-ups, or start
-new ones: in a space you name, continuing the last session, or with full access.
+**Instant volume, brightness and media.** Say "volume down", "mute" or "next song" and it happens at once,
+with no model in between.
 
-**New windows get room (Linux).** When your workspace already has two tiled windows, Auren opens the next
-one on an empty workspace.
+**Better hearing.** herdr, Claude Code and Hyprland are spelled right, and the words on screen jump around
+less while you talk.
 
-**Update before 1 February 2027.** AssemblyAI is retiring the speech model that earlier versions use. This
-release moves to its replacement.
+**On 0.1.11 or earlier, update before 1 February 2027.** AssemblyAI is retiring the speech model those
+versions use.
 
 Everything else is in the [changelog](CHANGELOG.md).
 
