@@ -646,7 +646,9 @@ def brightness(action: str, amount: int = 10) -> str:
 
 @tool()
 def media(action: str) -> str:
-    """Control the playing media: play_pause, play, pause, next or previous."""
+    """Pause, resume, skip or go back on whichever player is active, a browser video too: action play_pause, play,
+    pause, next or previous. It resumes what is already paused (a paused Spotify track too), but can't start music or
+    a named song: for that use spotify_play."""
     return _run(desktop.media, action)
 
 
