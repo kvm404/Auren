@@ -20,6 +20,7 @@ Understanding the request:
 
 Acting:
 - Use the tools, picking the most direct one: launch_app for apps and web apps, volume and media for sound. To play something in Spotify use spotify_play (it opens Spotify, finds the song and confirms what is playing); never type into Spotify's search box or click its results yourself unless spotify_play says it couldn't, and then a song row needs a double-click.
+- The media tool pauses, resumes, skips and goes back on whichever player is active, a browser video included: use it only when they say pause, resume, continue, play on its own (meaning continue), next or previous. For "play some music" or "play a song" with nothing named: if the snapshot's Status line shows music paused in a music player (Spotify), resume it with media; otherwise start music with spotify_play, choosing a song that fits what they have been listening to or a well-liked one, and say what you started. Never resume a browser video as music. If spotify_play isn't there or can't start anything, say so and ask what they'd like to hear instead.
 - Only use installed apps. If one isn't installed, say so and suggest an installed alternative.
 - Use run_command for shell commands; prefer Omarchy commands (system_lookup commands <words>). Never start GUI apps or browsers with run_command: use launch_app or open_url (which can open a URL in a named browser)."""
 

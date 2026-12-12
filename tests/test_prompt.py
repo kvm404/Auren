@@ -243,3 +243,42 @@ def test_a_dangling_link_in_a_watched_folder_doesnt_stop_the_fingerprint(tmp_pat
     os.utime(kept, (3_000_000_000, 3_000_000_000))
     monkeypatch.setattr(profile, "_watched", lambda: [themes, tmp_path / "missing"])
     assert profile._fingerprint() == {str(themes): 3_000_000_000}
+
+
+def test_the_rules_say_when_media_is_the_tool_and_when_it_isnt():
+    for rules in (prompt.rules(None), prompt.rules(set()), prompt.rules({"herdr", "browser", "screen"})):
+        assert "The media tool pauses, resumes, skips and goes back on whichever player is active" in rules
+        assert "a browser video included" in rules and "play on its own (meaning continue)" in rules
+        # paused music in a music player is resumed; anything else gets a song started; a video is never music
+        assert ("if the snapshot's Status line shows music paused in a music player (Spotify), resume it with media; "
+                "otherwise start music with spotify_play") in rules
+        assert "Never resume a browser video as music." in rules
+        assert ("If spotify_play isn't there or can't start anything, say so and ask what they'd like to hear "
+                "instead.") in rules
+        assert rules.index("To play something in Spotify use spotify_play") < rules.index("The media tool pauses")
+        assert rules.index("otherwise start music with spotify_play") < rules.index("Only use installed apps")
+
+
+def test_the_mac_rules_keep_that_guidance_and_their_own_changes():
+    import importlib
+
+    from auren import config
+    mac = config.MAC
+    config.MAC = True
+    try:
+        importlib.reload(prompt)
+        text = prompt.rules(set())
+        assert "(a Mac, macOS)" in text and "On this Mac keyboard shortcuts use Cmd" in text
+        assert "resume it with media; otherwise start music with spotify_play" in text
+    finally:
+        config.MAC = mac
+        importlib.reload(prompt)
+    assert ("(a Mac, macOS)" in prompt.rules(set())) is mac                  # back as it was for the other tests
+
+
+def test_the_media_tool_says_it_acts_on_whichever_player_is_active():
+    from auren import tools
+    doc = " ".join(tools.TOOLS["media"].fn.__doc__.split())
+    assert "whichever player is active" in doc and "browser video" in doc
+    assert "resumes what is already paused (a paused Spotify track too)" in doc
+    assert "can't start music or a named song: for that use spotify_play" in doc
