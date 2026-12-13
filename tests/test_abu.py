@@ -112,6 +112,8 @@ def world(tmp_path, monkeypatch):
     monkeypatch.setattr(abu, "_cancelled", set())
     monkeypatch.setattr(abu, "_taken", set(), raising=False)
     monkeypatch.setattr(abu, "_partial", set())
+    monkeypatch.setattr(abu, "_fresh", set())
+    monkeypatch.setattr(abu, "_kept", set())
     monkeypatch.setattr(abu, "_conns", {})
     monkeypatch.setattr(abu, "_timers", {})
     monkeypatch.setattr(abu, "TURN_QUIET", 3600.0)
@@ -2162,7 +2164,8 @@ def test_a_tab_with_something_typed_in_it_isnt_loaded_over(desk, rt):
 
 
 @pytest.mark.parametrize("title, mine", [("YouTube - Brave", True), ("YouTube and 2 more pages - Personal - Edge", True),
-                                         ("YouTube Music - Brave", False)])
+                                         ("YouTube Music - Brave", False),
+                                         ("YouTube - owner/repo - Brave", False)])
 def test_a_browser_window_is_the_tabs_only_with_the_whole_title(desk, title, mine):
     desk.window["title"] = title
     t = {"tab": 7, "title": "YouTube", "url": "https://youtube.com/", "window_type": "normal"}
@@ -2239,3 +2242,38 @@ def test_of_two_windows_titled_alike_the_one_focused_last_is_shown(desk):
     desk.windows.insert(0, {**desk.window, "address": "0xc", "focusHistoryID": 4})
     assert "on screen" in abu.browser_switch("7")
     assert desk.dispatches == ['hl.dsp.focus({ window = "address:0xa" })']
+
+
+def test_a_shortcut_without_a_profile_starts_in_the_configured_one(world):
+    world.default = BRAVE
+    config('[browser]\nuse = "abu"\nprofile = "School"\n')
+    web = {"name": "WhatsApp", "url": "https://web.whatsapp.com/"}
+    assert abu.shortcut(web)["flags"] == ["--profile-directory=Profile 1"]
+    own = {**web, "flags": ["--profile-directory=Default"]}
+    assert abu.shortcut(own) == own
+
+
+def test_an_app_with_something_waiting_on_it_isnt_taken_to_another_page(desk, rt, monkeypatch):
+    desk.webapps = [{"name": "X", "url": "https://x.com/"}]
+    desk.tab.update(window_type="app", url="https://x.com/compose/post")
+
+    def launch(cmd):
+        desk.spawned.append(cmd)
+        desk.tabs.append(tab(8, "https://x.com/notifications", "Notifications", window_type="app"))
+
+    monkeypatch.setattr(desktop, "spawn", launch)
+    rt.new_turn("daemon")
+    at(desk)
+    desk.say(page_inspect={"name": "Post text", "editable": True}, input_type={"check": "ok"})
+    rt.call("daemon", "browser_type", {"target": "e1", "text": "draft"})
+    rt.call("daemon", "browser_open", {"url": "x.com/notifications"})
+    assert desk.spawned and not desk.fake.sent("page.navigate") and abu._state["tab"] == 8
+
+
+def test_the_next_page_goes_to_the_app_window_auren_is_in_not_theirs(desk):
+    desk.webapps = [{"name": "YouTube", "url": "https://youtube.com/"}]
+    desk.tab.update(window_type="app", url="https://youtube.com/watch?v=theirs", held=None)
+    desk.tabs.append(tab(8, "https://youtube.com/watch?v=1", "One", CLAIMED, window_type="app"))
+    at(desk, 8)
+    abu.browser_open("youtube.com/watch?v=2")
+    assert desk.fake.sent("page.navigate") == [{"tab": 8, "url": "https://youtube.com/watch?v=2"}]

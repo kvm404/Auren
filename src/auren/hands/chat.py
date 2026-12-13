@@ -803,6 +803,7 @@ def _find_app(app: WhatsApp | Discord) -> Tab:
     another agent holds: WhatsApp Web would take the first one over."""
     apps = Profile().static()["apps"]
     web = desktop.webapp_for(app.url, apps)
+    web = web and abu.shortcut(web)
     before = set()
     free, kept = [], ""
     for order, key in enumerate(abu.profiles(web)):

@@ -57,6 +57,7 @@ _conns: dict[str, abu_client.Connection] = {}
 _state: dict = {"tab": None, "key": None}
 _opened: set[tuple[str, int]] = set()                       # (host key, tab) of tabs auren opened itself: the only ones it closes
 _fresh: set[tuple[str, int]] = set()                        # those of this request: its next page loads in the same one
+_kept: set[tuple[str, int]] = set()                         # tabs with something waiting on them this request: see keep()
 _timers: dict[str, threading.Timer] = {}
 _timer_lock = threading.Lock()
 _cancelled: set[str] = set()                                # hosts where the user pressed Cancel on the debugging bar
@@ -274,6 +275,7 @@ def new_turn() -> None:
     """The user said something new: let go of the tabs, and a Cancel from the debugging bar or a tab they took
     back is over. Each profile is reset on its own thread, so one that is slow doesn't hold up the others."""
     _fresh.clear()
+    _kept.clear()
     with _timer_lock:
         timers = list(_timers.values())
         _timers.clear()
@@ -416,6 +418,17 @@ def _app_profile(h: abu_client.Host, web: dict) -> bool:
     return (h.user_data_dir == data if data else h.default_data_dir) and (not folder or h.profile_dir == folder)
 
 
+def shortcut(web: dict) -> dict:
+    """The web app shortcut as auren runs it: one with no profile of its own opens in browser.profile's."""
+    kind, profile = _wanted(None)
+    if not profile or desktop.webapp_flag(web, "profile-directory") or desktop.webapp_flag(web, "user-data-dir"):
+        return web
+    kind = kind or browsers.default_kind()
+    if kind and (found := obu_hosts.find_profile(kind, profile)):
+        return {**web, "flags": [*web.get("flags", []), f"--profile-directory={found.dir}"]}
+    return web
+
+
 def profiles(web: dict | None = None) -> list[str]:
     """A shortcut with profile flags goes by them; else, like ordinary tabs, by the configured browser and profile."""
     if web and (desktop.webapp_flag(web, "profile-directory") or desktop.webapp_flag(web, "user-data-dir")):
@@ -448,6 +461,7 @@ def use(key: str, t: dict) -> None:
 def keep(key: str, tab: int) -> None:
     """Something is waiting on this page (typed text, a question about it): don't load another page over it."""
     _fresh.discard((key, tab))
+    _kept.add((key, tab))
 
 
 def request(key: str, method: str, tab: int, **params):
@@ -459,7 +473,8 @@ def request(key: str, method: str, tab: int, **params):
 
 # --- showing a tab ------------------------------------------------------------------------------------
 
-_SUFFIX = r"(?:$| [-–—] | and \d+ more pages?)"           # what a browser puts after the tab's title (Edge: "and 2 more")
+# What a browser puts after the tab's title: its name (Edge: "and 2 more pages - Personal - …" first).
+_SUFFIX = r"(?: and \d+ more pages?(?: [-–—] [^-–—]+)?)?(?: [-–—] [^-–—]+)?$"
 
 
 def _window_of(t: dict, browser: str, profile: str = "") -> dict | None:
@@ -651,6 +666,7 @@ def _open_webapp(web: dict, url: str, new_tab: bool) -> str | None:
     """Work in the site's installed app, starting it if needed. None when a browser tab is the right place: a
     request that mustn't change the screen, with the app closed or showing something else."""
     before, found = set(), []
+    web = shortcut(web)
     page = _app_page(url)
     opening = page[1:] == ("", "", "") or page == _app_page(web["url"])     # "open YouTube": no page in particular
     view = desktop.current_view()
@@ -659,10 +675,14 @@ def _open_webapp(web: dict, url: str, new_tab: bool) -> str | None:
             before.add((key, t["tab"]))
             if t.get("window_type") == "app" and desktop.web_host(t.get("url") or "") == page[0]:
                 found.append((key, t))
-    if found:                                               # the window already on that page, if one is
-        key, t = next((f for f in found if _app_page(f[1]["url"]) == page), found[0])
+    if found:       # the window already on that page, else the one auren is in, else one it holds, else another
+        def rank(f: tuple[str, dict]) -> tuple[bool, bool, int]:
+            holder = (f[1].get("held") or {}).get("session")
+            return (_app_page(f[1]["url"]) != page, (f[0], f[1]["tab"]) != (_state["key"], _state["tab"]),
+                    0 if holder == SESSION else 1 if holder is None else 2)
+        key, t = min(found, key=rank)
         there = opening or _app_page(t["url"]) == page
-        if there or not (new_tab or view.quiet):            # else what it shows stays
+        if there or not (new_tab or view.quiet or (key, t["tab"]) in _kept):      # else what it shows stays
             tab = t["tab"]
             if error := _taken_error(key, tab):
                 raise error
