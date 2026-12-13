@@ -455,7 +455,8 @@ def request(key: str, method: str, tab: int, **params):
 # --- showing a tab ------------------------------------------------------------------------------------
 
 def _window_of(t: dict, browser: str, profile: str = "") -> dict | None:
-    """A web app by its class, a browser by its active tab's title. Don't guess between identical windows."""
+    """A web app by its class, a browser by its active tab's title. Of windows titled alike, the one focused
+    last: one auren just made is, and otherwise they show the same page."""
     title = t.get("title") or ""
     wins = [w for w in desktop.windows() if w.get("mapped", True)]
     if t.get("window_type") == "app":
@@ -468,7 +469,7 @@ def _window_of(t: dict, browser: str, profile: str = "") -> dict | None:
     else:                                   # only that browser's: a terminal titled like the tab is never touched
         hits = [w for w in wins if title and (w.get("title") or "").startswith(title)
                 and browser in (w.get("class") or "").lower() and "__" not in w["class"]]
-    return hits[0] if len(hits) == 1 else None
+    return min(hits, key=lambda w: w.get("focusHistoryID", 99), default=None)
 
 
 def window(key: str, tab: int, activate: bool) -> dict | None:
@@ -690,6 +691,21 @@ class _Where:
         return Path(self.h.user_data_dir) / self.h.profile_dir
 
 
+def _own_window(browser: str) -> bool:
+    """Should a page get a window of its own, on an empty workspace, rather than a tab in the browser's last
+    window? Yes when the user's screen is filled, unless that last window has a workspace to itself already."""
+    try:
+        wins = [w for w in desktop.windows() if w.get("mapped", True)]
+    except desktop.DesktopError:
+        return False
+    ours = [w for w in wins if browser in (w.get("class") or "").lower() and "__" not in w["class"]]
+    if ours:
+        last = min(ours, key=lambda w: w.get("focusHistoryID", 0))
+        if sum(w["workspace"]["name"] == last["workspace"]["name"] for w in wins) == 1:
+            return False
+    return desktop.make_room()
+
+
 def browser_open(url: str, browser: str = "", show: bool | None = None, new_tab: bool = False) -> str:
     view = desktop.current_view()
     if show is not None:                    # it holds for the rest of the request
@@ -741,7 +757,11 @@ def browser_open(url: str, browser: str = "", show: bool | None = None, new_tab:
             raise BrowserError("no browser window is open for a background tab (to open one on the computer, "
                                "pass show=True)")
         desktop.moved({"kind": "app", "name": h.browser})
+    if front and (not there or own) and _own_window(h.browser):
+        own["new_window"] = True
     r = _call(h.key, "tabs.open", url=url, group=False, active=front, claim=True, **own)
+    if "new_window" in own and not r.get("new_window"):
+        desktop.room_note()     # an older abu put the tab in the window there was: nothing to say about workspaces
     if not r.get("reused"):                                  # abu can hand back one auren held (after a redirect)
         _opened.add((h.key, r["tab"]))
         _fresh.add((h.key, r["tab"]))

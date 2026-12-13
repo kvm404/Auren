@@ -273,10 +273,12 @@ FULL = (_win("0xa"), _win("0xb"))
     ((_win("0xa"), _win("0xb", mapped=False)), False),
     ((_win("0xa"), _win("0xb", ws="3")), False),                  # another workspace
     ((_win("0xa", ws="7"), _win("0xb", ws="7")), False),          # another monitor's, not the focused one
+    ((_win("0xa", fullscreen=2),), True),                         # one window that covers the screen
+    ((_win("0xa", fullscreen=1, floating=True),), True),
 ])
-def test_only_a_workspace_with_two_tiled_windows_is_full(monkeypatch, windows, switches):
+def test_only_a_workspace_with_two_tiled_windows_or_a_full_screen_one_is_full(monkeypatch, windows, switches):
     h = Hypr(monkeypatch, *windows)
-    d.make_room()
+    assert d.make_room() is switches
     assert h.log == ([EMPTY] if switches else [])
     assert d.room_note() == ("\n(the workspace was full, so it's on an empty one)" if switches else "")
     assert d.room_note() == ""                                    # said once

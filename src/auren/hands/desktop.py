@@ -167,22 +167,24 @@ ROOM_MADE = "(the workspace was full, so it's on an empty one)"
 _room: ContextVar[bool] = ContextVar("auren_room", default=False)      # make_room switched, and it isn't said yet
 
 
-def make_room() -> None:
+def make_room() -> bool:
     """Called just before Auren opens a window it knows will be new, with no workspace named: on a workspace that
-    already holds two tiled windows, switch to an empty one, so the window opens there."""
+    is filled (two tiled windows, or a full-screen one), switch to an empty one, so the window opens there."""
     if sys.platform == "darwin":
-        return
+        return False
     try:
         if _showing_special():          # the window would open in the scratchpad, wherever the view went
-            return
+            return False
         here = next(m for m in monitors() if m.get("focused"))["activeWorkspace"]["name"]
-        if sum(w.get("mapped", True) and not w.get("floating") and w["workspace"]["name"] == here for w in windows()) < 2:
-            return
+        on = [w for w in windows() if w.get("mapped", True) and w["workspace"]["name"] == here]
+        if sum(not w.get("floating") for w in on) < 2 and not any(w.get("fullscreen") for w in on):
+            return False
         dispatch('hl.dsp.focus({ workspace = "empty" })')
         moved()
     except Exception:  # noqa: BLE001 - a nicety: the window then opens where the user is
-        return
+        return False
     _room.set(True)
+    return True
 
 
 def room_note() -> str:

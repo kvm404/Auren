@@ -775,7 +775,7 @@ def test_the_tab_and_its_workspace_are_in_front_before_reading(desk, rt, tool, a
     assert "on screen" in rt.call("daemon", "browser_switch", {"tab": "7"})[0]
 
 
-@pytest.mark.parametrize("refused", ["tab", "window", "workspace", "ambiguous"])
+@pytest.mark.parametrize("refused", ["tab", "window", "workspace"])
 def test_on_screen_needs_the_active_tab_focused_window_and_workspace(desk, monkeypatch, refused):
     if refused == "tab":
         desk.say(tabs_activate={})
@@ -783,12 +783,8 @@ def test_on_screen_needs_the_active_tab_focused_window_and_workspace(desk, monke
         monkeypatch.setattr(desktop.screen, "active_window", lambda: "0xb")
     if refused == "workspace":
         monkeypatch.setattr(desktop, "workspace", lambda: "1")
-    if refused == "ambiguous":
-        desk.windows.append({**desk.window, "address": "0xc"})
     out = abu.browser_switch("7")
     assert "couldn't be brought forward" in out and "on screen" not in out
-    if refused == "ambiguous":
-        assert not desk.dispatches
 
 
 @pytest.mark.parametrize("already", [False, True])
@@ -2143,3 +2139,23 @@ def test_the_users_own_tab_on_the_page_is_reused_and_never_navigated(desk, rt):
     rt.call("daemon", "browser_open", {"url": "example.com/next"})
     assert len(desk.fake.sent("tabs.open")) == 2
     assert not desk.fake.sent("page.navigate") and not abu._opened and not abu._fresh
+
+
+@pytest.mark.parametrize("case, new_window", [("filled", True), ("browser has its own workspace", False),
+                                              ("room", False), ("quiet", False)])
+def test_a_website_gets_a_window_of_its_own_only_when_the_screen_is_filled(desk, monkeypatch, case, new_window):
+    desk.tabs.clear()
+    desk.tabs.append(tab(1, "https://mail.example/"))
+    _pages(desk)
+    if case != "browser has its own workspace":
+        desk.windows.append({"address": "0xe", "class": "foot", "title": "shell", "workspace": {"name": "3"}})
+    monkeypatch.setattr(desktop, "make_room", lambda: case != "room")
+    abu.browser_open("example.com", show=False if case == "quiet" else None)
+    assert desk.fake.sent("tabs.open")[0].get("new_window", False) is new_window
+
+
+def test_of_two_windows_titled_alike_the_one_focused_last_is_shown(desk):
+    desk.window["focusHistoryID"] = 0
+    desk.windows.insert(0, {**desk.window, "address": "0xc", "focusHistoryID": 4})
+    assert "on screen" in abu.browser_switch("7")
+    assert desk.dispatches == ['hl.dsp.focus({ window = "address:0xa" })']
