@@ -809,14 +809,45 @@ def test_open_url_shows_the_installed_app_before_navigating(desk, rt):
     assert not desk.spawned and not desk.fake.sent("tabs.open")
 
 
-def test_a_quiet_open_works_in_an_open_app_without_focusing_it(desk):
+def test_a_quiet_open_works_in_an_open_app_already_on_that_page(desk):
     desk.webapps = [{"name": "X", "url": "https://x.com/"}]
     desk.tab.update(window_type="app", url="https://x.com/home")
     desk.window["class"] = "brave-x.com__-Default"
-    out = abu.browser_open("x.com/post/3", show=False)
-    assert "in the background on workspace 3" in out
-    assert desk.fake.sent("page.navigate") == [{"tab": 7, "url": "https://x.com/post/3"}]
+    assert "in the background on workspace 3" in abu.browser_open("x.com", show=False)
+    assert not desk.fake.sent("page.navigate") and not desk.fake.sent("tabs.open")
     assert not desk.fake.sent("tabs.activate") and not desk.dispatches
+
+
+def test_a_quiet_open_of_another_page_leaves_the_app_showing_what_it_shows(desk):
+    desk.webapps = [{"name": "X", "url": "https://x.com/"}]
+    desk.tab.update(window_type="app", url="https://x.com/home")
+    desk.tabs.append(tab(1, "https://mail.example/"))                    # a browser window to put a tab in
+    desk.say(tabs_open=lambda **kw: desk.tabs.append(tab(8, kw["url"], "Post", OPENED)) or {"tab": 8})
+    abu.browser_open("x.com/post/3", show=False)
+    assert desk.fake.sent("tabs.open")[0]["url"] == "https://x.com/post/3"
+    assert not desk.fake.sent("page.navigate") and not desk.dispatches and not desk.spawned
+
+
+@pytest.mark.parametrize("asked", ["youtube.com", "https://www.youtube.com/"])
+def test_opening_a_site_by_name_doesnt_take_its_app_off_what_it_is_playing(desk, asked):
+    desk.webapps = [{"name": "YouTube", "url": "https://youtube.com/"}]
+    desk.tab.update(window_type="app", url="https://www.youtube.com/watch?v=1")
+    desk.window["class"] = "chrome-www.youtube.com__-Default"
+    assert "on screen" in abu.browser_open(asked)
+    assert not desk.fake.sent("page.navigate") and not desk.spawned
+
+
+def test_a_second_page_to_keep_opens_a_second_app_window(desk, monkeypatch):
+    desk.webapps = [{"name": "YouTube", "url": "https://youtube.com/"}]
+    desk.tab.update(window_type="app", url="https://youtube.com/watch?v=1")
+
+    def launch(cmd):
+        desk.spawned.append(cmd)
+        desk.tabs.append(tab(8, "https://youtube.com/watch?v=2", "Two", window_type="app"))
+
+    monkeypatch.setattr(desktop, "spawn", launch)
+    abu.browser_open("youtube.com/watch?v=2", new_tab=True)
+    assert desk.spawned and not desk.fake.sent("page.navigate") and abu._state["tab"] == 8
 
 
 def test_a_quiet_open_uses_a_background_tab_instead_of_launching_the_app(desk):
@@ -2091,10 +2122,59 @@ def test_when_the_user_moved_on_a_closed_app_opens_as_the_app_out_of_their_way(d
 
 def test_a_workspace_auren_changed_itself_isnt_taken_for_the_user_moving(desk, rt, monkeypatch):
     rt.new_turn("daemon")
-    # Any tool can switch workspaces (a click, a key binding) without saying so.
+    # A click or a key binding can switch workspaces without saying so.
+    monkeypatch.setattr(tools.TOOLS["press_keys"], "fn", lambda: setattr(desk, "here", "7") or "done")
+    rt.call("daemon", "press_keys", {})
+    assert "on screen" in rt.call("daemon", "browser_switch", {"tab": "7"})[0]
+
+
+def test_the_user_moving_while_a_tool_reads_isnt_taken_for_aurens_doing(desk, rt, monkeypatch):
+    rt.new_turn("daemon")
     monkeypatch.setattr(tools.TOOLS["system_info"], "fn", lambda: setattr(desk, "here", "7") or "done")
     rt.call("daemon", "system_info", {})
-    assert "on screen" in rt.call("daemon", "browser_switch", {"tab": "7"})[0]
+    assert "in the background" in rt.call("daemon", "browser_switch", {"tab": "7"})[0]
+    assert not desk.dispatches
+
+
+def test_a_tab_a_click_opened_that_closed_again_doesnt_turn_the_click_into_an_error(world):
+    def click(**kw):
+        world.fake.events.put({"event": "tab.opened", "params": {"opener": 7, "tab": 9}})
+        return {"observation": {"kind": "none"}}
+
+    def snapshot(**kw):
+        raise abu_client.AbuError("tab_closed", "tab 9 is gone")
+
+    at(world)
+    world.say(page_inspect={"name": "Pay"}, input_click=click, page_snapshot=snapshot, tabs_list={"tabs": []})
+    assert abu.browser_click("e5").startswith("clicked “Pay”")
+    assert abu._state["tab"] == 7
+
+
+def test_a_tab_with_something_typed_in_it_isnt_loaded_over(desk, rt):
+    desk.tabs.clear()
+    _pages(desk)
+    rt.new_turn("daemon")
+    rt.call("daemon", "browser_open", {"url": "mail.example/compose"})
+    desk.say(page_inspect={"name": "Body", "editable": True}, input_type={"check": "ok"})
+    rt.call("daemon", "browser_type", {"target": "e1", "text": "draft"})
+    rt.call("daemon", "browser_open", {"url": "weather.example"})
+    assert len(desk.fake.sent("tabs.open")) == 2 and not desk.fake.sent("page.navigate")
+
+
+@pytest.mark.parametrize("title, mine", [("YouTube - Brave", True), ("YouTube and 2 more pages - Personal - Edge", True),
+                                         ("YouTube Music - Brave", False)])
+def test_a_browser_window_is_the_tabs_only_with_the_whole_title(desk, title, mine):
+    desk.window["title"] = title
+    t = {"tab": 7, "title": "YouTube", "url": "https://youtube.com/", "window_type": "normal"}
+    assert bool(abu._window_of(t, "brave")) is mine
+
+
+def test_a_shortcut_without_a_profile_keeps_to_the_configured_one(world):
+    school = host("brave", "Profile 1", "School")
+    world.hosts = [HOST, school]
+    config('[browser]\nuse = "abu"\nprofile = "School"\n')
+    assert abu.profiles({"name": "WhatsApp", "url": "https://web.whatsapp.com/"}) == [school.key]
+    assert abu.profiles({"url": "https://x.com/", "flags": ["--profile-directory=Default"]}) == [HOST.key]
 
 
 def test_moving_between_aurens_calls_is_the_user_and_they_arent_pulled_back(desk, rt):

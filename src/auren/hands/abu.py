@@ -417,10 +417,10 @@ def _app_profile(h: abu_client.Host, web: dict) -> bool:
 
 
 def profiles(web: dict | None = None) -> list[str]:
-    """A shortcut has its own profile flags. Ordinary tabs follow the configured browser and profile."""
-    if web:
+    """A shortcut with profile flags goes by them; else, like ordinary tabs, by the configured browser and profile."""
+    if web and (desktop.webapp_flag(web, "profile-directory") or desktop.webapp_flag(web, "user-data-dir")):
         return [h.key for h in _connected(None, "") if _app_profile(h, web)]
-    return [h.key for h in _connected(*_wanted(None))]
+    return [h.key for h in _connected(*_wanted(None)) if not web or _app_profile(h, web)]
 
 
 def browser_of(key: str) -> str:
@@ -445,6 +445,11 @@ def use(key: str, t: dict) -> None:
     _state.update(tab=t["tab"], key=key)
 
 
+def keep(key: str, tab: int) -> None:
+    """Something is waiting on this page (typed text, a question about it): don't load another page over it."""
+    _fresh.discard((key, tab))
+
+
 def request(key: str, method: str, tab: int, **params):
     """One abu request about a tab, with the browser tools' errors and end of turn."""
     if error := _taken_error(key, tab):
@@ -453,6 +458,9 @@ def request(key: str, method: str, tab: int, **params):
 
 
 # --- showing a tab ------------------------------------------------------------------------------------
+
+_SUFFIX = r"(?:$| [-–—] | and \d+ more pages?)"           # what a browser puts after the tab's title (Edge: "and 2 more")
+
 
 def _window_of(t: dict, browser: str, profile: str = "") -> dict | None:
     """A web app by its class, a browser by its active tab's title. Of windows titled alike, the one focused
@@ -467,7 +475,7 @@ def _window_of(t: dict, browser: str, profile: str = "") -> dict | None:
             hits = [w for w in hits or wins if title and w.get("title") == title
                     and ("__" in (w.get("class") or "") or browser in (w.get("class") or "").lower())]
     else:                                   # only that browser's: a terminal titled like the tab is never touched
-        hits = [w for w in wins if title and (w.get("title") or "").startswith(title)
+        hits = [w for w in wins if title and re.match(re.escape(title) + _SUFFIX, w.get("title") or "")
                 and browser in (w.get("class") or "").lower() and "__" not in w["class"]]
     return min(hits, key=lambda w: w.get("focusHistoryID", 99), default=None)
 
@@ -639,27 +647,32 @@ def launch_webapp(web: dict, url: str, before: set[tuple[str, int]],
     return None
 
 
-def _open_webapp(web: dict, url: str) -> str | None:
-    """A quiet request can use an open app, but mustn't start one."""
-    before = set()
+def _open_webapp(web: dict, url: str, new_tab: bool) -> str | None:
+    """Work in the site's installed app, starting it if needed. None when a browser tab is the right place: a
+    request that mustn't change the screen, with the app closed or showing something else."""
+    before, found = set(), []
     page = _app_page(url)
+    opening = page[1:] == ("", "", "") or page == _app_page(web["url"])     # "open YouTube": no page in particular
     view = desktop.current_view()
     for key in profiles(web):
         for t in _tabs(key):
+            before.add((key, t["tab"]))
+            if t.get("window_type") == "app" and desktop.web_host(t.get("url") or "") == page[0]:
+                found.append((key, t))
+    if found:                                               # the window already on that page, if one is
+        key, t = next((f for f in found if _app_page(f[1]["url"]) == page), found[0])
+        there = opening or _app_page(t["url"]) == page
+        if there or not (new_tab or view.quiet):            # else what it shows stays
             tab = t["tab"]
-            before.add((key, tab))
-            if t.get("window_type") != "app" or desktop.web_host(t.get("url") or "") != page[0]:
-                continue
             if error := _taken_error(key, tab):
                 raise error
             if t.get("held") and t["held"]["session"] != SESSION:
                 raise BrowserError("another agent is working in that tab: leave it to them")
             use(key, t)
-            return _read_tab(key, tab, f": working in the {web['name']} web app",
-                             navigate=url if _app_page(t["url"]) != page else "")
+            return _read_tab(key, tab, f": working in the {web['name']} web app", navigate="" if there else url)
     if view.quiet:
         return None
-    if w := desktop.webapp_window(web, desktop.windows()):
+    if not found and (w := desktop.webapp_window(web, desktop.windows())):
         if view.may_show():
             desktop.hide_scratchpad()
             desktop.show_window(w)
@@ -721,7 +734,7 @@ def browser_open(url: str, browser: str = "", show: bool | None = None, new_tab:
     elif not re.match(r"^[a-z][a-z0-9+.-]*:", url, re.I):
         url = "https://" + url
     if not browser and (web := desktop.webapp_for(url)):
-        if result := _open_webapp(web, url):
+        if result := _open_webapp(web, url, new_tab):
             return result
     try:
         h = _choose(browser or None, start=not view.quiet)
@@ -805,11 +818,12 @@ def browser_click(target: str, tab: int | None = None, expect_download: bool = F
 
 def _after_input(key: str, tab: int, result: dict) -> str:
     # abu already holds a page-opened tab as claimed. It never goes in _opened.
-    if child := _read_events(key, opener=tab):
-        if error := _taken_error(key, child):
-            raise error
+    if (child := _read_events(key, opener=tab)) and not _taken_error(key, child):
         _state.update(key=key, tab=child)
-        return _read_tab(key, child, ", opened by the page", fresh=True)
+        try:
+            return _read_tab(key, child, ", opened by the page", fresh=True)
+        except BrowserError:        # it closed again (a payment popup, a download): the input still happened
+            _state.update(tab=tab)
     return _observed(result)
 
 
@@ -884,6 +898,8 @@ def browser_type(target: str, text: str, submit: bool = False, tab: int | None =
     key, t = _current_key(), _tab(tab)
     ref = _ref(key, t, target)
     params = {"expect": guard} if guard else {}
+    if not submit:
+        keep(key, t)
     r = _call(key, "input.type", tab=t, ref=ref, text=text, replace=True, submit=submit, **params)
     check = r.get("check")
     if check != "ok":

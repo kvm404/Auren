@@ -848,6 +848,7 @@ def _find_app(app: WhatsApp | Discord) -> Tab:
         return Tab(key, t["tab"])
     abu.browser_open(app.url, show=view.show, new_tab=True)
     here = abu.page()
+    abu.keep(here["browser"], here["tab"])                  # the chat's tab is no place for another page
     return Tab(here["browser"], here["tab"])
 
 

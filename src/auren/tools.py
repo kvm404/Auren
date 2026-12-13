@@ -330,7 +330,8 @@ class Runtime:
         try:
             yield c
         finally:
-            view.settle()
+            if lock is SCREEN:      # a click or a key can switch workspaces unsaid; else a switch is the user's
+                view.settle()
             desktop.view.reset(view_token)
             _call.reset(token)
 
@@ -506,7 +507,10 @@ def _gate(kinds: set[str], question: str, run: Callable, check: Callable[[], Non
     if sum(p.turn == turn for p in rt.batch(c.session)) >= safety.MAX_BATCH:
         return (f"error: {safety.MAX_BATCH} questions are already waiting for the user's answer. Don't ask more "
                 "now: ask about those, and do the rest after they answer.")
-    where = web.show_tab(page["browser"], page["tab"]) if page and web.using_abu() else ""
+    where = ""
+    if page and web.using_abu():                            # they see what they are asked about, and it stays
+        web.keep(page["browser"], page["tab"])
+        where = web.show_tab(page["browser"], page["tab"])
     c.asked = True
     ask = rt.confirmations.request(c.session, turn, question, run, check, c.lock, kinds=kinds, say=say)
     if where:
@@ -624,7 +628,7 @@ def open_url(url: str, app_mode: bool = False, browser: str = "") -> str:
     """Show a URL in the site's installed app (abu), the default browser, or a named one (chrome, brave).
     app_mode=True opens it as a standalone web-app window. To read or act on a page, use browser_open."""
     if not browser and web.using_abu() and desktop.webapp_for(url if "://" in url else "https://" + url):
-        return browser_open(url, show=True, new_tab=True)
+        return browser_open(url, show=True)
     return _run(desktop.open_url, url, app_mode, browser)
 
 
