@@ -829,7 +829,7 @@ def test_a_quiet_open_uses_a_background_tab_instead_of_launching_the_app(desk):
     desk.say(tabs_open=lambda **kw: desk.tabs.append(tab(8, kw["url"], "Home / X", OPENED)) or {"tab": 8})
     out = abu.browser_open("x.com", show=False)
     assert "in the background on workspace 3" in out
-    assert desk.fake.sent("tabs.open") == [{"url": "https://x.com", "group": False, "active": False}]
+    assert desk.fake.sent("tabs.open") == [{"url": "https://x.com", "group": False, "active": False, "claim": True}]
     assert not desk.fake.sent("tabs.activate") and not desk.dispatches and not desk.spawned
 
 
@@ -904,7 +904,7 @@ def test_a_confirmation_shows_the_page_before_asking(desk, rt, tool, args):
 def test_opening_a_bare_host_uses_https_and_makes_the_new_tab_current(world):
     world.say(tabs_list={"tabs": []}, tabs_open={"tab": 12}, page_snapshot={"title": "Example", "snapshot": "- text"})
     out = abu.browser_open("example.com")
-    assert world.fake.sent("tabs.open") == [{"url": "https://example.com", "group": False, "active": True}]
+    assert world.fake.sent("tabs.open") == [{"url": "https://example.com", "group": False, "active": True, "claim": True}]
     assert out.startswith("(tab 12 in Brave (Me))\n") and "Title: Example" in out
     assert abu._state == {"tab": 12, "key": KEY}
 
@@ -927,7 +927,7 @@ def test_a_tab_auren_already_held_that_abu_hands_back_isnt_counted_as_just_opene
 def test_a_full_address_is_opened_as_it_is(world):
     world.say(tabs_list={"tabs": []}, tabs_open={"tab": 12})
     abu.browser_open("http://localhost:3000/app")
-    assert world.fake.sent("tabs.open") == [{"url": "http://localhost:3000/app", "group": False, "active": True}]
+    assert world.fake.sent("tabs.open") == [{"url": "http://localhost:3000/app", "group": False, "active": True, "claim": True}]
 
 
 def test_a_page_already_open_in_an_auren_tab_is_reused_not_opened_twice(world):
@@ -947,7 +947,7 @@ def test_a_page_already_open_in_an_auren_tab_is_reused_not_opened_twice(world):
 def test_a_different_query_fragment_or_path_is_a_different_page(world, open_tab, wanted):
     world.say(tabs_list={"tabs": [tab(5, url=open_tab, held=OPENED)]}, tabs_open={"tab": 6})
     abu.browser_open(wanted)
-    assert world.fake.sent("tabs.open") == [{"url": "https://" + wanted, "group": False, "active": True}]
+    assert world.fake.sent("tabs.open") == [{"url": "https://" + wanted, "group": False, "active": True, "claim": True}]
     assert abu._state["tab"] == 6
 
 
@@ -957,8 +957,8 @@ def test_a_page_open_in_a_tab_that_isnt_auren_s_is_not_reused(world):
                                   tab(8, url="https://example.com/other", window_type="app")]},
               tabs_open={"tab": 9})
     abu.browser_open("example.com")
-    assert world.fake.sent("tabs.open") == [{"url": "https://example.com", "group": False, "active": True}]
-    assert "tabs.claim" not in world.fake.methods()           # never the user's ordinary tab
+    assert world.fake.sent("tabs.open") == [{"url": "https://example.com", "group": False, "active": True, "claim": True}]
+    assert "tabs.claim" not in world.fake.methods()           # abu itself takes only a tab nobody holds
 
 
 DISCORD = tab(6, url="https://discord.com/app/", title="Discord", window_type="app")
@@ -1098,7 +1098,7 @@ def test_a_named_browser_profile_uses_an_ordinary_tab_even_when_auren_holds_the_
     world.webapps = [{"name": "Discord", "url": "https://discord.com/app"}]
     world.say(tabs_list={"tabs": [{**DISCORD, "held": CLAIMED}]}, tabs_open={"tab": 9})
     abu.browser_open("discord.com/app", browser)
-    assert world.fake.sent("tabs.open") == [{"url": "https://discord.com/app", "group": False, "active": True, "new_tab": True}]
+    assert world.fake.sent("tabs.open") == [{"url": "https://discord.com/app", "group": False, "active": True, "claim": True, "new_tab": True}]
     assert abu._state == {"key": school.key, "tab": 9} and not world.spawned
 
 
@@ -1128,7 +1128,7 @@ def test_a_bookmark_is_found_in_the_profiles_bookmarks_file(world, tmp_path):
     world.hosts = [_bookmarks(tmp_path, Gmail="https://mail.google.com/mail/u/0/", Maps="https://maps.test/")]
     world.say(tabs_list={"tabs": []}, tabs_open={"tab": 3})
     abu.browser_open("bookmark:gmail")
-    assert world.fake.sent("tabs.open") == [{"url": "https://mail.google.com/mail/u/0/", "group": False, "active": True}]
+    assert world.fake.sent("tabs.open") == [{"url": "https://mail.google.com/mail/u/0/", "group": False, "active": True, "claim": True}]
 
 
 def test_a_bookmark_can_start_the_app_with_the_browser_closed(world, tmp_path, monkeypatch):
@@ -2107,3 +2107,39 @@ def test_moving_between_aurens_calls_is_the_user_and_they_arent_pulled_back(desk
     desk.here, desk.dispatches[:] = "5", []
     assert "in the background on workspace 3" in rt.call("daemon", "browser_switch", {"tab": "7"})[0]
     assert not desk.dispatches
+
+
+def _pages(desk):
+    """tabs.open adds a tab auren holds; page.navigate takes the current one elsewhere."""
+    def opened(url, **kw):
+        n = 20 + len(desk.tabs)
+        desk.tabs.append(tab(n, url, "Example", OPENED) | {"active": True})
+        return {"tab": n, "new_window": kw.get("new_window", False)}
+    desk.say(tabs_open=opened)
+
+
+def test_the_next_page_of_a_request_loads_in_the_same_tab(desk, rt):
+    desk.tabs.clear()
+    _pages(desk)
+    desk.tabs.append(tab(1, "https://mail.example/", held=None))       # theirs, on another page
+    rt.new_turn("daemon")
+    rt.call("daemon", "browser_open", {"url": "example.com/a"})
+    out = rt.call("daemon", "browser_open", {"url": "other.example/b"})[0]
+    assert "now on this page" in out
+    assert len(desk.fake.sent("tabs.open")) == 1
+    assert desk.fake.sent("page.navigate") == [{"tab": 21, "url": "https://other.example/b"}]
+    rt.call("daemon", "browser_open", {"url": "example.com/c", "new_tab": True})
+    assert len(desk.fake.sent("tabs.open")) == 2                       # both are wanted
+    rt.new_turn("daemon")                                              # what was shown stays
+    rt.call("daemon", "browser_open", {"url": "example.com/d"})
+    assert len(desk.fake.sent("tabs.open")) == 3 and len(desk.fake.sent("page.navigate")) == 1
+
+
+def test_the_users_own_tab_on_the_page_is_reused_and_never_navigated(desk, rt):
+    desk.tab.update(held=None)                                         # theirs, on the page asked for
+    desk.say(tabs_open=lambda **kw: desk.tab.update(held=CLAIMED) or {"tab": 7, "reused": "claimed"})
+    rt.new_turn("daemon")
+    assert "which stays theirs" in rt.call("daemon", "browser_open", {"url": "example.com"})[0]
+    rt.call("daemon", "browser_open", {"url": "example.com/next"})
+    assert len(desk.fake.sent("tabs.open")) == 2
+    assert not desk.fake.sent("page.navigate") and not abu._opened and not abu._fresh

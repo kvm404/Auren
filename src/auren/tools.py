@@ -624,7 +624,7 @@ def open_url(url: str, app_mode: bool = False, browser: str = "") -> str:
     """Show a URL in the site's installed app (abu), the default browser, or a named one (chrome, brave).
     app_mode=True opens it as a standalone web-app window. To read or act on a page, use browser_open."""
     if not browser and web.using_abu() and desktop.webapp_for(url if "://" in url else "https://" + url):
-        return browser_open(url, show=True)
+        return browser_open(url, show=True, new_tab=True)
     return _run(desktop.open_url, url, app_mode, browser)
 
 
@@ -917,13 +917,15 @@ def _sent_by(label: str, here: dict, button: str | None) -> tuple[str, Callable[
 
 
 @tool(repeatable=True, lock=BROWSER)
-def browser_open(url: str, browser: str = "", show: bool | None = None) -> str:
+def browser_open(url: str, browser: str = "", show: bool | None = None, new_tab: bool = False) -> str:
     """Open and read a page or 'bookmark:<name or folder/name>'. With abu, leave browser empty to use the
     site's installed web app first, opening it if needed. Name a browser (chrome, brave, chromium, helium,
     edge, vivaldi) or, with abu, a profile like 'Helium (School)' only when requested. Ordinary browsing
     reuses an auren tab on that address or opens one. With abu it's brought on screen, except for a request
-    from the phone. Pass show=False for "just tell me", show=True to show it on the computer from the phone."""
-    return _web(_run(web.browser_open, url, browser, show))
+    from the phone. Pass show=False for "just tell me", show=True to show it on the computer from the phone.
+    With abu, the next page of the same request loads in the same tab: pass new_tab=True when both pages
+    should stay open."""
+    return _web(_run(web.browser_open, url, browser, show, new_tab))
 
 
 @tool(repeatable=True, lock=BROWSER)

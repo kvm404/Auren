@@ -1164,7 +1164,7 @@ def test_without_a_launcher_or_an_app_a_new_tab_is_opened(world, rt):
     world.browser.opener = lambda url: WhatsApp([person("Sam Lee")], open="Sam Lee")
     out = send(rt, "whatsapp", "Sam Lee")
     assert out.startswith("sent:")
-    assert world.browser.sent("tabs.open") == [{"url": "https://web.whatsapp.com/", "group": False, "active": True}]
+    assert world.browser.sent("tabs.open") == [{"url": "https://web.whatsapp.com/", "group": False, "active": True, "claim": True}]
 
 
 def test_a_window_abu_cant_reach_is_brought_to_the_front_for_screen_control(world, rt):

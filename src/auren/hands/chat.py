@@ -846,7 +846,7 @@ def _find_app(app: WhatsApp | Discord) -> Tab:
     if free:
         abu.use(key, t)
         return Tab(key, t["tab"])
-    abu.browser_open(app.url, show=view.show)
+    abu.browser_open(app.url, show=view.show, new_tab=True)
     here = abu.page()
     return Tab(here["browser"], here["tab"])
 

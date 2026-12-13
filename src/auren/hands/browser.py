@@ -506,8 +506,9 @@ def _mask_url(url: str) -> str:
 
 # --- tools ----------------------------------------------------------------------------
 
-def browser_open(url: str, browser: str = "", show: bool | None = None) -> str:
-    """Open a URL (or 'bookmark:<name or folder/name>') in a new auren tab and read it. show: abu's; unused here."""
+def browser_open(url: str, browser: str = "", show: bool | None = None, new_tab: bool = False) -> str:
+    """Open a URL (or 'bookmark:<name or folder/name>') in a new auren tab and read it. show, new_tab: abu's;
+    unused here."""
     b = _browser(browser)
     if "…" in url:
         raise BrowserError("that URL is shortened for display; open bookmarks with 'bookmark:<name>' instead")

@@ -56,6 +56,7 @@ READS = {"tabs.list", "page.snapshot", "page.inspect"}      # safe to send again
 _conns: dict[str, abu_client.Connection] = {}
 _state: dict = {"tab": None, "key": None}
 _opened: set[tuple[str, int]] = set()                       # (host key, tab) of tabs auren opened itself: the only ones it closes
+_fresh: set[tuple[str, int]] = set()                        # those of this request: its next page loads in the same one
 _timers: dict[str, threading.Timer] = {}
 _timer_lock = threading.Lock()
 _cancelled: set[str] = set()                                # hosts where the user pressed Cancel on the debugging bar
@@ -272,6 +273,7 @@ def _end_turn(key: str, timer: threading.Timer | None = None) -> None:
 def new_turn() -> None:
     """The user said something new: let go of the tabs, and a Cancel from the debugging bar or a tab they took
     back is over. Each profile is reset on its own thread, so one that is slow doesn't hold up the others."""
+    _fresh.clear()
     with _timer_lock:
         timers = list(_timers.values())
         _timers.clear()
@@ -688,7 +690,7 @@ class _Where:
         return Path(self.h.user_data_dir) / self.h.profile_dir
 
 
-def browser_open(url: str, browser: str = "", show: bool | None = None) -> str:
+def browser_open(url: str, browser: str = "", show: bool | None = None, new_tab: bool = False) -> str:
     view = desktop.current_view()
     if show is not None:                    # it holds for the rest of the request
         view.show = show
@@ -723,20 +725,29 @@ def browser_open(url: str, browser: str = "", show: bool | None = None) -> str:
     if same:
         _state.update(tab=same, key=h.key)
         return _read_tab(h.key, same, ", already open: switched to it")
-    # Otherwise abu can return an app tab we hold, even for a browser the user named.
-    held_app = any(t.get("window_type") == "app" and _norm(t.get("url")) == _norm(url) for t in mine)
-    fresh = {"new_tab": True} if browser and held_app else {}
+    current = (h.key, _state["tab"])
+    if (not new_tab and _state["key"] == h.key and current in _fresh
+            and any(t["tab"] == current[1] and t.get("window_type") != "app" for t in mine)):
+        return _read_tab(*current, ": the tab opened for this request, now on this page", navigate=url)
+    # abu hands back a tab already showing the page, the user's own too (claimed, so never navigated or closed).
+    # Not an app window when a browser was named, nor a tab they took back.
+    there = [t for t in tabs if _norm(t.get("url")) == _norm(url)]
+    own = {}
+    if any((browser and t.get("window_type") == "app") or taken(h.key, t["tab"]) for t in there):
+        own["new_tab"] = True
     front = view.may_show()
     if not any(t.get("window_type") == "normal" for t in tabs):
         if view.quiet:
             raise BrowserError("no browser window is open for a background tab (to open one on the computer, "
                                "pass show=True)")
         desktop.moved({"kind": "app", "name": h.browser})
-    r = _call(h.key, "tabs.open", url=url, group=False, active=front, **fresh)
+    r = _call(h.key, "tabs.open", url=url, group=False, active=front, claim=True, **own)
     if not r.get("reused"):                                  # abu can hand back one auren held (after a redirect)
         _opened.add((h.key, r["tab"]))
+        _fresh.add((h.key, r["tab"]))
     _state.update(tab=r["tab"], key=h.key)
-    return _read_tab(h.key, r["tab"])
+    return _read_tab(h.key, r["tab"], ": the tab they already had open, which stays theirs"
+                     if r.get("reused") == "claimed" else "")
 
 
 def resolve(target: str, tab: int | None = None) -> str:
