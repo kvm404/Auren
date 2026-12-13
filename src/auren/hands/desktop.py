@@ -24,12 +24,14 @@ import subprocess
 import sys
 import time
 from contextvars import ContextVar
+from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
 from urllib.parse import urlsplit
 
 from .. import notice
 from ..profile import Profile
+from . import screen
 
 HOME = Path.home()
 
@@ -76,6 +78,68 @@ def monitors() -> list[dict]:
     return json.loads(sh(["hyprctl", "monitors", "-j"]))
 
 
+def workspace() -> str:
+    """The workspace in front on the focused monitor, including the scratchpad."""
+    if sys.platform != "darwin":
+        try:
+            m = next(m for m in monitors() if m.get("focused"))
+            return (m.get("specialWorkspace") or {}).get("name") or m["activeWorkspace"]["name"]
+        except (DesktopError, OSError, ValueError, KeyError, StopIteration):
+            pass
+    return ""
+
+
+@dataclass
+class View:
+    """One request, including its confirmations. Once the user goes elsewhere, leave them there."""
+    here: str = ""
+    phone: bool = False
+    show: bool | None = None
+    away: bool = False
+    launching: dict | None = None
+
+    @property
+    def quiet(self) -> bool:
+        """They asked only to be told, or asked from the phone: the computer's screen stays as it is."""
+        return self.show is False or (self.show is None and self.phone)
+
+    def settle(self) -> None:
+        """Auren just acted: wherever that left the screen (a click, a key) isn't the user's doing."""
+        if self.here and not self.away:
+            self.here = workspace() or self.here
+
+    def may_show(self) -> bool:
+        if self.away or self.quiet:
+            return False
+        if self.here and (now := workspace()) and now != self.here:
+            # A launcher returns before the window gets focus. Only its own window counts.
+            if self.launching:
+                address = screen.active_window()
+                active = [w for w in windows() if w["address"] == address]
+                app = self.launching
+                if (webapp_window(app, active) if "url" in app else _is_open(app, active)):
+                    self.here, self.launching = now, None
+                    return True
+            self.away = True
+        return not self.away
+
+
+view: ContextVar[View] = ContextVar("auren_view")
+
+
+def current_view() -> View:
+    if (v := view.get(None)) is None:
+        v = View()
+        view.set(v)
+    return v
+
+
+def moved(launching: dict | None = None) -> None:
+    """Auren switched workspaces itself, or started a window that may still take focus."""
+    if (v := view.get(None)) and v.here:
+        v.here, v.launching = workspace() or v.here, launching
+
+
 def _showing_special() -> str:
     """The special workspace showing on the focused monitor ("special:scratchpad"), or ""."""
     for m in monitors():
@@ -92,6 +156,7 @@ def hide_scratchpad() -> bool:
     if special:
         dispatch(f"hl.dsp.workspace.toggle_special({_lua(special.removeprefix('special:'))})")
         time.sleep(0.15)
+        moved()
         return True
     return False
 
@@ -114,6 +179,7 @@ def make_room() -> None:
         if sum(w.get("mapped", True) and not w.get("floating") and w["workspace"]["name"] == here for w in windows()) < 2:
             return
         dispatch('hl.dsp.focus({ workspace = "empty" })')
+        moved()
     except Exception:  # noqa: BLE001 - a nicety: the window then opens where the user is
         return
     _room.set(True)
@@ -215,6 +281,7 @@ def show_window(w: dict) -> None:
     if ws.startswith("special:") and ws not in showing:     # already showing on some monitor: leave it there
         dispatch(f"hl.dsp.workspace.toggle_special({_lua(ws.removeprefix('special:'))})")
     dispatch(f"hl.dsp.focus({{ window = {_lua('address:' + w['address'])} }})")
+    moved()
 
 
 def show_herdr(w: dict | None = None) -> bool:
@@ -318,6 +385,7 @@ def _describe(w: dict) -> str:
 def focus_window(window: str) -> str:
     w = find_window(window)
     dispatch(f"hl.dsp.focus({{ window = {_lua('address:' + w['address'])} }})")
+    moved()
     return f"focused {_describe(w)}"
 
 
@@ -335,6 +403,8 @@ def move_window(window: str | dict, workspace: str | int, follow: bool = False) 
     ws = _workspace(workspace)
     dispatch(f"hl.dsp.window.move({{ workspace = {_lua(ws)}, follow = {'true' if follow else 'false'}, "
              f"window = {_lua('address:' + w['address'])} }})")
+    if follow:
+        moved()
     return f"moved {w.get('class')} to workspace {ws}"
 
 
@@ -342,6 +412,7 @@ def switch_workspace(workspace: str | int) -> str:
     ws = str(workspace).strip().lower().replace("workspace", "").strip()
     ws = {"next": "e+1", "previous": "e-1", "last": "previous", "back": "previous"}.get(ws, ws)
     dispatch(f"hl.dsp.focus({{ workspace = {_lua(ws)} }})")
+    moved()
     return f"switched to workspace {workspace}"
 
 
@@ -412,10 +483,13 @@ def webapp_window(app: dict, wins: list[dict]) -> dict | None:
     return by_host
 
 
-def start_webapp(app: dict, url: str = "", workspace: str | int | None = None) -> None:
-    hide_scratchpad()
-    if workspace is None:
-        make_room()
+def start_webapp(app: dict, url: str = "", workspace: str | int | None = None, aside: bool = False) -> None:
+    """aside: the user has moved on, so their view isn't switched for it."""
+    if not aside:
+        hide_scratchpad()
+        if workspace is None:
+            make_room()
+    moved(app)
     spawn(["omarchy-launch-webapp", url or app["url"], *app.get("flags", [])])
 
 
@@ -501,6 +575,7 @@ def launch_app(app: str, workspace: str | int | None = None, follow: bool = True
     before = {w["address"] for w in wins}
     if workspace is None and not _is_open(a, wins):
         make_room()
+    moved(a)
     if a["kind"] == "tui":
         spawn(["omarchy-launch-or-focus-tui", a["command"]])
     else:

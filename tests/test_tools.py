@@ -139,7 +139,7 @@ def test_a_confirmation_is_checked_and_run_without_another_browser_call_between(
         return real_field_of(target)
 
     monkeypatch.setattr(web, "field_of", slow_field_of)
-    monkeypatch.setattr(web, "browser_open", lambda url, browser="": p.where.update(tab=8) or "opened")
+    monkeypatch.setattr(web, "browser_open", lambda url, browser="", show=None: p.where.update(tab=8) or "opened")
     confirm = threading.Thread(target=lambda: rt.call("daemon", "confirm_action", {"token": asked["token"]}))
     confirm.start()
     checking.wait(1)

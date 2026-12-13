@@ -871,7 +871,8 @@ class Daemon:
         """An exact command (quick.match) is done here, without the brain. If it can't be done, the brain gets the
         request as if this never ran (and says nothing of it)."""
         t0 = time.perf_counter()
-        self.tools.new_turn(SESSION, said=text)             # counted once: the brain's turn below doesn't count it again
+        # counted once: the brain's turn below doesn't count it again
+        self.tools.new_turn(SESSION, said=text, phone=turn.origin == "phone")
         doing, _ = describe(fast.tool, fast.args)
         self.set_state("working", doing, tool=fast.tool, transcript=text)
         if kind := notice_kind(fast.tool):
@@ -934,7 +935,8 @@ class Daemon:
         # Counted here, before "thinking" shows: a cancel from now on sticks (the worker can't undo it). The judge
         # reads what the user said once: an answer's follow-up (brain_text) was counted by _answer.
         self.tools.new_turn(SESSION, same_task=same_task,          # once per user message, whichever brain answers
-                            said="" if brain_text is not None else text, own_words=source != "phone-share")
+                            said="" if brain_text is not None else text, own_words=source != "phone-share",
+                            phone=bool(turn and turn.origin == "phone"))
         earlier, self._earlier = self._earlier, ()
         to_brain = (brain_text or text) if not earlier else f"({' '.join(earlier)})\n{brain_text or text}"
         if turn and turn.origin == "phone":

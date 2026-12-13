@@ -824,35 +824,41 @@ def _find_app(app: WhatsApp | Discord) -> Tab:
             return Tab(key, t["tab"])
     if kept:
         raise ChatError(f"{app.name} is open, but {kept}: leave it to them")
+    view = desktop.current_view()
     if window := _outside(app, web):
-        with contextlib.suppress(Exception):
-            desktop.hide_scratchpad()
-            desktop.show_window(window)
-        raise Outside(f"{app.name} is open in a window the browser tools can't reach, now in front: use screen "
-                      "control (look_at_screen) there.")
-    if web:
+        front = view.may_show()
+        if front:
+            with contextlib.suppress(Exception):
+                desktop.hide_scratchpad()
+                desktop.show_window(window)
+        raise Outside(f"{app.name} is open in a window the browser tools can't reach{', now in front' if front else ''}: "
+                      "use screen control (look_at_screen) there.")
+    if web and not view.quiet:
         if opened := abu.launch_webapp(web, web["url"], before, app.serves):
             return Tab(*opened)
         raise Outside(f"Opened the {app.name} web app, but the browser tools can't reach it: use screen control "
                       "(look_at_screen) there.")
-    if native := next((a for a in apps.get("apps", []) if re.search(app.window, f"{a['name']} {a['id']}", re.I)), None):
+    native = next((a for a in apps.get("apps", []) if re.search(app.window, f"{a['name']} {a['id']}", re.I)), None)
+    if native and view.may_show():
         desktop.launch_app(native["name"])
         raise Outside(f"Opened the {native['name']} app. The browser tools can't work in it: use screen control "
                       "(look_at_screen) there.")
     if free:
         abu.use(key, t)
         return Tab(key, t["tab"])
-    abu.browser_open(app.url)
+    abu.browser_open(app.url, show=view.show)
     here = abu.page()
     return Tab(here["browser"], here["tab"])
 
 
-def open_chat(app: str, to: str = "", server: str = "") -> Chat:
+def open_chat(app: str, to: str = "", server: str = "", show_it: bool | None = None) -> Chat:
     """The app's tab (abu's current one afterwards), loaded; with `to`, that chat open in it."""
     a = _app(app)
     to, server = to.strip(), server.strip()
     if to and _own(to) and not a.has_own:
         raise ChatError(f"{a.name} has no chat with yourself: ask who to send it to")
+    if show_it is not None:
+        desktop.current_view().show = show_it
     where = _find_app(a)
     page, _ = where.wait(lambda p: a.loaded(p) or a.logged_out(p), LOAD_WAIT)
     if not a.loaded(page):
@@ -870,40 +876,11 @@ def open_chat(app: str, to: str = "", server: str = "") -> Chat:
                 picked=hit.picked or hit.username.casefold() == to.lstrip("@").casefold() != "")
 
 
-def _window_of(t: dict, browser: str) -> dict | None:
-    """The Hyprland window showing that tab: a web app's by its class (then title), a browser's by its title. By
-    title only that browser's windows count: a terminal titled like the tab is never touched."""
-    title = t.get("title") or ""
-    windows = [w for w in desktop.windows() if w.get("mapped", True)]
-    by_title = [w for w in windows if title and (w.get("title") or "").startswith(title)
-                and browser in (w.get("class") or "").lower()]
-    if t.get("window_type") == "app":
-        mark = f"-{urlsplit(t.get('url') or '').netloc}__"
-        hits = [w for w in windows if mark in (w.get("class") or "")] or by_title
-    else:                                           # a browser's window, not a web app's
-        hits = [w for w in by_title if "__" not in (w.get("class") or "")]
-    return min(hits, key=lambda w: (not (w.get("title") or "").startswith(title), w.get("focusHistoryID", 99)),
-               default=None)
-
-
-def _window(where: Tab) -> dict | None:
-    """The window showing that tab. An ordinary tab is made its browser window's active one first: the window is
-    found by its title."""
-    t = next(t for t in abu.tabs(where.key) if t["tab"] == where.tab)
-    if t.get("window_type") != "app":
-        where.ask("tabs.activate")
-    for _ in range(3):                              # the window's title follows the tab a moment later
-        if window := _window_of(t, abu.browser_of(where.key)):
-            return window
-        time.sleep(POLL)
-    return None
-
-
 def _widen(where: Tab) -> bool:
     """Give the tab's window the screen's width: a tiled window that shares its workspace goes to an empty one.
     The view stays where it is (show() goes there). False when nothing was moved."""
     try:
-        window = _window(where)
+        window = abu.window(where.key, where.tab, activate=True)
         if window is None or window.get("floating"):
             return False
         if not any(w["address"] != window["address"] and w.get("mapped", True) and not w.get("floating")
@@ -916,32 +893,24 @@ def _widen(where: Tab) -> bool:
         return False
 
 
-def show(c: Chat) -> None:
-    """Bring the window with the chat to the front, a narrow WhatsApp on a workspace of its own first (the user
-    could not use it as it is). A nicety: it never fails what was asked for."""
-    try:
-        if c.app.narrow(c.page):
-            c.moved = _widen(c.where) or c.moved
-        desktop.hide_scratchpad()
-        if window := _window(c.where):
-            desktop.show_window(window)
-        else:
-            log.info("no window found for the %s tab", c.app.name)
-    except Exception:  # noqa: BLE001
-        log.warning("couldn't show the %s window", c.app.name, exc_info=True)
+def show(c: Chat) -> str:
+    """Bring the chat to the front, a narrow WhatsApp on a workspace of its own first (the user couldn't use
+    it as it is), and say where it is."""
+    if desktop.current_view().may_show() and c.app.narrow(c.page):
+        c.moved = _widen(c.where) or c.moved
+    return abu.show_tab(c.where.key, c.where.tab)
 
 
-def look(app: str, to: str = "", server: str = "", show_it: bool = True) -> str:
+def look(app: str, to: str = "", server: str = "", show_it: bool | None = None) -> str:
     """What chat_open says: the end of the chat named, or without `to` the app's chats."""
     try:
-        c = open_chat(app, to, server)
+        c = open_chat(app, to, server, show_it)
     except Outside as e:
         return str(e)
-    if show_it:
-        show(c)
+    where = show(c)
     if not c.name:
         return (f"{c.app.name}'s recent chats, not everyone (to reach someone, pass their name as `to`):\n"
-                + safety.untrusted(c.app.listing(c.where, c.page), c.app.name) + c.note)
+                + safety.untrusted(c.app.listing(c.where, c.page), c.app.name) + c.note + "\n" + where)
     page = c.page
     if not c.app.latest(page):                      # they can arrive a moment after the box
         page, _ = c.where.wait(c.app.latest, STEP_WAIT / 2)
@@ -954,7 +923,7 @@ def look(app: str, to: str = "", server: str = "", show_it: bool = True) -> str:
              *(['(the user\'s own chat: to="me")'] if c.own else []),
              "Latest messages, oldest first:", *(messages or ["(none shown)"]), box.line.strip()]
     return (f"{c.app.name}: that chat is open. chat_send takes the same name as `to`. To reply to a message, react "
-            f"or delete, use browser_click / browser_type on these refs.{c.app.hint}{c.note}\n"
+            f"or delete, use browser_click / browser_type on these refs.{c.app.hint}{c.note}\n{where}\n"
             + safety.untrusted("\n".join(lines), c.app.name))
 
 

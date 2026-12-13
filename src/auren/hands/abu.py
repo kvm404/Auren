@@ -13,8 +13,7 @@ The same functions as browser.py (tools.py reaches them through web.py), on abu'
   the click. The tools layer builds it; browser.py (Open Browser Use) takes the argument and ignores it.
 - Auren's tabs are the ones it opened, plus web-app windows (Discord, WhatsApp): browser_tabs lists those too,
   and browser_switch claims one. Unless a browser is named, browser_open uses the site's installed web app,
-  starting it if needed. abu works in app windows and background tabs without taking
-  the user's focus. Claimed tabs are only ever released, never closed.
+  starting it if needed. Pages are shown unless the request is quiet or the user moved on. Claimed tabs are only ever released, never closed.
 - A tab the user takes back in abu's popup (a tab.released event) is left alone until their next message:
   it isn't claimed again, and an action on it says why.
 - abu holds the browser's debugger on a tab while it works (the "started debugging" bar). A few seconds
@@ -28,6 +27,7 @@ from __future__ import annotations
 
 import contextlib
 import json
+import logging
 import queue
 import re
 import threading
@@ -37,10 +37,12 @@ from pathlib import Path
 from urllib.parse import urlsplit
 
 from .. import safety
-from . import abu_client, browsers, desktop
+from . import abu_client, browsers, desktop, screen
 from . import browser as obu_browser
 from . import obu as obu_hosts
 from .browser import RISKY_CLICK, BrowserError  # noqa: F401 - same as Open Browser Use's
+
+log = logging.getLogger("auren.abu")
 
 SESSION = "auren"
 CONNECT_WAIT = 25
@@ -144,6 +146,7 @@ def _choose(name: str | None = None, start: bool = True) -> abu_client.Host:
         raise BrowserError(f"{kind.name} isn't connected to abu: load abu's extension in the profile you use "
                            f"(abu setup {kind.key}), or check with abu doctor")
     try:
+        desktop.moved({"kind": "app", "name": kind.key})
         obu_hosts.open_in(kind, prof)             # a running browser opens a window in that profile
     except obu_hosts.SetupError as e:
         raise BrowserError(str(e)) from None
@@ -205,8 +208,9 @@ def _call(key: str, method: str, timeout: float = 90, **params):
     raise AssertionError("unreachable")
 
 
-def _read_events(key: str) -> None:
-    """Note what abu said on its own: the user pressed Cancel on the debugging bar, or took a tab back."""
+def _read_events(key: str, opener: int | None = None) -> int | None:
+    """Note Cancels and take-backs. Just after an input, also look for a tab it opened."""
+    opened = None
     c = _conns.get(key)
     with _events_lock:
         while c is not None:
@@ -219,6 +223,9 @@ def _read_events(key: str) -> None:
                 _cancelled.add(key)
             elif event == "tab.released" and params.get("by") == "user":
                 _taken.add((key, params.get("tab")))
+            elif event == "tab.opened" and opener is not None and params.get("opener") == opener:
+                opened = params["tab"]
+    return opened
 
 
 def _watch_cancel(key: str) -> bool:
@@ -443,6 +450,62 @@ def request(key: str, method: str, tab: int, **params):
     return _call(key, method, tab=tab, **params)
 
 
+# --- showing a tab ------------------------------------------------------------------------------------
+
+def _window_of(t: dict, browser: str, profile: str = "") -> dict | None:
+    """A web app by its class, a browser by its active tab's title. Don't guess between identical windows."""
+    title = t.get("title") or ""
+    wins = [w for w in desktop.windows() if w.get("mapped", True)]
+    if t.get("window_type") == "app":
+        # An app window's class names its site and profile, not the browser ("chrome-x.com__-Default" in Helium).
+        app = {"url": t.get("url") or "", "flags": [f"--profile-directory={profile}"]}
+        hits = [w for w in wins if desktop.webapp_window(app, [w])]
+        if len(hits) != 1:                  # two windows of one site, or the page went to another site
+            hits = [w for w in hits or wins if title and w.get("title") == title
+                    and ("__" in (w.get("class") or "") or browser in (w.get("class") or "").lower())]
+    else:                                   # only that browser's: a terminal titled like the tab is never touched
+        hits = [w for w in wins if title and (w.get("title") or "").startswith(title)
+                and browser in (w.get("class") or "").lower() and "__" not in w["class"]]
+    return hits[0] if len(hits) == 1 else None
+
+
+def window(key: str, tab: int, activate: bool) -> dict | None:
+    """In the background, identify the window by the tab already active in it."""
+    tabs = _tabs(key)
+    t = next(t for t in tabs if t["tab"] == tab)
+    if not t.get("active"):
+        if activate:
+            request(key, "tabs.activate", tab)
+        elif t["window_type"] != "app":
+            t = next((x for x in tabs if x["window"] == t["window"] and x.get("active")), t)
+    for attempt in range(3):                 # the window title can lag behind activation
+        if attempt:
+            time.sleep(0.15)
+        if w := _window_of(t, browser_of(key), _host(key).profile_dir):
+            return w
+    return None
+
+
+def show_tab(key: str, tab: int) -> str:
+    """Bring the tab forward when wanted. abu emulates focus, so only the desktop can confirm it."""
+    view = desktop.current_view()
+    front = view.may_show()
+    try:
+        w = window(key, tab, front)
+        if w and front and view.may_show():
+            if not w["workspace"]["name"].startswith("special:"):
+                desktop.hide_scratchpad()
+            desktop.show_window(w)
+            if (any(t["tab"] == tab and t.get("active") for t in _tabs(key))
+                    and screen.active_window() == w["address"] and desktop.workspace() == w["workspace"]["name"]):
+                return "on screen"
+        if not view.may_show():
+            return "in the background" + (f" on workspace {w['workspace']['name']}" if w else "")
+    except Exception:  # noqa: BLE001 - a window that can't be shown doesn't prevent reading the page
+        log.warning("couldn't show tab %s", tab, exc_info=True)
+    return "couldn't be brought forward" if front else "in the background"
+
+
 # --- reading ------------------------------------------------------------------------------------
 
 def _observed(r: dict) -> str:
@@ -552,7 +615,9 @@ def launch_webapp(web: dict, url: str, before: set[tuple[str, int]],
                   matches: Callable[[str], bool]) -> tuple[str, int] | None:
     """Wait for the shortcut's new app tab. An ordinary tab can be on the very same page."""
     default = browsers.default_kind()
-    desktop.start_webapp(web, url)
+    aside = not desktop.current_view().may_show()           # they moved on: it opens out of their way
+    seen = {w["address"] for w in desktop.windows()} if aside else set()
+    desktop.start_webapp(web, url, aside=aside)
     end = time.monotonic() + CONNECT_WAIT
     while time.monotonic() < end:
         time.sleep(0.5)
@@ -564,35 +629,50 @@ def launch_webapp(web: dict, url: str, before: set[tuple[str, int]],
                     continue
                 if matches(t.get("url") or ""):
                     use(h.key, t)
+                    if aside and (w := desktop.webapp_window(web, [w for w in desktop.windows()
+                                                                   if w["address"] not in seen])):
+                        desktop.move_window(w, "empty")
                     return h.key, t["tab"]
     return None
 
 
-def _open_webapp(web: dict, url: str) -> tuple[str, int, bool]:
-    """The app's profile, tab and whether it was just launched."""
+def _open_webapp(web: dict, url: str) -> str | None:
+    """A quiet request can use an open app, but mustn't start one."""
     before = set()
     page = _app_page(url)
+    view = desktop.current_view()
     for key in profiles(web):
         for t in _tabs(key):
-            before.add((key, t["tab"]))
+            tab = t["tab"]
+            before.add((key, tab))
             if t.get("window_type") != "app" or desktop.web_host(t.get("url") or "") != page[0]:
                 continue
-            if error := _taken_error(key, t["tab"]):
+            if error := _taken_error(key, tab):
                 raise error
             if t.get("held") and t["held"]["session"] != SESSION:
                 raise BrowserError("another agent is working in that tab: leave it to them")
             use(key, t)
-            if _app_page(t["url"]) != page:
-                request(key, "page.navigate", t["tab"], url=url)
-            return key, t["tab"], False
-    if window := desktop.webapp_window(web, desktop.windows()):
-        desktop.hide_scratchpad()
-        desktop.show_window(window)
+            return _read_tab(key, tab, f": working in the {web['name']} web app",
+                             navigate=url if _app_page(t["url"]) != page else "")
+    if view.quiet:
+        return None
+    if w := desktop.webapp_window(web, desktop.windows()):
+        if view.may_show():
+            desktop.hide_scratchpad()
+            desktop.show_window(w)
         raise BrowserError(f"The {web['name']} web app is open but abu can't reach it. Use screen control there.")
     # The new app window can already have redirected, for instance to a login page.
     if opened := launch_webapp(web, url, before, lambda at: desktop.web_host(at) == page[0]):
-        return *opened, True
+        return _read_tab(*opened, f": working in the {web['name']} web app", fresh=True)
     raise BrowserError(f"I started the {web['name']} web app, but abu couldn't reach its window. Use screen control there.")
+
+
+def _read_tab(key: str, tab: int, note: str = "", *, navigate: str = "", fresh: bool = False) -> str:
+    where = show_tab(key, tab)
+    if navigate:
+        request(key, "page.navigate", tab, url=navigate)
+    page = browser_read(tab, fresh=fresh)
+    return f"(tab {tab} in {_label(_host(key))}{note})\n{where}\n{page}"
 
 
 class _Where:
@@ -608,7 +688,10 @@ class _Where:
         return Path(self.h.user_data_dir) / self.h.profile_dir
 
 
-def browser_open(url: str, browser: str = "") -> str:
+def browser_open(url: str, browser: str = "", show: bool | None = None) -> str:
+    view = desktop.current_view()
+    if show is not None:                    # it holds for the rest of the request
+        view.show = show
     if "…" in url:
         raise BrowserError("that URL is shortened for display; open bookmarks with 'bookmark:<name>' instead")
     if url.startswith("bookmark:"):
@@ -620,10 +703,14 @@ def browser_open(url: str, browser: str = "") -> str:
     elif not re.match(r"^[a-z][a-z0-9+.-]*:", url, re.I):
         url = "https://" + url
     if not browser and (web := desktop.webapp_for(url)):
-        key, tab, launched = _open_webapp(web, url)
-        return (f"(tab {tab} in {_label(_host(key))}: working in the {web['name']} web app)\n"
-                + browser_read(tab, fresh=launched))
-    h = _choose(browser or None)
+        if result := _open_webapp(web, url):
+            return result
+    try:
+        h = _choose(browser or None, start=not view.quiet)
+    except BrowserError as e:
+        if not view.quiet:
+            raise
+        raise BrowserError(f"{e}. To open it on the computer, pass show=True") from None
     tabs = _tabs(h.key)
     mine = _mine(tabs)
     if not browser:
@@ -631,20 +718,25 @@ def browser_open(url: str, browser: str = "") -> str:
                     and _norm(t.get("url")) == _norm(url) and not taken(h.key, t["tab"])), None)
         if app:
             use(h.key, app)
-            return (f"(tab {app['tab']} in {_label(h)}: working in the web-app window already open, which stays the user's)\n"
-                    + browser_read(app["tab"]))
+            return _read_tab(h.key, app["tab"], ": working in the web-app window already open, which stays the user's")
     same = next((t["tab"] for t in mine if t.get("window_type") != "app" and _norm(t.get("url")) == _norm(url)), None)
     if same:
         _state.update(tab=same, key=h.key)
-        return f"(tab {same} in {_label(h)}, already open: switched to it)\n" + browser_read(same)
+        return _read_tab(h.key, same, ", already open: switched to it")
     # Otherwise abu can return an app tab we hold, even for a browser the user named.
     held_app = any(t.get("window_type") == "app" and _norm(t.get("url")) == _norm(url) for t in mine)
     fresh = {"new_tab": True} if browser and held_app else {}
-    r = _call(h.key, "tabs.open", url=url, group=False, **fresh)
+    front = view.may_show()
+    if not any(t.get("window_type") == "normal" for t in tabs):
+        if view.quiet:
+            raise BrowserError("no browser window is open for a background tab (to open one on the computer, "
+                               "pass show=True)")
+        desktop.moved({"kind": "app", "name": h.browser})
+    r = _call(h.key, "tabs.open", url=url, group=False, active=front, **fresh)
     if not r.get("reused"):                                  # abu can hand back one auren held (after a redirect)
         _opened.add((h.key, r["tab"]))
     _state.update(tab=r["tab"], key=h.key)
-    return f"(tab {r['tab']} in {_label(h)})\n" + browser_read(r["tab"])
+    return _read_tab(h.key, r["tab"])
 
 
 def resolve(target: str, tab: int | None = None) -> str:
@@ -677,7 +769,17 @@ def browser_click(target: str, tab: int | None = None, expect_download: bool = F
         if d.get("state") != "complete":
             return msg + f"; a download started but hasn't finished ({d.get('note') or d.get('state')}): check recent_downloads"
         return msg + f"; downloaded {d.get('path')}"
-    return msg + "\n\n" + _observed(r)
+    return msg + "\n\n" + _after_input(key, t, r)
+
+
+def _after_input(key: str, tab: int, result: dict) -> str:
+    # abu already holds a page-opened tab as claimed. It never goes in _opened.
+    if child := _read_events(key, opener=tab):
+        if error := _taken_error(key, child):
+            raise error
+        _state.update(key=key, tab=child)
+        return _read_tab(key, child, ", opened by the page", fresh=True)
+    return _observed(result)
 
 
 def label_of(target: str, tab: int | None = None) -> str | None:
@@ -760,7 +862,7 @@ def browser_type(target: str, text: str, submit: bool = False, tab: int | None =
             return f"typed, but the box now reads “{str(r['value'])[:120]}”: check it"
         return f"typed, but {_NOTES.get(check, check)}: read the page to check"
     if submit:
-        return "typed and submitted\n\n" + _observed(r)
+        return "typed and submitted\n\n" + _after_input(key, t, r)
     return "typed"
 
 
@@ -788,7 +890,7 @@ def browser_tabs(browser: str = "") -> str:
     return out
 
 
-def browser_switch(tab: str, browser: str = "") -> str:
+def browser_switch(tab: str, browser: str = "", show: bool | None = None) -> str:
     """Make one of auren's tabs, or a web-app window, the current one and read it. A web app is claimed:
     auren works in it but never closes it."""
     h = _choose(browser or None, start=False) if browser or not _state["key"] else _host(_state["key"])
@@ -798,10 +900,10 @@ def browser_switch(tab: str, browser: str = "") -> str:
     t = _pick(h.key, tab, _mine(tabs) + _apps(tabs))
     if taken := _taken_error(h.key, t["tab"]):   # by words
         raise taken
-    if not t.get("held"):
-        _call(h.key, "tabs.claim", tab=t["tab"], group=False)
-    _state.update(tab=t["tab"], key=h.key)
-    return f"(switched to tab {t['tab']} in {_label(h)})\n" + browser_read(t["tab"])
+    if show is not None:
+        desktop.current_view().show = show
+    use(h.key, t)
+    return _read_tab(h.key, t["tab"])
 
 
 def _let_go(key: str, t: dict) -> str:

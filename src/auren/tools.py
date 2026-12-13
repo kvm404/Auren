@@ -83,6 +83,7 @@ def tool(repeatable: bool = False, lock: Any = None):
 @dataclass
 class Session:
     turn: int = 0
+    view: desktop.View = field(default_factory=desktop.View)
     cancelled: bool = False
     acted: bool = False
     said: list[tuple[str, str]] = field(default_factory=list)   # the last few lines, ("user" | "auren", text), for the judge
@@ -166,7 +167,8 @@ class Runtime:
         with self._lock:
             return self._sessions.setdefault(sid, Session())
 
-    def new_turn(self, sid: str, same_task: bool = False, said: str = "", own_words: bool = True) -> int:
+    def new_turn(self, sid: str, same_task: bool = False, said: str = "", own_words: bool = True,
+                 phone: bool = False) -> int:
         """A new user message in this session. It ends the previous task, so a yes that covered it
         (level "task") stops covering anything; same_task: this continues that task (an answer to its
         question, or the brain going on after one), so what it covered and what already ran still count.
@@ -175,7 +177,10 @@ class Runtime:
         s = self._session(sid)
         s.turn, s.cancelled, s.timings = s.turn + 1, False, []
         if not same_task:                         # abu lets go of the tabs (a yes or an answer goes on with the task)
+            s.view = desktop.View(phone=phone)
             with contextlib.suppress(Exception):  # never fails a turn
+                if web.using_abu():
+                    s.view.here = desktop.workspace()
                 web.new_turn()
         if said.strip():
             self._heard(s, "user", said)
@@ -316,13 +321,17 @@ class Runtime:
     def _as_call(self, sid: str, lock: Any):
         """An approved action the daemon runs itself (a spoken yes, a click) has no tool call around it, and
         what it does may ask for one: give it the call the brain's own tool call would have."""
-        if _call.get(None) is not None:
-            yield
+        if current := _call.get(None):
+            yield current
             return
-        token = _call.set(_Call(self, sid, lock))
+        c, view = _Call(self, sid, lock), self._session(sid).view
+        token, view_token = _call.set(c), desktop.view.set(view)
+        view.may_show()             # did the user go elsewhere since auren last acted?
         try:
-            yield
+            yield c
         finally:
+            view.settle()
+            desktop.view.reset(view_token)
             _call.reset(token)
 
     def call(self, sid: str, name: str, args: dict) -> list[str | Image]:
@@ -334,13 +343,11 @@ class Runtime:
             return [f"error: no tool called {name}"]
         if name in hidden_tools():
             return [f"error: {name} isn't available on this machine (see auren doctor)"]
-        c = _Call(self, sid, t.lock)
-        token = _call.set(c)
         desktop.room_note()                         # one from before isn't this call's
         bucket = s.timings                          # a call still running when the next request begins ends in this one's list
         t0 = time.monotonic()                       # from before the lock: waiting for another tool is waiting for the user too
         try:
-            with t.lock or contextlib.nullcontext():
+            with self._as_call(sid, t.lock) as c, t.lock or contextlib.nullcontext():
                 out = t.fn(**args)
         except TypeError as e:
             out = f"error: wrong arguments for {name}: {e}"
@@ -348,7 +355,6 @@ class Runtime:
             log.exception("tool %s failed", name)
             out = f"error: unexpected {type(e).__name__}: {e}"
         finally:
-            _call.reset(token)
             bucket.append((name, time.monotonic() - t0))
         first = out[0] if isinstance(out, list) and out else out
         if isinstance(first, str) and first.startswith("error:"):     # the brain only says "it failed": keep why
@@ -448,7 +454,7 @@ def _failed(result: str) -> bool:
 def _gate(kinds: set[str], question: str, run: Callable, check: Callable[[], None] | None = None,
           *, say: Callable[[str], str | None] | None = None, message: str = "",
           image: Callable[[], bytes] | None = None, same: Callable[[], None] | None = None,
-          searched: Callable[[], None] | None = None) -> str:
+          searched: Callable[[], None] | None = None, page: dict | None = None) -> str:
     """A risky action of these kinds (safety.WINDOW, FILES, ...). Depending on the approval level it runs
     now, or asks the user first: `run` then happens only after a yes in their next message, and only if
     `check` (the target is still what the question was about) passes then. say: given the result, what to
@@ -500,9 +506,12 @@ def _gate(kinds: set[str], question: str, run: Callable, check: Callable[[], Non
     if sum(p.turn == turn for p in rt.batch(c.session)) >= safety.MAX_BATCH:
         return (f"error: {safety.MAX_BATCH} questions are already waiting for the user's answer. Don't ask more "
                 "now: ask about those, and do the rest after they answer.")
+    where = web.show_tab(page["browser"], page["tab"]) if page and web.using_abu() else ""
     c.asked = True
-    return json.dumps(rt.confirmations.request(c.session, turn, question, run, check, c.lock,
-                                               kinds=kinds, say=say), ensure_ascii=False)
+    ask = rt.confirmations.request(c.session, turn, question, run, check, c.lock, kinds=kinds, say=say)
+    if where:
+        ask["page"] = where
+    return json.dumps(ask, ensure_ascii=False)
 
 
 def _warm_judge() -> None:
@@ -610,10 +619,12 @@ def close_window(window: str) -> str:
                  say=lambda result: f"Closed {w.get('class')}." if result.startswith("closed") else None)
 
 
-@tool()
+@tool(lock=BROWSER)
 def open_url(url: str, app_mode: bool = False, browser: str = "") -> str:
-    """Just show a URL to the user: in the default browser, or in a named one (chrome, brave).
+    """Show a URL in the site's installed app (abu), the default browser, or a named one (chrome, brave).
     app_mode=True opens it as a standalone web-app window. To read or act on a page, use browser_open."""
+    if not browser and web.using_abu() and desktop.webapp_for(url if "://" in url else "https://" + url):
+        return browser_open(url, show=True)
     return _run(desktop.open_url, url, app_mode, browser)
 
 
@@ -906,12 +917,13 @@ def _sent_by(label: str, here: dict, button: str | None) -> tuple[str, Callable[
 
 
 @tool(repeatable=True, lock=BROWSER)
-def browser_open(url: str, browser: str = "") -> str:
+def browser_open(url: str, browser: str = "", show: bool | None = None) -> str:
     """Open and read a page or 'bookmark:<name or folder/name>'. With abu, leave browser empty to use the
     site's installed web app first, opening it if needed. Name a browser (chrome, brave, chromium, helium,
     edge, vivaldi) or, with abu, a profile like 'Helium (School)' only when requested. Ordinary browsing
-    reuses an auren tab on that address or opens one. The browser starts automatically if closed."""
-    return _web(_run(web.browser_open, url, browser))
+    reuses an auren tab on that address or opens one. With abu it's brought on screen, except for a request
+    from the phone. Pass show=False for "just tell me", show=True to show it on the computer from the phone."""
+    return _web(_run(web.browser_open, url, browser, show))
 
 
 @tool(repeatable=True, lock=BROWSER)
@@ -947,7 +959,7 @@ def browser_click(target: str, expect_download: bool = False) -> str:
         return _gate({kind}, f"Click “{label}”? That could buy, send, post or delete something.",
                      lambda: safety.untrusted(web.browser_click(pinned, None, expect_download,
                                                                 {"url": here["url"], "name": label, **box}), "web page"),
-                     check, message=message, same=_same_chat(here))
+                     check, message=message, same=_same_chat(here), page=here)
     # What was checked not to be risky is what is clicked: abu refuses if the item's name is another by then.
     return _web(_run(web.browser_click, target, None, expect_download, {"name": label}))
 
@@ -987,7 +999,7 @@ def browser_type(target: str, text: str, submit: bool = False) -> str:
             return _gate({safety.SEND}, f"Type “{short}” into “{f['label'] or 'the field'}” and press Enter? That could send or post it.",
                          lambda: safety.untrusted(web.browser_type(pinned, text, True, None,
                                                                    {"url": here["url"], "name": f["label"]}), "web page"), check,
-                         message=_message(text, f["label"], here, "by pressing Enter"), same=_same_chat(here))
+                         message=_message(text, f["label"], here, "by pressing Enter"), same=_same_chat(here), page=here)
     # A search box submits straight away: still the field that was looked at (abu checks its name).
     out = _web(_run(web.browser_type, target, text, submit, None, {"name": f["label"]} if submit else None))
     if not out.startswith("error:"):
@@ -1009,11 +1021,10 @@ def browser_tabs(browser: str = "") -> str:
 
 
 @tool(repeatable=True, lock=BROWSER)
-def browser_switch(tab: str, browser: str = "") -> str:
-    """Make one of auren's open tabs the current one, bring it to the front of its browser window, and read
-    it. tab: its number from browser_tabs, or words of its title or address. This doesn't move the user's
-    window or workspace: use focus_window / switch_workspace for that."""
-    return _web(_run(web.browser_switch, tab, browser))
+def browser_switch(tab: str, browser: str = "", show: bool | None = None) -> str:
+    """Select and read an open tab by number from browser_tabs or words of its title or address.
+    With abu, show its window by default except from the phone. Use show as for browser_open."""
+    return _web(_run(web.browser_switch, tab, browser, show))
 
 
 @tool(lock=BROWSER)
@@ -1033,13 +1044,13 @@ def browser_close(keep_current: bool = False) -> str:
 # --- WhatsApp and Discord (offered only on abu) -------------------------------------------------------
 
 @tool(repeatable=True, lock=BROWSER)
-def chat_open(app: str, to: str = "", server: str = "", show: bool = True) -> str:
+def chat_open(app: str, to: str = "", server: str = "", show: bool | None = None) -> str:
     """Open or read WhatsApp or Discord, using the app before an ordinary tab. app: "whatsapp" or "discord". to: a person or group, "#channel"
     for a Discord channel (its server in server), "me" for the user's own WhatsApp chat: it is searched for, opened,
     and its latest messages returned, with refs for browser_click / browser_type (reply, react, delete). To reach
     someone, always pass their name as to. Without to: only the recent chats and what's unread (Discord: also the
     servers in sidebar order); never conclude from that that someone isn't there. If it says several chats fit, ask
-    which, then call again with the `to` it shows. show=False leaves the window where it is."""
+    which, then call again with the `to` it shows. Shown by default except from the phone. Use show as for browser_open."""
     return _run(chat.look, app, to, server, show)
 
 

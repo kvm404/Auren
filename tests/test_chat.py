@@ -408,7 +408,7 @@ class Browser:
 
     def add(self, page, window_type="app", held=None, active=False) -> int:
         self.n += 1
-        self.tabs[self.n] = {"tab": self.n, "window": 1, "window_type": window_type, "active": active, "held": held}
+        self.tabs[self.n] = {"tab": self.n, "window": 1, "window_type": window_type, "active": active or window_type == "app", "held": held}
         self.pages[self.n] = page
         return self.n
 
@@ -421,7 +421,10 @@ class Browser:
             return {}
         if method == "tabs.open":
             return {"tab": self.add(self.opener(p["url"]), "normal", {"session": "auren", "how": "opened"})}
-        if method in ("tabs.activate", "turn.end"):
+        if method == "tabs.activate":
+            self.tabs[p["tab"]]["active"] = True
+            return {}
+        if method == "turn.end":
             return {}
         page = self.pages[p["tab"]]
         if method == "page.snapshot":
@@ -496,6 +499,8 @@ def world(tmp_path, monkeypatch):
     monkeypatch.setattr(abu, "time", chat.time)
     monkeypatch.setattr(desktop.Profile, "static", lambda self: {"apps": w.apps})
     monkeypatch.setattr(desktop, "windows", lambda: list(w.windows))
+    monkeypatch.setattr(desktop, "monitors", lambda: [{"focused": True, "activeWorkspace": {"name": "2"}}])
+    monkeypatch.setattr(desktop.screen, "active_window", lambda: w.log[-1][1] if w.log and w.log[-1][0] == "show" else "")
     monkeypatch.setattr(desktop, "hide_scratchpad", lambda: w.log.append(("hide",)) or False)
 
     def show_window(win):
@@ -1159,7 +1164,7 @@ def test_without_a_launcher_or_an_app_a_new_tab_is_opened(world, rt):
     world.browser.opener = lambda url: WhatsApp([person("Sam Lee")], open="Sam Lee")
     out = send(rt, "whatsapp", "Sam Lee")
     assert out.startswith("sent:")
-    assert world.browser.sent("tabs.open") == [{"url": "https://web.whatsapp.com/", "group": False}]
+    assert world.browser.sent("tabs.open") == [{"url": "https://web.whatsapp.com/", "group": False, "active": True}]
 
 
 def test_a_window_abu_cant_reach_is_brought_to_the_front_for_screen_control(world, rt):
@@ -1480,7 +1485,7 @@ def test_a_search_in_a_narrow_window_moves_it_to_an_empty_workspace_first(world,
 def test_a_chat_that_is_already_open_needs_no_move_to_be_read(world, rt):
     narrow(world, person("Sam Lee"), open="Sam Lee")
     out = call(rt, "chat_open", app="whatsapp", to="Sam Lee", show=False)
-    assert moves(world) == [] and "workspace" not in out
+    assert moves(world) == [] and "in the background on workspace 2" in out
 
 
 @pytest.mark.parametrize("to", ["Sam Lee", ""])
@@ -1888,7 +1893,7 @@ def test_each_browsers_window_class_holds_its_name(world, browser, cls):
     world.window("0x1", "foot", "Inbox")
     world.window("0x2", cls, "Inbox - Browser")
     t = {"tab": 1, "title": "Inbox", "url": "https://x.example/", "window_type": "normal"}
-    assert chat._window_of(t, browser)["address"] == "0x2"
+    assert abu._window_of(t, browser)["address"] == "0x2"
 
 
 def test_abu_says_which_browser_a_profile_is_in(world):

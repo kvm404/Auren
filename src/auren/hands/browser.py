@@ -506,8 +506,8 @@ def _mask_url(url: str) -> str:
 
 # --- tools ----------------------------------------------------------------------------
 
-def browser_open(url: str, browser: str = "") -> str:
-    """Open a URL (or 'bookmark:<name or folder/name>') in a new auren tab and read it."""
+def browser_open(url: str, browser: str = "", show: bool | None = None) -> str:
+    """Open a URL (or 'bookmark:<name or folder/name>') in a new auren tab and read it. show: abu's; unused here."""
     b = _browser(browser)
     if "…" in url:
         raise BrowserError("that URL is shortened for display; open bookmarks with 'bookmark:<name>' instead")
@@ -932,9 +932,10 @@ def browser_tabs(browser: str = "") -> str:
     return f"Auren's tabs in {b.label()}:\n" + _fmt_tabs(b, tabs, wrap=False)
 
 
-def browser_switch(tab: str, browser: str = "") -> str:
+def browser_switch(tab: str, browser: str = "", show: bool | None = None) -> str:
     """Make one of auren's open tabs the current one (its number, or words of its title or address), bring
-    it to the front of its window, and read it. browser: the one browser_tabs listed, if not the current."""
+    it to the front of its window, and read it. browser: the one browser_tabs listed, if not the current.
+    show: abu's; unused here."""
     b = _browser(browser) if browser else _current()
     t = _pick(b, tab)["id"]
     _state.update(tab=t, link=b)

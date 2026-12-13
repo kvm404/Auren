@@ -55,7 +55,7 @@ class FakeAbu:
         self.timeouts.append(timeout)
         answer = self.script.get(method, {})
         if isinstance(answer, list):
-            answer = answer.pop(0)
+            answer = answer[0] if method == "tabs.list" and len(answer) == 1 else answer.pop(0)
         if callable(answer):
             answer = answer(**params)
         if isinstance(answer, Exception):
@@ -116,6 +116,9 @@ def world(tmp_path, monkeypatch):
     monkeypatch.setattr(abu, "_timers", {})
     monkeypatch.setattr(abu, "TURN_QUIET", 3600.0)
     w = World()
+    view = desktop.view.set(desktop.View())
+    monkeypatch.setattr(desktop, "monitors", lambda: [])
+    monkeypatch.setattr(desktop.screen, "active_window", lambda: "")
 
     def conn(h):
         c = abu._conns.get(h.key)
@@ -137,6 +140,7 @@ def world(tmp_path, monkeypatch):
     monkeypatch.setattr(desktop, "spawn", w.spawned.append)
     monkeypatch.setattr(abu.time, "sleep", w.sleep)
     yield w
+    desktop.view.reset(view)
     for timer in list(abu._timers.values()):
         timer.cancel()
 
@@ -729,10 +733,178 @@ def test_typing_is_never_sent_again_either(world):
 
 # --- 8. tabs -------------------------------------------------------------------------------------------
 
+@pytest.fixture
+def desk(world, monkeypatch):
+    """One browser window on another workspace. Hyprland and abu can each refuse focus."""
+    use_abu()
+    w = world
+    w.here, w.active, w.special, w.dispatches = "1", "0xb", "", []
+    w.window = {"address": "0xa", "class": "brave-browser", "title": "Example - Brave", "workspace": {"name": "3"}}
+    w.tab = tab(7, held=OPENED)
+    w.tabs = [w.tab]
+    w.windows = [w.window]
+
+    def dispatch(lua):
+        w.dispatches.append(lua)
+        if "toggle_special" in lua:
+            w.special = "special:scratchpad"
+        if 'window = "address:0xa"' in lua:
+            w.active = "0xa"
+            if not w.special:
+                w.here = w.window["workspace"]["name"]
+
+    monkeypatch.setattr(desktop, "monitors", lambda: [{"focused": True, "activeWorkspace": {"name": w.here},
+                                                      "specialWorkspace": {"name": w.special}}])
+    monkeypatch.setattr(desktop, "windows", lambda: w.windows)
+    monkeypatch.setattr(desktop.screen, "active_window", lambda: w.active)
+    monkeypatch.setattr(desktop, "dispatch", dispatch)
+    w.say(tabs_list={"tabs": w.tabs}, tabs_activate=lambda tab: w.tab.update(active=True),
+          page_snapshot={"snapshot": '- link "Read" [ref=e1]'})
+    return w
+
+
+@pytest.mark.parametrize("tool,args", [("browser_switch", {"tab": "7"}), ("browser_open", {"url": "example.com"})])
+def test_the_tab_and_its_workspace_are_in_front_before_reading(desk, rt, tool, args):
+    seen = []
+    desk.say(page_snapshot=lambda **kw: seen.append((desk.here, desk.active, desk.tab["active"])) or {})
+    rt.new_turn("daemon")
+    assert "on screen" in rt.call("daemon", tool, args)[0]
+    assert seen == [("3", "0xa", True)]
+    assert desk.dispatches == ['hl.dsp.focus({ window = "address:0xa" })']
+    # Auren went to 3. Another call there can still show a window.
+    assert "on screen" in rt.call("daemon", "browser_switch", {"tab": "7"})[0]
+
+
+@pytest.mark.parametrize("refused", ["tab", "window", "workspace", "ambiguous"])
+def test_on_screen_needs_the_active_tab_focused_window_and_workspace(desk, monkeypatch, refused):
+    if refused == "tab":
+        desk.say(tabs_activate={})
+    if refused == "window":
+        monkeypatch.setattr(desktop.screen, "active_window", lambda: "0xb")
+    if refused == "workspace":
+        monkeypatch.setattr(desktop, "workspace", lambda: "1")
+    if refused == "ambiguous":
+        desk.windows.append({**desk.window, "address": "0xc"})
+    out = abu.browser_switch("7")
+    assert "couldn't be brought forward" in out and "on screen" not in out
+    if refused == "ambiguous":
+        assert not desk.dispatches
+
+
+@pytest.mark.parametrize("already", [False, True])
+def test_only_reveal_the_special_workspace_when_hidden(desk, already, monkeypatch):
+    desk.window["workspace"]["name"] = "special:scratchpad"
+    if already:
+        desk.special = "special:scratchpad"
+    monkeypatch.setattr(desktop, "hide_scratchpad", lambda: pytest.fail("hid the target"))
+    assert "on screen" in abu.browser_switch("7")
+    assert sum("toggle_special" in d for d in desk.dispatches) == int(not already)
+
+
+def test_open_url_shows_the_installed_app_before_navigating(desk, rt):
+    desk.webapps = [{"name": "X", "url": "https://x.com/"}]
+    desk.tab.update(window_type="app", url="https://x.com/home")
+    desk.window["class"] = "brave-x.com__-Default"
+    seen = []
+    desk.say(page_navigate=lambda **kw: seen.append((desk.here, desk.active, kw["url"])))
+    rt.new_turn("daemon")
+    out = rt.call("daemon", "open_url", {"url": "x.com/post/2"})[0]
+    assert "on screen" in out and seen == [("3", "0xa", "https://x.com/post/2")]
+    assert not desk.spawned and not desk.fake.sent("tabs.open")
+
+
+def test_a_quiet_open_works_in_an_open_app_without_focusing_it(desk):
+    desk.webapps = [{"name": "X", "url": "https://x.com/"}]
+    desk.tab.update(window_type="app", url="https://x.com/home")
+    desk.window["class"] = "brave-x.com__-Default"
+    out = abu.browser_open("x.com/post/3", show=False)
+    assert "in the background on workspace 3" in out
+    assert desk.fake.sent("page.navigate") == [{"tab": 7, "url": "https://x.com/post/3"}]
+    assert not desk.fake.sent("tabs.activate") and not desk.dispatches
+
+
+def test_a_quiet_open_uses_a_background_tab_instead_of_launching_the_app(desk):
+    desk.webapps = [{"name": "X", "url": "https://x.com/"}]
+    desk.tab["active"] = True
+    desk.say(tabs_open=lambda **kw: desk.tabs.append(tab(8, kw["url"], "Home / X", OPENED)) or {"tab": 8})
+    out = abu.browser_open("x.com", show=False)
+    assert "in the background on workspace 3" in out
+    assert desk.fake.sent("tabs.open") == [{"url": "https://x.com", "group": False, "active": False}]
+    assert not desk.fake.sent("tabs.activate") and not desk.dispatches and not desk.spawned
+
+
+def test_quiet_never_starts_a_browser_or_creates_a_window(desk):
+    desk.tabs.clear()
+    with pytest.raises(abu.BrowserError, match="background"):
+        abu.browser_open("example.com", show=False)
+    desk.hosts = []
+    desk.default = BRAVE
+    with pytest.raises(abu.BrowserError, match="connected"):
+        abu.browser_open("example.com", show=False)
+    assert not desk.opened and not desk.fake.sent("tabs.open")
+
+
+def test_phone_stays_quiet_unless_asked_to_show_on_the_computer(desk, rt):
+    rt.new_turn("daemon", phone=True)
+    out = rt.call("daemon", "browser_open", {"url": "example.com"})[0]
+    assert "in the background on workspace 3" in out
+    rt.new_turn("daemon", same_task=True)
+    assert "in the background" in rt.call("daemon", "browser_switch", {"tab": "7"})[0]
+    assert not desk.dispatches and not desk.fake.sent("tabs.activate")
+    assert "on screen" in rt.call("daemon", "browser_switch", {"tab": "7", "show": True})[0]
+
+
+@pytest.mark.parametrize("first", [True, False])
+def test_no_pull_back_if_the_user_moved_since_speaking_or_the_last_action(desk, rt, first):
+    rt.new_turn("daemon")
+    if not first:
+        assert "on screen" in rt.call("daemon", "browser_open", {"url": "example.com"})[0]
+        desk.dispatches.clear()
+        desk.fake.calls.clear()
+    desk.here, desk.active = "4", "0xb"
+    out = rt.call("daemon", "browser_switch", {"tab": "7", "show": True})[0]
+    assert "in the background on workspace 3" in out
+    assert not desk.fake.sent("tabs.activate") and not desk.dispatches and desk.here == "4"
+
+
+@pytest.mark.parametrize("show", [True, False])
+def test_a_click_follows_just_its_own_new_tab_and_leaves_it_open(desk, rt, show):
+    rt.new_turn("daemon")
+    rt.call("daemon", "browser_switch", {"tab": "7", "show": show})
+    desk.dispatches.clear()
+    desk.fake.calls.clear()
+
+    def click(**kw):
+        desk.tab = tab(9, held=CLAIMED)
+        desk.tabs.append(desk.tab)
+        for opener, child in [(7, 9), (12, 10)]:
+            desk.fake.events.put({"event": "tab.opened", "params": {"opener": opener, "tab": child}})
+        return {}
+
+    desk.say(page_inspect={"name": "More"}, input_click=click, page_snapshot={"snapshot": '- link "Post" [ref=e2]'})
+    out = rt.call("daemon", "browser_click", {"target": "e1"})[0]
+    assert "Post" in out and abu._state["tab"] == 9 and desk.fake.sent("page.snapshot")[0]["tab"] == 9
+    assert (KEY, 9) not in abu._opened and not desk.fake.sent("tabs.close")
+    assert bool(desk.dispatches) == show and bool(desk.fake.sent("tabs.activate")) == show
+    assert ("on screen" if show else "in the background on workspace 3") in out
+
+
+@pytest.mark.parametrize("tool,args", [("browser_click", {"target": "e1"}),
+                                      ("browser_type", {"target": "e1", "text": "hello", "submit": True})])
+def test_a_confirmation_shows_the_page_before_asking(desk, rt, tool, args):
+    at(desk)
+    rt.new_turn("daemon")
+    desk.say(page_inspect={"name": "Delete" if tool == "browser_click" else "Message", "editable": True})
+    ask = json.loads(rt.call("daemon", tool, args)[0])
+    assert ask["status"] == "needs_confirmation" and ask["page"] == "on screen"
+    assert desk.here == "3" and desk.active == "0xa" and desk.tab["active"]
+    assert not desk.fake.sent("input.click") and not desk.fake.sent("input.type")
+
+
 def test_opening_a_bare_host_uses_https_and_makes_the_new_tab_current(world):
     world.say(tabs_list={"tabs": []}, tabs_open={"tab": 12}, page_snapshot={"title": "Example", "snapshot": "- text"})
     out = abu.browser_open("example.com")
-    assert world.fake.sent("tabs.open") == [{"url": "https://example.com", "group": False}]
+    assert world.fake.sent("tabs.open") == [{"url": "https://example.com", "group": False, "active": True}]
     assert out.startswith("(tab 12 in Brave (Me))\n") and "Title: Example" in out
     assert abu._state == {"tab": 12, "key": KEY}
 
@@ -755,7 +927,7 @@ def test_a_tab_auren_already_held_that_abu_hands_back_isnt_counted_as_just_opene
 def test_a_full_address_is_opened_as_it_is(world):
     world.say(tabs_list={"tabs": []}, tabs_open={"tab": 12})
     abu.browser_open("http://localhost:3000/app")
-    assert world.fake.sent("tabs.open") == [{"url": "http://localhost:3000/app", "group": False}]
+    assert world.fake.sent("tabs.open") == [{"url": "http://localhost:3000/app", "group": False, "active": True}]
 
 
 def test_a_page_already_open_in_an_auren_tab_is_reused_not_opened_twice(world):
@@ -775,7 +947,7 @@ def test_a_page_already_open_in_an_auren_tab_is_reused_not_opened_twice(world):
 def test_a_different_query_fragment_or_path_is_a_different_page(world, open_tab, wanted):
     world.say(tabs_list={"tabs": [tab(5, url=open_tab, held=OPENED)]}, tabs_open={"tab": 6})
     abu.browser_open(wanted)
-    assert world.fake.sent("tabs.open") == [{"url": "https://" + wanted, "group": False}]
+    assert world.fake.sent("tabs.open") == [{"url": "https://" + wanted, "group": False, "active": True}]
     assert abu._state["tab"] == 6
 
 
@@ -785,7 +957,7 @@ def test_a_page_open_in_a_tab_that_isnt_auren_s_is_not_reused(world):
                                   tab(8, url="https://example.com/other", window_type="app")]},
               tabs_open={"tab": 9})
     abu.browser_open("example.com")
-    assert world.fake.sent("tabs.open") == [{"url": "https://example.com", "group": False}]
+    assert world.fake.sent("tabs.open") == [{"url": "https://example.com", "group": False, "active": True}]
     assert "tabs.claim" not in world.fake.methods()           # never the user's ordinary tab
 
 
@@ -907,7 +1079,7 @@ def test_an_open_app_navigates_in_place_even_when_an_ordinary_tab_already_shows_
     assert world.fake.sent("tabs.claim") == ([] if held else [{"tab": 6, "group": False}])
     assert world.fake.sent("page.navigate") == [{"tab": 6, "url": url}]
     assert abu._state["tab"] == 6 and not world.spawned and not world.fake.sent("tabs.open")
-    assert not world.slept
+    assert sum(world.slept) < 0.5     # only the window title, no wait for a launch
 
 
 def test_a_missing_app_tab_is_an_error_and_never_claims_an_ordinary_tab(world, monkeypatch):
@@ -926,7 +1098,7 @@ def test_a_named_browser_profile_uses_an_ordinary_tab_even_when_auren_holds_the_
     world.webapps = [{"name": "Discord", "url": "https://discord.com/app"}]
     world.say(tabs_list={"tabs": [{**DISCORD, "held": CLAIMED}]}, tabs_open={"tab": 9})
     abu.browser_open("discord.com/app", browser)
-    assert world.fake.sent("tabs.open") == [{"url": "https://discord.com/app", "group": False, "new_tab": True}]
+    assert world.fake.sent("tabs.open") == [{"url": "https://discord.com/app", "group": False, "active": True, "new_tab": True}]
     assert abu._state == {"key": school.key, "tab": 9} and not world.spawned
 
 
@@ -956,7 +1128,7 @@ def test_a_bookmark_is_found_in_the_profiles_bookmarks_file(world, tmp_path):
     world.hosts = [_bookmarks(tmp_path, Gmail="https://mail.google.com/mail/u/0/", Maps="https://maps.test/")]
     world.say(tabs_list={"tabs": []}, tabs_open={"tab": 3})
     abu.browser_open("bookmark:gmail")
-    assert world.fake.sent("tabs.open") == [{"url": "https://mail.google.com/mail/u/0/", "group": False}]
+    assert world.fake.sent("tabs.open") == [{"url": "https://mail.google.com/mail/u/0/", "group": False, "active": True}]
 
 
 def test_a_bookmark_can_start_the_app_with_the_browser_closed(world, tmp_path, monkeypatch):
@@ -1013,7 +1185,7 @@ def test_switching_to_a_web_app_claims_it_and_makes_it_current(world):
     world.say(tabs_list={"tabs": APPS}, page_snapshot={"title": "Discord", "snapshot": "- text"})
     out = abu.browser_switch("discord")
     assert world.fake.sent("tabs.claim") == [{"tab": 6, "group": False}]
-    assert out.startswith("(switched to tab 6 in Brave (Me))\n") and "Title: Discord" in out
+    assert out.startswith("(tab 6 in Brave (Me))\n") and "Title: Discord" in out
     assert abu._state == {"tab": 6, "key": KEY}
 
 
@@ -1648,6 +1820,8 @@ def test_on_abu_the_rules_send_web_apps_to_the_browser_tools(world):
     use_abu()
     rules = prompt.rules({"browser", "screen"})
     assert "Web apps open" in rules
+    assert "show=False" in rules and "show=True" in rules and "pinned items" in rules
+    assert "open that item itself" in rules and "on screen when a tool says so" in rules
     assert "installed web app first" in rules and "Helium (School)" in rules
     assert OLD_SCREEN_RULE not in rules and OBU_SETUP_RULE not in rules
     assert "Screen control (look_at_screen" in rules                  # the rest of the screen rules stay
@@ -1890,3 +2064,46 @@ def test_a_send_stopped_before_enter_says_it_wasnt_sent(world):
         abu.browser_type("e5", ":smile:", submit=True)
     assert "didn't send" in str(e.value) and "may have happened" not in str(e.value)
     assert not getattr(e.value, "untouched", False)        # the text did go in
+
+
+def test_an_app_window_named_for_chrome_is_shown_though_the_browser_isnt_chrome(desk):
+    desk.tab.update(window_type="app", url="https://x.com/home", title="Home / X")
+    desk.window.update({"class": "chrome-x.com__-Default", "title": "Home / X"})    # what Helium's app windows are
+    assert "on screen" in abu.browser_switch("7")
+
+
+def test_when_the_user_moved_on_a_closed_app_opens_as_the_app_out_of_their_way(desk, rt, monkeypatch):
+    desk.webapps = [{"name": "Discord", "url": DISCORD["url"]}]
+    new = {"address": "0xd", "class": "chrome-discord.com__app-Default", "title": "Discord", "workspace": {"name": "5"}}
+
+    def launch(cmd):
+        desk.spawned.append(cmd)
+        desk.windows.append(new)
+        desk.tabs.append(dict(DISCORD, window=2))
+
+    moved = []
+    monkeypatch.setattr(desktop, "spawn", launch)
+    monkeypatch.setattr(desktop, "make_room", lambda: pytest.fail("switched their view"))
+    monkeypatch.setattr(desktop, "move_window", lambda w, ws, follow=False: moved.append((w["address"], ws, follow)))
+    rt.new_turn("daemon")
+    desk.here = "5"                                             # they went elsewhere while the brain was thinking
+    out = rt.call("daemon", "browser_open", {"url": "discord.com/app"})[0]
+    assert "working in the Discord web app" in out and "in the background" in out
+    assert desk.spawned and moved == [("0xd", "empty", False)]
+    assert not desk.fake.sent("tabs.open") and not desk.dispatches
+
+
+def test_a_workspace_auren_changed_itself_isnt_taken_for_the_user_moving(desk, rt, monkeypatch):
+    rt.new_turn("daemon")
+    # Any tool can switch workspaces (a click, a key binding) without saying so.
+    monkeypatch.setattr(tools.TOOLS["system_info"], "fn", lambda: setattr(desk, "here", "7") or "done")
+    rt.call("daemon", "system_info", {})
+    assert "on screen" in rt.call("daemon", "browser_switch", {"tab": "7"})[0]
+
+
+def test_moving_between_aurens_calls_is_the_user_and_they_arent_pulled_back(desk, rt):
+    rt.new_turn("daemon")
+    assert "on screen" in rt.call("daemon", "browser_switch", {"tab": "7"})[0]
+    desk.here, desk.dispatches[:] = "5", []
+    assert "in the background on workspace 3" in rt.call("daemon", "browser_switch", {"tab": "7"})[0]
+    assert not desk.dispatches
