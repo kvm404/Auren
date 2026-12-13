@@ -9,7 +9,7 @@ def test_describe_fills_in_arguments():
 
 
 def test_describe_drops_missing_or_meaningless_arguments():
-    assert live.describe("browser_click", {"target": "7"}) == ("Clicking", False)    # an item number
+    assert live.describe("browser_click", {"target": "7"}) == ("Clicking on the page", False)
     assert live.describe("toggle", {}) == ("Switching", False)
     assert live.describe("some_new_tool", {}) == ("Working", False)
 

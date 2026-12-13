@@ -1423,7 +1423,7 @@ def test_the_brain_is_told_about_them_on_abu_only(world):
 
 def test_the_mascot_says_what_it_is_doing():
     assert live.describe("chat_send", {"app": "whatsapp", "to": "Sam", "text": "hello"}) == ("Messaging Sam", False)
-    assert live.describe("chat_open", {"app": "whatsapp"}) == ("Opening your chats", False)
+    assert live.describe("chat_open", {"app": "whatsapp"}) == ("Opening WhatsApp", False)
 
 
 # --- 11. abu's side ----------------------------------------------------------------------------------------------

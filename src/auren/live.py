@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import math
 import os
+from urllib.parse import urlsplit
 
 import numpy as np
 
@@ -47,9 +48,9 @@ _PHRASES = {
     "job_status": "Checking the job",
     "close_job": "Closing a job",
     "show_agent": "Showing the agent",
-    "browser_open": "Opening the browser",
+    "browser_open": "Opening a page",
     "browser_read": "Reading the page",
-    "browser_click": "Clicking {target}",
+    "browser_click": "Clicking on the page",
     "browser_type": "Typing in the browser",
     "browser_scroll": "Scrolling the page",
     "browser_tabs": "Listing the tabs",
@@ -58,7 +59,7 @@ _PHRASES = {
     "browser_close": "Closing the tabs",
     "browser_bookmarks": "Looking at bookmarks",
     "recent_downloads": "Checking downloads",
-    "chat_open": "Opening your chats",
+    "chat_open": "Opening {app}",
     "chat_send": "Messaging {to}",
     "look_at_screen": "Looking at your screen",
     "click_at": "Clicking {target}",
@@ -75,7 +76,16 @@ def describe(tool: str, args: dict | None = None) -> tuple[str, bool]:
     args = args or {}
     phrase = _PHRASES.get(tool, "Working")
     fields = {k: str(v)[:28] for k, v in args.items() if isinstance(v, (str, int, float)) and str(v).strip()}
-    if fields.get("target", "").isdigit():      # "click 7" (an item number from a page read) says nothing
+    if tool in ("browser_open", "open_url") and (url := str(args.get("url") or "")):
+        try:
+            host = urlsplit(url if "://" in url else "//" + url).hostname
+            if host and not url.startswith("bookmark:"):
+                phrase = "Opening " + host.removeprefix("www.")
+        except ValueError:
+            pass
+    if tool in ("chat_open", "chat_send"):
+        fields["app"] = {"whatsapp": "WhatsApp", "discord": "Discord"}.get(fields.get("app", "").lower(), "chat")
+    if fields.get("target", "").removeprefix("e").isdigit():      # "click 7" (an item number from a page read) says nothing
         del fields["target"]
     if "{" in phrase:
         try:
