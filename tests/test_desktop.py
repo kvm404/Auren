@@ -506,3 +506,35 @@ def test_set_volume_rounds_the_level_it_starts_from(monkeypatch):
     monkeypatch.setattr(d, "sh", sh)
     assert d.volume("set", 30) == "volume volume: 0.29"
     assert ["omarchy-audio-output-volume", "+1"] in calls
+
+
+def test_a_browser_auren_started_for_a_url_taking_focus_isnt_the_user_moving(monkeypatch):
+    h = Hypr(monkeypatch, _win("0xa", ws="5", cls="brave-browser", title="Example - Brave"))
+    here = ["2"]
+    monkeypatch.setattr(d, "monitors", lambda: [{"focused": True, "activeWorkspace": {"name": here[0]}}])
+    monkeypatch.setattr(d.screen, "active_window", lambda: "0xa")
+    view = d.View(here="2")
+    token = d.view.set(view)
+    try:
+        d.open_url("example.com")
+        here[0] = "5"                   # the browser takes focus after the launcher has returned
+        assert view.may_show() and view.here == "5"
+    finally:
+        d.view.reset(token)
+    assert h.log
+
+
+def test_focusing_an_open_web_app_comes_out_from_under_the_scratchpad(monkeypatch):
+    Hypr(monkeypatch, _win("0xa", cls="chrome-x.com__-Default", title="Home / X"))
+    order = []
+    monkeypatch.setattr(d, "hide_scratchpad", lambda: order.append("hide") or True)
+    monkeypatch.setattr(d, "show_window", lambda w: order.append("show"))
+    monkeypatch.setattr(d, "find_app", lambda name: {"name": "X", "kind": "webapp", "url": "https://x.com/"})
+    d.launch_app("x")
+    assert order == ["hide", "show"]
+
+
+def test_twitter_names_no_window_just_for_an_x_in_its_title(monkeypatch):
+    Hypr(monkeypatch, _win("0xa", cls="imv", title="plan 1920 x 1080.png"))
+    with pytest.raises(d.DesktopError, match="no window matches"):
+        d.find_window("twitter")

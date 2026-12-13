@@ -370,7 +370,7 @@ def find_window(query: str) -> dict:
             return 3
         if re.search(rf"\b{re.escape(q)}\b", cls) or re.search(rf"\b{re.escape(q)}\b", init):
             return 2
-        if re.search(rf"\b{re.escape(q)}\b", title):
+        if len(q) > 1 and re.search(rf"\b{re.escape(q)}\b", title):     # "x" is a word in many titles
             return 1
         return 0
     hits = sorted((w for w in wins if score(w)), key=lambda w: (-score(w), w.get("focusHistoryID", 99)))
@@ -569,6 +569,8 @@ def launch_app(app: str, workspace: str | int | None = None, follow: bool = True
             if w is None:
                 return msg + f" (couldn't find its window to move to workspace {workspace})"
         if workspace is None:
+            if not w["workspace"]["name"].startswith("special:"):
+                hide_scratchpad()
             show_window(w)
             return f"focused {a['name']}"
         return move_window(w, workspace, follow)
@@ -611,10 +613,14 @@ def open_url(url: str, app_mode: bool = False, browser: str = "") -> str:
             raise DesktopError(f"{kind.name} is not installed")
         if app_mode or not browsers.running(kind):       # a running browser only gets a tab
             make_room()
+        moved({"url": url} if app_mode else {"kind": "app", "name": kind.key})
         spawn(["uwsm-app", "--", exe, *([f"--app={url}"] if app_mode else [url])])
         return f"opened {url} in {browser}"
-    if app_mode or (kind := browsers.default_kind()) is not None and not browsers.running(kind):
+    kind = browsers.default_kind()
+    if app_mode or kind is not None and not browsers.running(kind):
         make_room()
+    if app_mode or kind is not None:
+        moved({"url": url} if app_mode else {"kind": "app", "name": kind.key})
     spawn(["omarchy-launch-webapp" if app_mode else "omarchy-launch-browser", url])
     return f"opened {url}"
 
