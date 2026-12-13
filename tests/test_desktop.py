@@ -538,3 +538,19 @@ def test_twitter_names_no_window_just_for_an_x_in_its_title(monkeypatch):
     Hypr(monkeypatch, _win("0xa", cls="imv", title="plan 1920 x 1080.png"))
     with pytest.raises(d.DesktopError, match="no window matches"):
         d.find_window("twitter")
+
+
+def test_a_launch_explains_the_focus_moving_for_a_few_seconds_only(monkeypatch):
+    Hypr(monkeypatch, _win("0xa", ws="5", cls="brave-browser"))
+    here, now = ["2"], [100.0]
+    monkeypatch.setattr(d, "monitors", lambda: [{"focused": True, "activeWorkspace": {"name": here[0]}}])
+    monkeypatch.setattr(d.screen, "active_window", lambda: "0xa")
+    monkeypatch.setattr(d.time, "monotonic", lambda: now[0])
+    view = d.View(here="2")
+    token = d.view.set(view)
+    try:
+        d.moved({"kind": "app", "name": "brave"})
+        here[0], now[0] = "5", 160.0                # a minute later they go to their own browser window
+        assert not view.may_show()
+    finally:
+        d.view.reset(token)

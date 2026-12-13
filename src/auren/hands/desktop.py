@@ -97,6 +97,7 @@ class View:
     show: bool | None = None
     away: bool = False
     launching: dict | None = None
+    until: float = 0.0          # how long a launch explains the focus moving
 
     @property
     def quiet(self) -> bool:
@@ -113,7 +114,7 @@ class View:
             return False
         if self.here and (now := workspace()) and now != self.here:
             # A launcher returns before the window gets focus. Only its own window counts.
-            if self.launching:
+            if self.launching and time.monotonic() < self.until:
                 address = screen.active_window()
                 active = [w for w in windows() if w["address"] == address]
                 app = self.launching
@@ -124,6 +125,7 @@ class View:
         return not self.away
 
 
+LAUNCH_FOCUS = 10       # seconds in which a started window may still take focus
 view: ContextVar[View] = ContextVar("auren_view")
 
 
@@ -137,7 +139,7 @@ def current_view() -> View:
 def moved(launching: dict | None = None) -> None:
     """Auren switched workspaces itself, or started a window that may still take focus."""
     if (v := view.get(None)) and v.here:
-        v.here, v.launching = workspace() or v.here, launching
+        v.here, v.launching, v.until = workspace() or v.here, launching, time.monotonic() + LAUNCH_FOCUS
 
 
 def _showing_special() -> str:
