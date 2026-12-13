@@ -11,9 +11,9 @@ The same functions as browser.py (tools.py reaches them through web.py), on abu'
 - A confirmed action carries a `guard` (abu's `expect`): abu checks the page, the element's name and the
   message box right before it sends the input, in one step, so nothing can change between the check and
   the click. The tools layer builds it; browser.py (Open Browser Use) takes the argument and ignores it.
-- Auren's tabs are the ones it opened, plus web-app windows (Discord, WhatsApp) the user has open:
-  browser_tabs lists those too, and browser_switch claims one, as does browser_open when one already shows the
-  address (never an ordinary tab of the user's). abu works in app windows and background tabs without taking
+- Auren's tabs are the ones it opened, plus web-app windows (Discord, WhatsApp): browser_tabs lists those too,
+  and browser_switch claims one. Unless a browser is named, browser_open uses the site's installed web app,
+  starting it if needed. abu works in app windows and background tabs without taking
   the user's focus. Claimed tabs are only ever released, never closed.
 - A tab the user takes back in abu's popup (a tab.released event) is left alone until their next message:
   it isn't claimed again, and an action on it says why.
@@ -32,11 +32,12 @@ import queue
 import re
 import threading
 import time
+from collections.abc import Callable
 from pathlib import Path
 from urllib.parse import urlsplit
 
 from .. import safety
-from . import abu_client, browsers
+from . import abu_client, browsers, desktop
 from . import browser as obu_browser
 from . import obu as obu_hosts
 from .browser import RISKY_CLICK, BrowserError  # noqa: F401 - same as Open Browser Use's
@@ -85,7 +86,16 @@ def _wanted(name: str | None) -> tuple[browsers.Kind | None, str]:
     """The browser and profile asked for, by a name in the call or by browser.name and browser.profile."""
     from ..settings import current as settings
     configured = str(settings()["browser.name"]).lower()
+    name = (name or "").strip()
     try:
+        if name and name.lower() not in browsers.ALIASES:
+            for prefix in (*browsers.ALIASES, *browsers.BY_KEY):
+                if name.lower().startswith(prefix + " "):
+                    profile = name[len(prefix):].strip()
+                    if profile.startswith("(") and profile.endswith(")"):
+                        profile = profile[1:-1].strip()
+                    if profile:
+                        return browsers.resolve(prefix), profile
         want_kind = browsers.resolve(name) if (name or configured != "auto") else None
         same = (configured == "auto" and not name) or (configured != "auto" and browsers.resolve(configured) == want_kind)
     except browsers.UnknownBrowser as e:
@@ -106,19 +116,14 @@ def _connected(want_kind: browsers.Kind | None, profile: str) -> list[abu_client
                                         h.profile_dir != _last_used(h)))
 
 
-def _choose(name: str | None = None, start: bool = True) -> abu_client.Host:
-    """The browser profile to work in, by the same rules as obu.choose: a browser named by the brain or
-    browser.name, a profile named by browser.profile (by folder, name or account email); else a connected
-    one, preferring the user's own browser data, the default browser and its last-used profile. If none is
-    connected and `start`, start the browser (or open a window in the profile) and wait for abu to connect."""
+def _target(name: str | None) -> abu_client.Host | obu_hosts.Target:
+    """The connected profile to work in, or which one to start. Bookmarks can be read before starting it."""
     want_kind, profile = _wanted(name)
     if hosts := _connected(want_kind, profile):
         return hosts[0]
     kind = want_kind or browsers.default_kind()
     if kind is None:
         raise BrowserError("no browser is connected to abu: open one where abu's extension is loaded (abu doctor)")
-    not_loaded = (f"{kind.name} isn't connected to abu: load abu's extension in the profile you use "
-                  f"(abu setup {kind.key}), or check with abu doctor")
     prof = None
     if profile:
         prof = obu_hosts.find_profile(kind, profile)
@@ -126,8 +131,18 @@ def _choose(name: str | None = None, start: bool = True) -> abu_client.Host:
             names = ", ".join(x.label() for x in obu_hosts.profiles(kind)) or "none found"
             raise BrowserError(f"{kind.name} has no profile called {profile!r} (its profiles: {names}); "
                                "fix browser.profile, or: auren config set browser.profile auto")
+    return obu_hosts.Target(kind, prof)
+
+
+def _choose(name: str | None = None, start: bool = True) -> abu_client.Host:
+    """Pick a profile, starting the browser if needed, and wait for abu to connect."""
+    target = _target(name)
+    if isinstance(target, abu_client.Host):
+        return target
+    kind, prof = target.kind, target.profile
     if not start or (browsers.running(kind) and prof is None):
-        raise BrowserError(not_loaded)
+        raise BrowserError(f"{kind.name} isn't connected to abu: load abu's extension in the profile you use "
+                           f"(abu setup {kind.key}), or check with abu doctor")
     try:
         obu_hosts.open_in(kind, prof)             # a running browser opens a window in that profile
     except obu_hosts.SetupError as e:
@@ -385,8 +400,17 @@ def _pick(key: str, which, tabs: list[dict]) -> dict:
 
 # --- for a module that works in a tab itself (chat.py) ------------------------------------------------
 
-def profiles() -> list[str]:
-    """The connected browser profiles auren may work in, the preferred first. Starts nothing."""
+def _app_profile(h: abu_client.Host, web: dict) -> bool:
+    """A shortcut's --profile-directory names a folder, never another profile's display name."""
+    folder = desktop.webapp_flag(web, "profile-directory")
+    data = desktop.webapp_flag(web, "user-data-dir")
+    return (h.user_data_dir == data if data else h.default_data_dir) and (not folder or h.profile_dir == folder)
+
+
+def profiles(web: dict | None = None) -> list[str]:
+    """A shortcut has its own profile flags. Ordinary tabs follow the configured browser and profile."""
+    if web:
+        return [h.key for h in _connected(None, "") if _app_profile(h, web)]
     return [h.key for h in _connected(*_wanted(None))]
 
 
@@ -459,9 +483,21 @@ def _shown(snapshot: str) -> tuple[str, list[str]]:
     return snapshot[:cut], keep
 
 
-def browser_read(tab: int | None = None) -> str:
+def browser_read(tab: int | None = None, *, fresh: bool = False) -> str:
     key, t = _current_key(), _tab(tab)
     r = _call(key, "page.snapshot", tab=t, max_chars=ALL_CHARS)
+    if fresh:                           # a web app can finish loading before it draws its first controls
+        end = time.monotonic() + 3
+        for _ in range(8):
+            outline = r.get("snapshot") or ""
+            if len(outline) >= 80 or any((m := _ROLE.match(line)) and m[1] in _CONTROLS
+                                         for line in outline.splitlines()):
+                break
+            time.sleep(0.25)
+            left = end - time.monotonic()
+            if left <= 0:
+                break
+            r = request(key, "page.snapshot", t, max_chars=ALL_CHARS, timeout=left)
     shown, more = _shown((r.get("snapshot") or "").rstrip())
     lines = [f"Title: {r.get('title', '')}", f"URL: {obu_browser._mask_url(r.get('url', ''))}", "",
              "The page as an outline. Use an item's ref (like e12) with browser_click / browser_type:", shown]
@@ -503,6 +539,62 @@ def _norm(u: str):
     return (p.scheme.lower(), p.netloc.lower(), p.path.rstrip("/"), p.query, p.fragment)
 
 
+def _app_page(url: str):
+    """The address within an app, allowing for a redirect from e.g. youtube.com to www.youtube.com."""
+    host = desktop.web_host(url)
+    _, _, path, query, fragment = _norm(url)
+    if host == "x.com" and path == "/home":
+        path = ""
+    return host, path, query, fragment
+
+
+def launch_webapp(web: dict, url: str, before: set[tuple[str, int]],
+                  matches: Callable[[str], bool]) -> tuple[str, int] | None:
+    """Wait for the shortcut's new app tab. An ordinary tab can be on the very same page."""
+    default = browsers.default_kind()
+    desktop.start_webapp(web, url)
+    end = time.monotonic() + CONNECT_WAIT
+    while time.monotonic() < end:
+        time.sleep(0.5)
+        for h in abu_client.connections():
+            if (default and h.browser != default.key) or not _app_profile(h, web):
+                continue
+            for t in _apps(_tabs(h.key)):
+                if (h.key, t["tab"]) in before or taken(h.key, t["tab"]):
+                    continue
+                if matches(t.get("url") or ""):
+                    use(h.key, t)
+                    return h.key, t["tab"]
+    return None
+
+
+def _open_webapp(web: dict, url: str) -> tuple[str, int, bool]:
+    """The app's profile, tab and whether it was just launched."""
+    before = set()
+    page = _app_page(url)
+    for key in profiles(web):
+        for t in _tabs(key):
+            before.add((key, t["tab"]))
+            if t.get("window_type") != "app" or desktop.web_host(t.get("url") or "") != page[0]:
+                continue
+            if error := _taken_error(key, t["tab"]):
+                raise error
+            if t.get("held") and t["held"]["session"] != SESSION:
+                raise BrowserError("another agent is working in that tab: leave it to them")
+            use(key, t)
+            if _app_page(t["url"]) != page:
+                request(key, "page.navigate", t["tab"], url=url)
+            return key, t["tab"], False
+    if window := desktop.webapp_window(web, desktop.windows()):
+        desktop.hide_scratchpad()
+        desktop.show_window(window)
+        raise BrowserError(f"The {web['name']} web app is open but abu can't reach it. Use screen control there.")
+    # The new app window can already have redirected, for instance to a login page.
+    if opened := launch_webapp(web, url, before, lambda at: desktop.web_host(at) == page[0]):
+        return *opened, True
+    raise BrowserError(f"I started the {web['name']} web app, but abu couldn't reach its window. Use screen control there.")
+
+
 class _Where:
     """A profile's folder, for browser.py's bookmark lookup."""
 
@@ -519,24 +611,36 @@ class _Where:
 def browser_open(url: str, browser: str = "") -> str:
     if "…" in url:
         raise BrowserError("that URL is shortened for display; open bookmarks with 'bookmark:<name>' instead")
-    h = _choose(browser or None)
     if url.startswith("bookmark:"):
-        url = obu_browser._bookmark_url(url.removeprefix("bookmark:"), _Where(h))
+        target = _target(browser)
+        where = _Where(target) if isinstance(target, abu_client.Host) else obu_browser.Link(target)
+        url = obu_browser._bookmark_url(url.removeprefix("bookmark:"), where)
+    elif not browser and url.lower() in ("twitter", "x"):
+        url = "https://x.com"
     elif not re.match(r"^[a-z][a-z0-9+.-]*:", url, re.I):
         url = "https://" + url
+    if not browser and (web := desktop.webapp_for(url)):
+        key, tab, launched = _open_webapp(web, url)
+        return (f"(tab {tab} in {_label(_host(key))}: working in the {web['name']} web app)\n"
+                + browser_read(tab, fresh=launched))
+    h = _choose(browser or None)
     tabs = _tabs(h.key)
-    same = next((t["tab"] for t in _mine(tabs) if _norm(t.get("url")) == _norm(url)), None)
+    mine = _mine(tabs)
+    if not browser:
+        app = next((t for t in [*mine, *_apps(tabs)] if t.get("window_type") == "app"
+                    and _norm(t.get("url")) == _norm(url) and not taken(h.key, t["tab"])), None)
+        if app:
+            use(h.key, app)
+            return (f"(tab {app['tab']} in {_label(h)}: working in the web-app window already open, which stays the user's)\n"
+                    + browser_read(app["tab"]))
+    same = next((t["tab"] for t in mine if t.get("window_type") != "app" and _norm(t.get("url")) == _norm(url)), None)
     if same:
         _state.update(tab=same, key=h.key)
         return f"(tab {same} in {_label(h)}, already open: switched to it)\n" + browser_read(same)
-    app = next((t["tab"] for t in _apps(tabs)
-                if _norm(t.get("url")) == _norm(url) and not _taken_error(h.key, t["tab"])), None)
-    if app:                                      # a web app only: never an ordinary tab of the user's
-        _call(h.key, "tabs.claim", tab=app, group=False)
-        _state.update(tab=app, key=h.key)
-        return (f"(tab {app} in {_label(h)}: working in the web-app window already open, which stays the user's)\n"
-                + browser_read(app))
-    r = _call(h.key, "tabs.open", url=url, group=False)      # not in a tab group (an older abu ignores it)
+    # Otherwise abu can return an app tab we hold, even for a browser the user named.
+    held_app = any(t.get("window_type") == "app" and _norm(t.get("url")) == _norm(url) for t in mine)
+    fresh = {"new_tab": True} if browser and held_app else {}
+    r = _call(h.key, "tabs.open", url=url, group=False, **fresh)
     if not r.get("reused"):                                  # abu can hand back one auren held (after a redirect)
         _opened.add((h.key, r["tab"]))
     _state.update(tab=r["tab"], key=h.key)

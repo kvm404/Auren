@@ -37,7 +37,6 @@ from .browser import BrowserError
 log = logging.getLogger("auren.chat")
 
 LOAD_WAIT = 30          # seconds for the app to load (WhatsApp shows a loading screen for several)
-LAUNCH_WAIT = 20        # for a web app auren launched to appear in abu
 STEP_WAIT = 6           # for search results, and for a chat to open
 POLL = 0.25
 MAX_CHARS = 4000        # of the latest messages, or of the chat list
@@ -783,65 +782,32 @@ def _app(name: str) -> WhatsApp | Discord:
     raise ChatError(f"chat_open and chat_send work with whatsapp and discord, not “{name}”")
 
 
-def _outside(app: WhatsApp | Discord) -> dict | None:
+def _outside(app: WhatsApp | Discord, web: dict | None) -> dict | None:
     """A web-app window or desktop app of it that is on screen."""
     try:
         windows = desktop.windows()
     except Exception:  # noqa: BLE001 - without Hyprland's list, go on as if it isn't open
         log.warning("couldn't list the windows", exc_info=True)
         return None
+    if w := desktop.webapp_window(web or {"url": app.url}, windows):
+        return w
     for w in windows:
         cls = w.get("class") or ""
-        if f"-{app.host}__" in cls or ("__" not in cls and re.search(app.window, cls, re.I)):
+        if "__" not in cls and re.search(app.window, cls, re.I):
             return w
     return None
 
 
-def _arrived(app: WhatsApp | Discord) -> Tab:
-    """The tab of the web app auren just launched, once abu lists it."""
-    end = time.monotonic() + LAUNCH_WAIT
-    while time.monotonic() < end:
-        time.sleep(POLL * 2)
-        for key in abu.profiles():
-            if t := next((t for t in abu.tabs(key) if app.serves(t.get("url") or "") and not t.get("held")), None):
-                abu.use(key, t)
-                return Tab(key, t["tab"])
-    raise Outside(f"Opened the {app.name} web app, but the browser tools can't reach it: use screen control "
-                  "(look_at_screen) there.")
-
-
-def _start(app: WhatsApp | Discord) -> Tab:
-    """No tab abu can work in. A window of the app's is only brought forward; else open the app: the user's web
-    app launcher, else the desktop app, else a new tab."""
-    if window := _outside(app):
-        with contextlib.suppress(Exception):
-            desktop.hide_scratchpad()
-            desktop.show_window(window)
-        raise Outside(f"{app.name} is open in a window the browser tools can't reach, now in front: use screen "
-                      "control (look_at_screen) there.")
-    apps = Profile().static()["apps"]
-    if web := next((a for a in apps.get("webapps", []) if urlsplit(a.get("url", "")).netloc == app.host), None):
-        desktop.hide_scratchpad()
-        desktop.make_room()
-        # Not launch-or-focus: that takes any window with the app's name in its title for the app.
-        desktop.spawn(["omarchy-launch-webapp", web["url"], *web.get("flags", [])])
-        return _arrived(app)
-    if native := next((a for a in apps.get("apps", []) if re.search(app.window, f"{a['name']} {a['id']}", re.I)), None):
-        desktop.launch_app(native["name"])
-        raise Outside(f"Opened the {native['name']} app. The browser tools can't work in it: use screen control "
-                      "(look_at_screen) there.")
-    abu.browser_open(app.url)
-    here = abu.page()
-    return Tab(here["browser"], here["tab"])
-
-
 def _find_app(app: WhatsApp | Discord) -> Tab:
-    """Where the user has the app, claimed and current: auren's own tab on it, else a web-app window, else an
-    ordinary tab. A copy auren may not use (taken back, or another agent's) is left alone, and then no second
-    one is opened: WhatsApp Web would take the first one over."""
+    """Use the app before an ordinary tab. Never open a second copy around a tab the user took back or
+    another agent holds: WhatsApp Web would take the first one over."""
+    apps = Profile().static()["apps"]
+    web = desktop.webapp_for(app.url, apps)
+    before = set()
     free, kept = [], ""
-    for order, key in enumerate(abu.profiles()):
+    for order, key in enumerate(abu.profiles(web)):
         for t in abu.tabs(key):
+            before.add((key, t["tab"]))
             if not app.serves(t.get("url") or ""):
                 continue
             holder = (t.get("held") or {}).get("session")
@@ -850,14 +816,35 @@ def _find_app(app: WhatsApp | Discord) -> Tab:
             elif holder and holder != abu.SESSION:
                 kept = "another agent is working in its tab"
             else:
-                free.append(((not holder, t.get("window_type") != "app", order, not t.get("active")), key, t))
+                free.append(((t.get("window_type") != "app", not holder, order, not t.get("active")), key, t))
     if free:
         _, key, t = min(free, key=lambda f: f[0])
-        abu.use(key, t)
-        return Tab(key, t["tab"])
+        if t.get("window_type") == "app":
+            abu.use(key, t)
+            return Tab(key, t["tab"])
     if kept:
         raise ChatError(f"{app.name} is open, but {kept}: leave it to them")
-    return _start(app)
+    if window := _outside(app, web):
+        with contextlib.suppress(Exception):
+            desktop.hide_scratchpad()
+            desktop.show_window(window)
+        raise Outside(f"{app.name} is open in a window the browser tools can't reach, now in front: use screen "
+                      "control (look_at_screen) there.")
+    if web:
+        if opened := abu.launch_webapp(web, web["url"], before, app.serves):
+            return Tab(*opened)
+        raise Outside(f"Opened the {app.name} web app, but the browser tools can't reach it: use screen control "
+                      "(look_at_screen) there.")
+    if native := next((a for a in apps.get("apps", []) if re.search(app.window, f"{a['name']} {a['id']}", re.I)), None):
+        desktop.launch_app(native["name"])
+        raise Outside(f"Opened the {native['name']} app. The browser tools can't work in it: use screen control "
+                      "(look_at_screen) there.")
+    if free:
+        abu.use(key, t)
+        return Tab(key, t["tab"])
+    abu.browser_open(app.url)
+    here = abu.page()
+    return Tab(here["browser"], here["tab"])
 
 
 def open_chat(app: str, to: str = "", server: str = "") -> Chat:

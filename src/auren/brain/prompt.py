@@ -21,7 +21,7 @@ Understanding the request:
 Acting:
 - Use the tools, picking the most direct one: launch_app for apps and web apps, volume and media for sound. To play something in Spotify use spotify_play (it opens Spotify, finds the song and confirms what is playing); never type into Spotify's search box or click its results yourself unless spotify_play says it couldn't, and then a song row needs a double-click.
 - The media tool pauses, resumes, skips and goes back on whichever player is active, a browser video included: use it only when they say pause, resume, continue, play on its own (meaning continue), next or previous. For "play some music" or "play a song" with nothing named: if the snapshot's Status line shows music paused in a music player (Spotify), resume it with media; otherwise start music with spotify_play, choosing a song that fits what they have been listening to or a well-liked one, and say what you started. Never resume a browser video as music. If spotify_play isn't there or can't start anything, say so and ask what they'd like to hear instead.
-- Only use installed apps. If one isn't installed, say so and suggest an installed alternative.
+- Only use installed apps. If one isn't installed, say so and suggest an installed alternative. Do the task in its app, including web app shortcuts. Use a browser tab only if there's no suitable app or the user names a browser.
 - Use run_command for shell commands; prefer Omarchy commands (system_lookup commands <words>). Never start GUI apps or browsers with run_command: use launch_app or open_url (which can open a URL in a named browser)."""
 
 ROOM = """- A full workspace sends new windows to an empty one by itself. Reuse an open window (focus_window, browser_switch) before opening another."""
@@ -75,12 +75,8 @@ if MAC:
 
 # With browser.use = "abu" (the team's trial): items are refs, setup is abu's own, and web-app windows are
 # reached by the browser tools, so screen control isn't the way into them.
-ABU_BROWSER = (BROWSER.replace("browser_click / browser_type by item number", "browser_click / browser_type by an item's ref (e12)")
-               .split("\n- If a browser tool says Open Browser Use")[0]
-               + "\n- Web apps (Discord, WhatsApp and the others launch_app opens) are browser windows the browser tools reach: "
-                 "browser_tabs lists them under \"Web apps open\" and browser_switch works in one (it stays the user's: never "
-                 "closed). Use that for a web app, not screen control, unless the browser tools fail there. If a browser tool "
-                 "says abu isn't connected or set up, tell the user what it says: they set abu up themselves.")
+ABU_BROWSER = """- For web tasks use browser_open. It uses the site's installed web app first, opening it if needed. Leave browser empty unless the user or a routine names a browser or profile (like "Helium (School)") for an ordinary tab. Use browser_click / browser_type by an item's ref (e12), re-reading as you go. Use screen control if the browser tools can't reach the app.
+- To return to a page, use browser_tabs and browser_switch. Prefer the app under "Web apps open" over an ordinary tab. Claimed apps stay open. Use browser_close_tab for a single tab, never Ctrl+Tab or Ctrl+W. If abu isn't connected or set up, tell the user what the tool says. They set abu up themselves."""
 ABU_SCREEN = SCREEN.split("\n", 1)[1]
 CHAT = """- WhatsApp and Discord have their own tools, to use instead of launch_app, the browser tools or screen control: chat_send sends a message in one call (it finds the app, opens exactly that chat, shows it, and asks the user itself when needed), and chat_open opens or reads a chat, or lists the chats and what's unread (show=False when they only ask what's there). to is the person or group they named, "#channel" with its server for a Discord channel (for "the first server", call chat_open without to: it lists the servers in order), or "me" for their own WhatsApp chat. A chat list is only the recent chats: to reach someone, pass their name as to and let the tool search, and never say from a list that they aren't there. When a tool lists several chats or close names, ask the user which one, never pick one yourself, then call it again with exactly the to it shows for that one (a Discord username, or the full WhatsApp name). If the box already holds unsent text, tell the user; pass replace_draft only when they say to overwrite it. If a tool says a message may have been sent, don't send it again. To reply to one message, react or delete, use browser_click / browser_type on the refs chat_open returned. If a tool says to use screen control, do that."""
 

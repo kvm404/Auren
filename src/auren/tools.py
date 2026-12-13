@@ -573,7 +573,7 @@ def system_info(what: str) -> str:
 
 @tool(repeatable=True)
 def launch_app(app: str, workspace: str = "", follow: bool = True) -> str:
-    """Open an installed app or web app by name (focuses it if already open). Optional workspace number (or
+    """Open an installed app or web app by name (Twitter or x.com for X). Focus its own window if open. Optional workspace number (or
     "empty"): the window is put there and the user's view goes with it. Use follow=False only when the user asks to
     stay where they are ("but keep me here"). Says so if the app isn't installed."""
     return _run(desktop.launch_app, app, workspace or None, follow)
@@ -907,10 +907,10 @@ def _sent_by(label: str, here: dict, button: str | None) -> tuple[str, Callable[
 
 @tool(repeatable=True, lock=BROWSER)
 def browser_open(url: str, browser: str = "") -> str:
-    """Open a page in a new auren tab of the user's real browser and read it: text plus numbered clickable
-    items. If auren already has a tab on that exact address, that tab is used instead of a second copy. url can be 'bookmark:<name or folder/name>'. browser: leave empty for the user's browser, or
-    name one (chrome, brave, chromium, helium, edge, vivaldi) when the user or a routine asks for it. If
-    the browser isn't open, this starts it and waits for it to connect (up to ~25 s): don't launch it first."""
+    """Open and read a page or 'bookmark:<name or folder/name>'. With abu, leave browser empty to use the
+    site's installed web app first, opening it if needed. Name a browser (chrome, brave, chromium, helium,
+    edge, vivaldi) or, with abu, a profile like 'Helium (School)' only when requested. Ordinary browsing
+    reuses an auren tab on that address or opens one. The browser starts automatically if closed."""
     return _web(_run(web.browser_open, url, browser))
 
 
@@ -1034,7 +1034,7 @@ def browser_close(keep_current: bool = False) -> str:
 
 @tool(repeatable=True, lock=BROWSER)
 def chat_open(app: str, to: str = "", server: str = "", show: bool = True) -> str:
-    """Open or read WhatsApp or Discord in one step. app: "whatsapp" or "discord". to: a person or group, "#channel"
+    """Open or read WhatsApp or Discord, using the app before an ordinary tab. app: "whatsapp" or "discord". to: a person or group, "#channel"
     for a Discord channel (its server in server), "me" for the user's own WhatsApp chat: it is searched for, opened,
     and its latest messages returned, with refs for browser_click / browser_type (reply, react, delete). To reach
     someone, always pass their name as to. Without to: only the recent chats and what's unread (Discord: also the
@@ -1045,7 +1045,7 @@ def chat_open(app: str, to: str = "", server: str = "", show: bool = True) -> st
 
 @tool(lock=BROWSER)
 def chat_send(app: str, to: str, text: str, server: str = "", replace_draft: bool = False) -> str:
-    """Send a message on WhatsApp or Discord in one step: opens the app and exactly that chat, shows it, types text
+    """Send a message on WhatsApp or Discord. Uses the app before an ordinary tab, opens exactly that chat, shows it, types text
     and presses Enter. app, to, server: as for chat_open; pass the name the user said, it searches. It asks the user
     itself when needed: just call it. If it says several chats fit, ask which, then call again with the `to` it shows.
     If it says the message may have been sent, don't send it again. replace_draft=True overwrites unsent text in the

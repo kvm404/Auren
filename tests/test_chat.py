@@ -6,7 +6,6 @@ end to end. The desktop (Hyprland, launchers) is faked too: nothing here reaches
 import json
 import queue
 import re
-from types import SimpleNamespace
 
 import pytest
 
@@ -494,7 +493,8 @@ def world(tmp_path, monkeypatch):
     monkeypatch.setattr(abu, "_conn", lambda h: abu._conns.setdefault(h.key, w.browser))
     monkeypatch.setattr(abu.browsers, "default_kind", lambda: None)
     monkeypatch.setattr(chat, "time", Clock())
-    monkeypatch.setattr(chat, "Profile", lambda: SimpleNamespace(static=lambda: {"apps": w.apps}))
+    monkeypatch.setattr(abu, "time", chat.time)
+    monkeypatch.setattr(desktop.Profile, "static", lambda self: {"apps": w.apps})
     monkeypatch.setattr(desktop, "windows", lambda: list(w.windows))
     monkeypatch.setattr(desktop, "hide_scratchpad", lambda: w.log.append(("hide",)) or False)
 
@@ -1129,18 +1129,25 @@ def test_an_app_that_isnt_open_is_started_with_its_launchers_own_flags(world, rt
     rt.set_level("free")
     world.apps = {"apps": [{"name": "WhatsApp Desktop", "id": "whatsapp"}], "webapps": [
         {"name": "Discord", "url": "https://discord.com/channels/@me", "flags": ["--profile-directory=Profile 1"]},
-        {"name": "WhatsApp", "url": "https://web.whatsapp.com/", "flags": ["--profile-directory=Profile 1"]}]}
+        {"name": "WhatsApp", "url": "https://web.whatsapp.com/", "flags": ["--profile-directory=Default"]}]}
+    ordinary, _ = whatsapp(world, group("Book Club"), window_type="normal", held={"session": "auren", "how": "opened"})
     made = {}
-    world.after_spawn = lambda: made.update(page=whatsapp(world, person("Sam Lee"), open="Sam Lee")[0])
-    out = send(rt, "whatsapp", "Sam Lee")
-    assert out.startswith("sent:") and made["page"].sent == [("Sam Lee", "hello")]
-    assert ("spawn", ["omarchy-launch-webapp", "https://web.whatsapp.com/", "--profile-directory=Profile 1"]) in world.log
-    assert world.browser.sent("tabs.claim") == [{"tab": 7, "group": False}]
-    assert (KEY, 7) not in abu._opened                        # a claimed web app is released, never closed
+
+    def started():
+        whatsapp(world, group("Book Club"), window_type="normal")
+        made["page"], made["tab"] = whatsapp(world, group("Book Club"), open="Book Club")
+
+    world.after_spawn = started
+    out = send(rt, "whatsapp", "Book Club")
+    assert out.startswith("sent:") and made["page"].sent == [("Book Club", "hello")] and not ordinary.sent
+    assert ("spawn", ["omarchy-launch-webapp", "https://web.whatsapp.com/", "--profile-directory=Default"]) in world.log
+    assert world.browser.sent("tabs.claim") == [{"tab": made["tab"], "group": False}]
+    assert (KEY, made["tab"]) not in abu._opened             # a claimed web app is released, never closed
 
 
 def test_a_desktop_app_is_only_opened_and_the_brain_told_to_use_the_screen(world, rt):
     world.apps = {"apps": [{"name": "Discord", "id": "discord"}], "webapps": []}
+    discord(world, window_type="normal", held={"session": "auren", "how": "opened"})
     out = send(rt, "discord", "Sam")
     assert out.startswith("error: not sent. Opened the Discord app") and "screen control" in out
     assert ("launch", "Discord") in world.log and world.browser.sent("tabs.open") == []
@@ -1185,11 +1192,11 @@ def test_a_web_app_window_comes_before_an_ordinary_tab(world):
     assert world.browser.sent("tabs.claim") == [{"tab": app, "group": False}]
 
 
-def test_a_tab_auren_holds_comes_before_a_web_app_window_and_isnt_claimed_again(world):
-    whatsapp(world, person("Sam Lee"), windowed=False)
-    _, mine = whatsapp(world, person("Sam Lee"), window_type="normal", windowed=False,
-                       held={"session": "auren", "how": "opened"})
-    assert chat.open_chat("whatsapp").where.tab == mine and world.browser.sent("tabs.claim") == []
+def test_a_web_app_window_comes_before_a_tab_auren_holds(world):
+    _, app = whatsapp(world, group("Book Club"), windowed=False)
+    whatsapp(world, group("Book Club"), window_type="normal", windowed=False, held={"session": "auren", "how": "opened"})
+    assert chat.open_chat("whatsapp").where.tab == app
+    assert world.browser.sent("tabs.claim") == [{"tab": app, "group": False}]
 
 
 def test_a_login_screen_is_an_error_that_says_so(world):
@@ -1240,7 +1247,7 @@ def test_an_ordinary_tab_is_activated_and_its_browser_window_found_by_the_tabs_t
     page, tab = discord(world, people=[SAM], open=("dm", "Sam"), window_type="normal", windowed=False)
     world.window("0x1", "brave-browser", "Inbox - Brave")
     world.window("0x2", "brave-browser", "• Discord | @Sam - Brave")
-    world.window("0x3", DC_CLASS, "• Discord | @Sam")          # a web app's window isn't this tab's
+    world.window("0x3", WA_CLASS, "• Discord | @Sam")          # a web app's window isn't this tab's
     send(rt, "discord", "Sam")
     assert world.browser.sent("tabs.activate") == [{"tab": tab}] and world.log == [("hide",), ("show", "0x2")]
 

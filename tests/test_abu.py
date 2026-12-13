@@ -13,7 +13,7 @@ import pytest
 
 from auren import integrations, settings, tools
 from auren.brain import prompt
-from auren.hands import abu, abu_client, browsers, web
+from auren.hands import abu, abu_client, browsers, desktop, web
 from auren.hands import browser as obu_browser
 from auren.hands import obu as obu_hosts
 
@@ -80,6 +80,7 @@ class World:
         self.default = None             # the user's default browser (a browsers.Kind)
         self.running = False
         self.opened: list[tuple[str, str | None]] = []
+        self.webapps, self.spawned = [], []
         self.started_in: list = []      # the Profile objects open_in was given
         self.profiles = [obu_hosts.Profile(BRAVE, "Default", "Me"), obu_hosts.Profile(BRAVE, "Profile 1", "School")]
         self.appears: abu_client.Host | None = None     # connects once auren has waited a second
@@ -130,6 +131,10 @@ def world(tmp_path, monkeypatch):
     monkeypatch.setattr(abu.obu_hosts, "open_in", w.open_in)
     monkeypatch.setattr(abu.obu_hosts, "find_profile", w.find_profile)
     monkeypatch.setattr(abu.obu_hosts, "profiles", lambda kind: [p for p in w.profiles if p.kind == kind])
+    monkeypatch.setattr(desktop.Profile, "static", lambda self: {"apps": {"webapps": w.webapps}})
+    monkeypatch.setattr(desktop, "windows", lambda: [])
+    monkeypatch.setattr(desktop, "hide_scratchpad", lambda: False)
+    monkeypatch.setattr(desktop, "spawn", w.spawned.append)
     monkeypatch.setattr(abu.time, "sleep", w.sleep)
     yield w
     for timer in list(abu._timers.values()):
@@ -795,10 +800,140 @@ def test_a_web_app_window_showing_the_page_is_claimed_instead_of_opening_a_tab(w
     assert abu._state == {"tab": 6, "key": KEY} and abu._opened == set()
 
 
-def test_an_auren_tab_showing_the_page_comes_before_a_web_app_window(world):
+def test_a_web_app_window_comes_before_an_auren_tab_showing_the_page(world):
     world.say(tabs_list={"tabs": [DISCORD, tab(5, url="https://discord.com/app", held=OPENED)]})
     abu.browser_open("discord.com/app")
-    assert "tabs.claim" not in world.fake.methods() and abu._state["tab"] == 5
+    assert world.fake.sent("tabs.claim") == [{"tab": 6, "group": False}] and abu._state["tab"] == 6
+
+
+def test_a_closed_app_starts_at_the_requested_page_before_any_ordinary_browser_window(world):
+    world.hosts = []
+    world.default, world.appears = BRAVE, host(profile_dir="Profile 1")
+    world.webapps = [{"name": "X", "url": "https://x.com/", "flags": ["--profile-directory=Profile 1", "--dark"]}]
+    url = "https://twitter.com/search?q=test#top"
+    world.say(tabs_list=[{"tabs": [tab(1, url), tab(2, "https://other.test/", window_type="app")]},
+                         {"tabs": [tab(3, "https://x.com/search?q=test#top", window_type="app")]}])
+    abu.browser_open(url)
+    assert world.spawned == [["omarchy-launch-webapp", url, "--profile-directory=Profile 1", "--dark"]]
+    assert world.opened == [] and world.fake.sent("tabs.open") == []
+    assert world.fake.sent("tabs.claim") == [{"tab": 3, "group": False}]
+    assert abu._state == {"key": world.appears.key, "tab": 3} and abu._opened == set()
+
+
+def test_twitter_accepts_the_redirect_to_the_x_home_feed(world):
+    world.webapps = [{"name": "X", "url": "https://x.com/"}]
+    world.say(tabs_list=[{"tabs": []}, {"tabs": [tab(7, "https://x.com/home", window_type="app")]}])
+    abu.browser_open("Twitter")
+    assert world.spawned == [["omarchy-launch-webapp", "https://x.com"]]
+    assert world.fake.sent("tabs.claim") == [{"tab": 7, "group": False}]
+
+
+def test_a_new_app_tab_can_redirect_to_login_on_the_same_site(world):
+    world.webapps = [{"name": "Mail", "url": "https://mail.test/"}]
+    login = "https://mail.test/login?next=inbox"
+    world.say(tabs_list=[{"tabs": []}, {"tabs": [tab(8, login, window_type="app")]}],
+              page_snapshot={"url": login, "snapshot": '- button "Sign in" [ref=e1]'})
+    assert "Sign in" in abu.browser_open("mail.test/inbox")
+    assert world.fake.sent("tabs.claim") == [{"tab": 8, "group": False}]
+    assert not world.fake.sent("page.navigate")
+
+
+@pytest.mark.parametrize("connected", [False, True])
+def test_an_app_window_abu_cannot_reach_is_shown_instead_of_launched_again(world, monkeypatch, connected):
+    monkeypatch.setattr(abu, "CONNECT_WAIT", 0)
+    world.webapps = [{"name": "X", "url": "https://x.com/"}]
+    if connected:
+        abu._cancelled.add(KEY)
+        world.say(tabs_list={"tabs": [tab(1, "https://x.com/", held=OPENED)]})
+    else:
+        world.hosts = []
+    window = {"address": "0xa", "class": "brave-x.com__-Default"}
+    shown = []
+    monkeypatch.setattr(desktop, "windows", lambda: [window])
+    monkeypatch.setattr(desktop, "show_window", shown.append)
+    with pytest.raises(abu.BrowserError, match="screen control"):
+        abu.browser_open("x.com")
+    assert shown == [window] and not world.spawned and not world.opened
+    assert not world.fake.sent("tabs.open") and not world.fake.sent("tabs.claim")
+
+
+def test_a_new_app_waits_for_the_first_usable_outline(world):
+    world.webapps = [{"name": "Discord", "url": DISCORD["url"]}]
+    world.say(tabs_list=[{"tabs": []}, {"tabs": [DISCORD]}],
+              page_snapshot=[{"snapshot": ""}, {"snapshot": '- main\n  - progressbar "Loading"'},
+                             {"snapshot": '- textbox "Search" [ref=e2]'}])
+    out = abu.browser_open("discord.com/app")
+    assert 'textbox "Search"' in out and "Loading" not in out
+    assert len(world.fake.sent("page.snapshot")) == 3
+
+
+def test_a_new_app_that_stays_blank_only_waits_briefly(world):
+    world.webapps = [{"name": "Discord", "url": DISCORD["url"]}]
+    world.say(tabs_list=[{"tabs": []}, {"tabs": [DISCORD]}], page_snapshot={"title": "Discord", "snapshot": ""})
+    assert "Title: Discord" in abu.browser_open("discord.com/app")
+    assert 1 < len(world.fake.sent("page.snapshot")) <= 12 and sum(world.slept) <= 4
+
+
+def test_a_taken_back_app_is_left_alone_even_if_auren_has_an_ordinary_tab(world):
+    world.webapps = [{"name": "Discord", "url": DISCORD["url"]}]
+    _took_back(world, 6)
+    world.say(tabs_list={"tabs": [DISCORD, tab(5, DISCORD["url"], held=OPENED)]})
+    with pytest.raises(abu.BrowserError, match="took tab 6 back"):
+        abu.browser_open("discord.com/app")
+    assert not world.spawned and world.fake.methods() == ["tabs.list"]
+
+
+def test_a_shortcut_beats_a_held_tab_and_waits_for_its_own_profile(world):
+    school = host(profile_dir="Profile 1", profile_name="School")
+    world.hosts.append(school)
+    world.webapps = [{"name": "YouTube", "url": "https://youtube.com/", "flags": ["--profile-directory=Profile 1"]}]
+    url = "https://www.youtube.com/watch?v=1"
+    other = FakeAbu({"tabs.list": {"tabs": [tab(7, url, window_type="app")]}})
+    abu._conns[KEY] = other
+    mine = tab(6, url, held=OPENED)
+    world.say(tabs_list=[{"tabs": [mine]}, {"tabs": [mine, tab(7, url)]}, {"tabs": [tab(8, url, window_type="app")]}])
+    abu.browser_open("youtube.com/watch?v=1")
+    assert world.spawned == [["omarchy-launch-webapp", "https://youtube.com/watch?v=1", "--profile-directory=Profile 1"]]
+    assert not other.sent("tabs.claim") and not world.fake.sent("tabs.open")
+    assert abu._state == {"key": school.key, "tab": 8}
+
+
+@pytest.mark.parametrize("held", [None, CLAIMED])
+def test_an_open_app_navigates_in_place_even_when_an_ordinary_tab_already_shows_the_page(world, held):
+    world.webapps = [{"name": "X", "url": "https://x.com/"}]
+    url = "https://x.com/search?q=new#top"
+    world.say(tabs_list={"tabs": [tab(5, url, held=OPENED), tab(6, "https://x.com/search?q=old#top", held=held, window_type="app")]})
+    abu.browser_open(url)
+    assert world.fake.sent("tabs.claim") == ([] if held else [{"tab": 6, "group": False}])
+    assert world.fake.sent("page.navigate") == [{"tab": 6, "url": url}]
+    assert abu._state["tab"] == 6 and not world.spawned and not world.fake.sent("tabs.open")
+    assert not world.slept
+
+
+def test_a_missing_app_tab_is_an_error_and_never_claims_an_ordinary_tab(world, monkeypatch):
+    world.webapps = [{"name": "X", "url": "https://x.com/"}]
+    world.say(tabs_list={"tabs": [tab(1, "https://x.com/")]})
+    monkeypatch.setattr(abu, "CONNECT_WAIT", 0)
+    with pytest.raises(abu.BrowserError, match="X web app"):
+        abu.browser_open("x.com")
+    assert not world.fake.sent("tabs.claim") and not world.fake.sent("tabs.open")
+
+
+@pytest.mark.parametrize("browser", ["helium school", "Helium (School)"])
+def test_a_named_browser_profile_uses_an_ordinary_tab_even_when_auren_holds_the_app(world, browser):
+    school = host("helium", "Profile 1", "School")
+    world.hosts += [host("helium"), school]
+    world.webapps = [{"name": "Discord", "url": "https://discord.com/app"}]
+    world.say(tabs_list={"tabs": [{**DISCORD, "held": CLAIMED}]}, tabs_open={"tab": 9})
+    abu.browser_open("discord.com/app", browser)
+    assert world.fake.sent("tabs.open") == [{"url": "https://discord.com/app", "group": False, "new_tab": True}]
+    assert abu._state == {"key": school.key, "tab": 9} and not world.spawned
+
+
+def test_an_unknown_profile_in_the_call_is_an_error(world):
+    with pytest.raises(abu.BrowserError, match="no profile called 'Missing'"):
+        abu.browser_open("x.com", "Brave (Missing)")
+    assert not world.spawned and not world.opened and not world.fake.calls
 
 
 @pytest.mark.parametrize("close", [abu.browser_close_tab, abu.browser_close])
@@ -822,6 +957,16 @@ def test_a_bookmark_is_found_in_the_profiles_bookmarks_file(world, tmp_path):
     world.say(tabs_list={"tabs": []}, tabs_open={"tab": 3})
     abu.browser_open("bookmark:gmail")
     assert world.fake.sent("tabs.open") == [{"url": "https://mail.google.com/mail/u/0/", "group": False}]
+
+
+def test_a_bookmark_can_start_the_app_with_the_browser_closed(world, tmp_path, monkeypatch):
+    world.hosts, world.default = [], BRAVE
+    world.appears = _bookmarks(tmp_path, Feed="https://x.com/home")
+    monkeypatch.setattr(browsers, "profile_dir", lambda kind: tmp_path / "udd" / "Default")
+    world.webapps = [{"name": "X", "url": "https://x.com/"}]
+    world.say(tabs_list={"tabs": [tab(3, "https://x.com/home", window_type="app")]})
+    abu.browser_open("bookmark:feed")
+    assert not world.opened and world.spawned == [["omarchy-launch-webapp", "https://x.com/home"]]
 
 
 def test_a_bookmark_that_doesnt_exist_is_an_error(world, tmp_path):
@@ -1503,6 +1648,7 @@ def test_on_abu_the_rules_send_web_apps_to_the_browser_tools(world):
     use_abu()
     rules = prompt.rules({"browser", "screen"})
     assert "Web apps open" in rules
+    assert "installed web app first" in rules and "Helium (School)" in rules
     assert OLD_SCREEN_RULE not in rules and OBU_SETUP_RULE not in rules
     assert "Screen control (look_at_screen" in rules                  # the rest of the screen rules stay
 
