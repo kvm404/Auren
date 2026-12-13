@@ -3,7 +3,7 @@
 They use the same commands as the user's Omarchy key bindings, so auren behaves
 like the desktop already does:
 - apps: `omarchy-launch-or-focus <pattern> "uwsm-app -- <id>.desktop"` (focus if open, else start)
-- web apps: `omarchy-launch-or-focus-webapp <name> <url>`
+- web apps: focus by window class, else `omarchy-launch-webapp <url> [flags]`
 - windows and workspaces: Hyprland Lua dispatchers via `hyprctl dispatch 'hl.dsp…'`
 - volume `omarchy-audio-output-volume`, brightness `omarchy-brightness-display`,
   media `omarchy-shell media …`, reminders `omarchy-reminder`, notifications
@@ -38,7 +38,7 @@ APP_WORDS = {
     "vs code": "visual studio code", "vscode": "visual studio code", "code": "visual studio code",
     "file manager": "files", "nautilus": "files", "files app": "files",
     "pdf viewer": "document viewer", "evince": "document viewer",
-    "youtube music": "yt music",
+    "youtube music": "yt music", "twitter": "x", "twitter.com": "x", "x.com": "x",
     "calculator": "omacalc",
 }
 
@@ -371,6 +371,54 @@ ROLE_WORDS = {"browser": "browser", "web browser": "browser", "the browser": "br
               "file manager": "file_manager", "files": "file_manager", "editor": "editor", "text editor": "editor"}
 
 
+def web_host(url: str) -> str:
+    """The site a shortcut belongs to. Keep subdomains such as music.youtube.com separate."""
+    host = (urlsplit(url).hostname or "").removeprefix("www.")
+    return "x.com" if host == "twitter.com" else host
+
+
+def webapp_for(url: str, apps: dict | None = None) -> dict | None:
+    """The installed shortcut for a site, whatever page it starts on."""
+    if sys.platform == "darwin" or urlsplit(url).scheme not in ("https", "http"):
+        return None
+    host = web_host(url)
+    if apps is None:
+        apps = Profile().static()["apps"]
+    return next((a for a in apps.get("webapps", []) if host and web_host(a["url"]) == host), None)
+
+
+def webapp_flag(app: dict, name: str) -> str:
+    return next((f.split("=", 1)[1] for f in app.get("flags", []) if f.startswith(f"--{name}=")), "")
+
+
+def webapp_window(app: dict, wins: list[dict]) -> dict | None:
+    """Chromium's class includes the launch host and profile. A title can just be an ordinary tab."""
+    host = web_host(app["url"])
+    profile = webapp_flag(app, "profile-directory").lower().replace(" ", "_")
+    wmclass = (app.get("wmclass") or "").lower()
+    by_host = None
+    for w in wins:
+        if not w.get("mapped", True):
+            continue
+        for key in ("class", "initialClass"):
+            cls = (w.get(key) or "").lower()
+            if profile and not cls.replace(" ", "_").endswith("-" + profile):
+                continue
+            if cls and cls == wmclass:
+                return w
+            match = re.search(r"-([a-z0-9.-]+)__", cls.removeprefix("google-"))
+            if not by_host and match and web_host("https://" + match[1]) == host:
+                by_host = w
+    return by_host
+
+
+def start_webapp(app: dict, url: str = "", workspace: str | int | None = None) -> None:
+    hide_scratchpad()
+    if workspace is None:
+        make_room()
+    spawn(["omarchy-launch-webapp", url or app["url"], *app.get("flags", [])])
+
+
 def find_app(name: str, profile: Profile | None = None) -> dict:
     """An installed app or web app by spoken name, or a role ("browser", "terminal") for the user's default
     app. Raises with the closest options when not installed."""
@@ -386,62 +434,78 @@ def find_app(name: str, profile: Profile | None = None) -> dict:
         if hit:
             return hit
     q = APP_WORDS.get(q, q)
+    if q == "x" or "." in q:
+        if web := webapp_for("https://" + ("x.com" if q == "x" else q), apps):
+            return dict(web, kind="webapp")
     for test in (lambda a: a["name"].lower() == q or a["id"].lower() == q,
                  lambda a: a["name"].lower().startswith(q),
                  lambda a: re.search(rf"\b{re.escape(q)}\b", a["name"].lower() + " " + a["id"].lower())):
         hits = [a for a in pool if test(a)]
         if hits:
             return hits[0]
+        if q == "x":                  # no X installed: don't open Xournal++ or XTerm
+            break
     missing = [m for m in apps.get("not_installed", []) if m.lower() == q]
     if missing:
         raise DesktopError(f"{missing[0]} is not installed")
     raise DesktopError(f"no installed app called '{name}'")
 
 
-def _wait_new_window(before: set[str], timeout: float = 15) -> dict | None:
+def _wait_new_window(before: set[str], timeout: float = 15, webapp: dict | None = None) -> dict | None:
     end = time.time() + timeout
     while time.time() < end:
         new = [w for w in windows() if w["address"] not in before]
-        if new:
+        if webapp:
+            if w := webapp_window(webapp, new):
+                return w
+        elif new:
             return new[0]
         time.sleep(0.25)
     return None
 
 
 def _is_open(a: dict, wins: list[dict]) -> bool:
-    """Would the launcher only focus a window? The match omarchy-launch-or-focus makes (the pattern as a word in a
-    window's class or title), and a web app also by its window's class ("…-web.whatsapp.com__-Default")."""
-    if a["kind"] == "webapp":
-        pattern, web = a["name"], f"-{urlsplit(a['url']).netloc}__"
-    elif a["kind"] == "tui":
-        pattern, web = f"org.omarchy.{Path(a['command'].split()[0]).name}", ""
+    """Would omarchy-launch-or-focus only focus a window? It matches the pattern in a class or title."""
+    if a["kind"] == "tui":
+        pattern = f"org.omarchy.{Path(a['command'].split()[0]).name}"
     else:
-        pattern, web = a.get("wmclass") or a["name"].split()[0], ""
+        pattern = a.get("wmclass") or a["name"].split()[0]
     try:
         word = re.compile(rf"\b{pattern}\b", re.I)
     except re.error:
         return False
-    return any(word.search(w.get("class") or "") or word.search(w.get("title") or "")
-               or bool(web) and web in (w.get("class") or "") for w in wins)
+    return any(word.search(w.get("class") or "") or word.search(w.get("title") or "") for w in wins)
 
 
 def launch_app(app: str, workspace: str | int | None = None, follow: bool = True) -> str:
     """Open an app (or focus it if it's already open). With a workspace, the window is moved there
     (and the view follows it unless follow=False)."""
     a = find_app(app)
+    msg = f"opened {a['name']}"
+    if a["kind"] == "webapp":
+        wins = windows()
+        w = webapp_window(a, wins)
+        if w is None:
+            start_webapp(a, workspace=workspace)
+            if workspace is None:
+                return msg
+            w = _wait_new_window({x["address"] for x in wins}, webapp=a)
+            if w is None:
+                return msg + f" (couldn't find its window to move to workspace {workspace})"
+        if workspace is None:
+            show_window(w)
+            return f"focused {a['name']}"
+        return move_window(w, workspace, follow)
     hide_scratchpad()
     wins = windows()
     before = {w["address"] for w in wins}
     if workspace is None and not _is_open(a, wins):
         make_room()
-    if a["kind"] == "webapp":
-        spawn(["omarchy-launch-or-focus-webapp", a["name"], a["url"], *a.get("flags", [])])
-    elif a["kind"] == "tui":
+    if a["kind"] == "tui":
         spawn(["omarchy-launch-or-focus-tui", a["command"]])
     else:
         pattern = a.get("wmclass") or a["name"].split()[0]
         spawn(["omarchy-launch-or-focus", pattern, f"uwsm-app -- {a['id']}.desktop"])
-    msg = f"opened {a['name']}"
     if workspace is not None:
         w = _wait_new_window(before)
         if w is None:     # it was already open and got focused instead
@@ -449,8 +513,7 @@ def launch_app(app: str, workspace: str | int | None = None, follow: bool = True
                 w = find_window(a.get("wmclass") or a["name"])
             except DesktopError:
                 return msg + f" (couldn't find its window to move to workspace {workspace})"
-        dispatch(f"hl.dsp.window.move({{ workspace = {_lua(_workspace(workspace))}, follow = {'true' if follow else 'false'}, "
-                 f"window = {_lua('address:' + w['address'])} }})")
+        move_window(w, workspace, follow)
         msg += f" on workspace {workspace}"
     return msg
 

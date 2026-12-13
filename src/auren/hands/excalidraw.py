@@ -469,7 +469,7 @@ def _copied(sentinel: str, timeout: float, old: set[str] = frozenset()) -> list[
 
 # --- the window ----------------------------------------------------------------------------------------
 
-def _find() -> dict | None:
+def _find(web: dict | None = None) -> dict | None:
     """Excalidraw's window: an app (its class says so: the web app, or a desktop app), else a browser window
     showing the page, whose title then starts with the page's own ("Excalidraw Whiteboard - Brave"). Never
     just any window with the word in its title (a terminal on a branch, a page about Excalidraw): the keys
@@ -478,6 +478,8 @@ def _find() -> dict | None:
         wins = [w for w in desktop.windows() if w.get("mapped", True)]
     except desktop.DesktopError:
         return None
+    if web:                             # even while it starts, a browser showing the site isn't the app
+        return desktop.webapp_window(web, wins)
 
     def score(w: dict) -> int:
         if "excalidraw" in f"{w.get('class') or ''} {w.get('initialClass') or ''}".lower():
@@ -487,18 +489,21 @@ def _find() -> dict | None:
     return hits[0] if hits else None
 
 
-def _open() -> dict:
+def _open(web: dict | None) -> dict:
     """Open Excalidraw (the user's web app, else excalidraw.com in an app window) and wait for its window."""
-    try:
-        desktop.launch_app("excalidraw")
-    except desktop.DesktopError:
-        desktop.open_url(URL, app_mode=True)
+    if web:
+        desktop.start_webapp(web)
+    else:
+        try:
+            desktop.launch_app("excalidraw")
+        except desktop.DesktopError:
+            desktop.open_url(URL, app_mode=True)
     end = time.monotonic() + 20
     while time.monotonic() < end:
-        w = _find()
+        w = _find(web)
         if w:
             time.sleep(4)                    # the page loads after its window appears
-            return _find() or w
+            return _find(web) or w
         time.sleep(0.3)
     raise ExcalidrawError("Excalidraw didn't open (no window after 20 seconds)")
 
@@ -514,11 +519,12 @@ def _canvas_point(w: dict) -> tuple[int, int]:
 
 def _ready(open_it: bool) -> tuple[dict, tuple[int, int], bool]:
     """Bring Excalidraw up, ready to take a paste: (window, point on its canvas, whether it was just opened)."""
-    w, opened = _find(), False
+    web = desktop.webapp_for(URL)
+    w, opened = _find(web), False
     if w is None:
         if not open_it:
             raise ExcalidrawError("Excalidraw isn't open")
-        w, opened = _open(), True
+        w, opened = _open(web), True
     screen.focus(w["address"])
     w = next((x for x in desktop.windows() if x["address"] == w["address"]), w)      # its place now it's shown
     pt = _canvas_point(w)

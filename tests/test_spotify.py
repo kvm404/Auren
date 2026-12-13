@@ -297,8 +297,9 @@ def test_now_playing_and_links_in_the_web_player(monkeypatch):
 
 def test_the_web_player_is_started_when_it_is_not_open(monkeypatch):
     from auren.hands import desktop, screen
-    installed(monkeypatch, [], [WEBAPP])
-    wins, started, log = [], [], []
+    installed(monkeypatch, [], [dict(WEBAPP, flags=["--profile-directory=Default"])])
+    wins = [{"address": "0xb", "class": "chrome", "title": "Spotify - Web Player"}]
+    started, log = [], []
 
     def spawn(cmd):
         started.append(cmd)
@@ -311,7 +312,7 @@ def test_the_web_player_is_started_when_it_is_not_open(monkeypatch):
     monkeypatch.setattr(screen, "hover", lambda x, y: None)
     monkeypatch.setattr(sp.time, "sleep", lambda s: None)
     assert sp._web_open()["address"] == "0xn"
-    assert started == [["omarchy-launch-webapp", "https://open.spotify.com/"]] and log == ["0xn"]
+    assert started == [["omarchy-launch-webapp", "https://open.spotify.com/", "--profile-directory=Default"]] and log == ["0xn"]
 
 
 def test_a_web_player_in_the_scratchpad_is_not_typed_into(monkeypatch):

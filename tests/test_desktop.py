@@ -51,6 +51,26 @@ def test_find_app_not_installed():
         d.find_app("notion", FakeProfile())
 
 
+@pytest.mark.parametrize("name", ["Twitter", "X", "x.com", "twitter.com"])
+def test_x_never_matches_an_app_starting_with_x(name):
+    apps = FakeProfile().static()["apps"]
+    apps["apps"].append({"name": "XTerm", "id": "xterm"})
+    profile = FakeProfile()
+    profile.static = lambda: {"apps": apps}
+    with pytest.raises(d.DesktopError, match="no installed app"):
+        d.find_app(name, profile)
+    apps["webapps"].append({"name": "X", "id": "X", "url": "https://x.com/"})
+    assert d.find_app(name, profile)["name"] == "X"
+
+
+def test_shortcuts_match_the_host_and_keep_youtube_music_separate():
+    apps = FakeProfile().static()["apps"]
+    apps["webapps"].append({"name": "YouTube", "id": "YouTube", "url": "https://www.youtube.com/"})
+    assert d.webapp_for("https://youtube.com/watch?v=1", apps)["name"] == "YouTube"
+    assert d.webapp_for("https://music.youtube.com/", apps)["name"] == "YT Music"
+    assert d.webapp_for("https://youtube.com.example/?to=www.youtube.com", apps) is None
+
+
 def test_close_window_reports_when_app_refuses(monkeypatch):
     monkeypatch.setattr(d, "dispatch", lambda lua: None)
     monkeypatch.setattr(d.time, "sleep", lambda s: None)
@@ -189,8 +209,8 @@ def test_a_web_app_is_launched_with_its_launchers_own_flags(monkeypatch):
     monkeypatch.setattr(d, "find_app", lambda name, profile=None: app)
     d.launch_app("whatsapp")
     assert spawned == [
-        ["omarchy-launch-or-focus-webapp", "WhatsApp", "https://web.whatsapp.com/", "--profile-directory=Profile 1"],
-        ["omarchy-launch-or-focus-webapp", "WhatsApp", "https://web.whatsapp.com/"]]
+        ["omarchy-launch-webapp", "https://web.whatsapp.com/", "--profile-directory=Profile 1"],
+        ["omarchy-launch-webapp", "https://web.whatsapp.com/"]]
 
 
 def test_the_launchers_flags_are_collected_with_its_address(tmp_path, monkeypatch):
@@ -293,7 +313,7 @@ def _apps(monkeypatch):
 
 
 @pytest.mark.parametrize("app, launcher", [("obsidian", "omarchy-launch-or-focus"),
-                                           ("whatsapp", "omarchy-launch-or-focus-webapp"),
+                                           ("whatsapp", "omarchy-launch-webapp"),
                                            ("btop", "omarchy-launch-or-focus-tui")])
 def test_launching_on_a_full_workspace_switches_first_then_starts_the_app(monkeypatch, app, launcher):
     _apps(monkeypatch)
@@ -314,6 +334,29 @@ def test_an_app_that_is_open_already_is_only_focused(monkeypatch, app, window):
     h = Hypr(monkeypatch, *FULL, window)
     d.launch_app(app)
     assert EMPTY not in h.log
+
+
+def test_launching_x_ignores_a_browser_title_and_focuses_only_the_apps_class(monkeypatch):
+    app = {"name": "X", "kind": "webapp", "url": "https://x.com/", "flags": ["--profile-directory=Profile 1"]}
+    monkeypatch.setattr(d, "find_app", lambda name: app)
+    h = Hypr(monkeypatch, _win("0xb", cls="brave-browser", title="Home / X"),
+             _win("0xd", cls="brave-x.com__-Default"))
+    d.launch_app("Twitter")
+    assert h.log == [EMPTY, "omarchy-launch-webapp"]
+    h.windows.append(_win("0xa", initialClass="brave-twitter.com__home-Profile_1"))
+    d.launch_app("Twitter")
+    assert h.log[-1] == 'hl.dsp.focus({ window = "address:0xa" })'
+    d.launch_app("X", "4", follow=False)
+    assert h.log[-1] == 'hl.dsp.window.move({ workspace = "4", follow = false, window = "address:0xa" })'
+
+
+def test_only_the_web_apps_own_new_window_is_moved(monkeypatch):
+    _apps(monkeypatch)
+    h = Hypr(monkeypatch, *FULL)
+    arriving = iter([_win("0xc", cls="brave-browser", title="WhatsApp"), _win("0xd", cls="brave-web.whatsapp.com__-Default")])
+    monkeypatch.setattr(d.time, "sleep", lambda s: h.windows.append(next(arriving)))
+    d.launch_app("whatsapp", "3")
+    assert h.log == ["omarchy-launch-webapp", 'hl.dsp.window.move({ workspace = "3", follow = true, window = "address:0xd" })']
 
 
 def test_a_named_workspace_is_used_as_before(monkeypatch):

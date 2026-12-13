@@ -210,8 +210,7 @@ def _entries() -> tuple[dict | None, dict | None]:
     """The desktop app's launcher and the Spotify web app's (either can be None)."""
     apps = desktop.Profile().static()["apps"]
     app = next((a for a in apps.get("apps", []) if "spotify" in f"{a['id']} {a['name']}".lower()), None)
-    web = next((a for a in apps.get("webapps", []) if WEB in a.get("url", "")), None)
-    return app, web
+    return app, desktop.webapp_for("https://" + WEB, apps)
 
 
 def _which() -> str:
@@ -264,9 +263,7 @@ def _web_open() -> dict:
         _, web = _entries()
         if web is None:
             raise SpotifyError("there's no Spotify web app to open")
-        desktop.hide_scratchpad()
-        desktop.make_room()
-        desktop.spawn(["omarchy-launch-webapp", web["url"]])
+        desktop.start_webapp(web)
         for _ in range(100):           # 25 s: the browser may have to start first
             time.sleep(0.25)
             w = _web_window()

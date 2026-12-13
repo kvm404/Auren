@@ -378,3 +378,28 @@ def test_only_excalidraw_itself_is_taken_for_its_window(monkeypatch):
     assert ex._find()["focusHistoryID"] == 3                          # the page in a browser tab
     wins.append({"class": "brave-excalidraw.com__-Default", "title": "Excalidraw Whiteboard", "focusHistoryID": 5})
     assert ex._find()["focusHistoryID"] == 5                          # the web app comes first
+
+
+def test_an_installed_shortcut_beats_a_browser_showing_excalidraw(monkeypatch):
+    from auren.hands import desktop
+    web = {"url": "https://excalidraw.com/", "flags": ["--profile-directory=Profile 1"]}
+    wins = [{"address": "0xb", "class": "brave-browser", "title": "Excalidraw Whiteboard - Brave"}]
+    started, focused = [], []
+
+    def spawn(cmd):
+        started.append(cmd)
+        wins.append({"address": "0xa", "class": "brave-excalidraw.com__-Profile_1", "at": (0, 0), "size": (800, 600)})
+
+    monkeypatch.setattr(desktop.Profile, "static", lambda self: {"apps": {"webapps": [web]}})
+    monkeypatch.setattr(desktop, "windows", lambda: list(wins))
+    monkeypatch.setattr(desktop, "hide_scratchpad", lambda: False)
+    monkeypatch.setattr(desktop, "spawn", spawn)
+    monkeypatch.setattr(ex.time, "sleep", lambda seconds: None)
+    monkeypatch.setattr(screen, "focus", focused.append)
+    monkeypatch.setattr(screen, "hover", lambda x, y: None)
+    monkeypatch.setattr(screen, "click_layout", lambda x, y: None)
+    monkeypatch.setattr(screen, "press_keys", lambda key: None)
+    assert ex._ready(open_it=True)[2]
+    assert not ex._ready(open_it=True)[2]
+    assert started == [["omarchy-launch-webapp", web["url"], *web["flags"]]]
+    assert focused == ["0xa", "0xa"]
