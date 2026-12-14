@@ -107,8 +107,8 @@ def look(name, dx, dy, want):
     while time.monotonic() < end and not want(face.property("lookX"), face.property("lookY")):
         app.processEvents()
         time.sleep(0.02)
-    got = (round(face.property("lookX"), 2), round(face.property("lookY"), 2))
-    print(f"{name}: pointer {cx + dx},{cy + dy}, window at {win.x()},{win.y()}: look {got}")
+    got = (face.property("lookX"), face.property("lookY"))     # unrounded: 0.902 is past 0.9, 0.9 isn't
+    print(f"{name}: pointer {cx + dx},{cy + dy}, window at {win.x()},{win.y()}: look ({got[0]:.3f}, {got[1]:.3f})")
     if not want(*got):
         problems.append(name)
 look("left", -600, 0, lambda x, y: x < -0.9 and abs(y) < 0.3)
