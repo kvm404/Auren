@@ -54,8 +54,9 @@ from .brain import Brain, BrainError, Interrupted
 from .config import LOCK, MAC, RUNTIME_DIR, SOCKET, STATE_DIR, STATE_FILE, TOOLS_SOCKET
 from .ears import Listening, vocabulary
 from .hands.herdr import installed_backends
-from .live import Level, describe, notice_kind
+from .live import Level, describe, notice_kind, spoken_step
 from .profile import Profile, collect
+from .progress import Progress
 from .safety import LEVELS, TOKEN_TTL, parse_answer
 from .settings import BY_FLAT as SETTING_KEYS
 from .settings import HERDR_USES
@@ -598,8 +599,6 @@ class Daemon:
         if not self.admit(turn):
             return self._desk_refused()
         self._hearing = turn
-        if self.voice:
-            self.voice.stop()            # talking over auren interrupts it
         if fresh:                        # restart the brain while the user speaks; the answer waits for it
             asyncio.create_task(self._forget_quietly())
         def ended() -> None:                 # hands-free: the user stopped talking, so send it
@@ -609,6 +608,8 @@ class Daemon:
                                              audio=audio)
         session.hold = hold
         session.on_partial = lambda _text: self._show_listening(session, fresh)
+        if self.voice:
+            self.voice.stop()            # talking over auren interrupts it (after the listen is set: nothing starts over it)
         self._reminding = False
         try:
             await session.start()
@@ -781,6 +782,8 @@ class Daemon:
         self.level.set(0)
         if self.state in ("thinking", "working"):     # an answer in progress: stop the brain and its tools
             self.tools.cancel(SESSION)
+            if self.voice:
+                self.voice.stop()          # a line being said stops now, not after the brain has
             await asyncio.to_thread(self.brain.interrupt)
             self._show("Stopped", "stopped")
         if self.voice:
@@ -956,6 +959,7 @@ class Daemon:
         self._show("Thinking…", "thinking")
         tools = list(already or [])
         reply = ""
+        spoken = self._progress(turn)
 
         def progress(state: str, detail: str, **extra) -> None:
             # Checked on the loop, where cancel() runs: once stopped, events still in the stream
@@ -965,18 +969,30 @@ class Daemon:
 
         def run() -> str:
             said = ""
-            for ev in self.brain.ask(to_brain):
-                if ev[0] == "tool":
-                    tools.append(ev[1])
-                    doing, mouse = describe(ev[1], ev[2] if len(ev) > 2 else {})
-                    self.loop.call_soon_threadsafe(lambda d=doing, t=ev[1], m=mouse: progress(
-                        "working", d, tool=t, mouse=m, transcript=text))
-                    if (kind := notice_kind(ev[1])) and not self.tools.cancelled(SESSION):
-                        self._show(doing, kind, always=True)      # actions show on the OSD with the bubble up too
-                elif ev[0] == "switch":
-                    self.loop.call_soon_threadsafe(lambda d=ev[1]: progress("thinking", d))
-                elif ev[0] == "say":
-                    said = ev[1]
+            try:
+                for ev in self.brain.ask(to_brain):
+                    if ev[0] == "tool":
+                        tools.append(ev[1])
+                        args = ev[2] if len(ev) > 2 else {}
+                        doing, mouse = describe(ev[1], args)
+                        self.loop.call_soon_threadsafe(lambda d=doing, t=ev[1], m=mouse: progress(
+                            "working", d, tool=t, mouse=m, transcript=text))
+                        if (kind := notice_kind(ev[1])) and not self.tools.cancelled(SESSION):
+                            self._show(doing, kind, always=True)      # actions show on the OSD with the bubble up too
+                        if spoken and (line := spoken_step(ev[1], args)):
+                            spoken.note(line, ev[1])
+                    elif ev[0] == "result":
+                        if spoken:
+                            spoken.ended(ev[1])
+                    elif ev[0] == "switch":
+                        self.loop.call_soon_threadsafe(lambda d=ev[1]: progress("thinking", d))
+                    elif ev[0] == "say":
+                        said = ev[1]
+            finally:
+                if spoken:
+                    spoken.done()              # what isn't said yet is dropped; a line being said ends first
+            if spoken and self.tools.cancelled(SESSION):
+                raise Interrupted("cancelled")  # Stop came while a line was playing: the answer is no longer wanted
             return said
 
         try:
@@ -986,7 +1002,7 @@ class Daemon:
             log.info("cancelled while %s", "working" if tools else "thinking")
             self._history({"at": time.time(), "source": source, "transcript": text, "reply": "(cancelled)",
                            "tools": tools, "heard_s": heard_s, "think_s": round(time.perf_counter() - t0, 2),
-                           "brain": "codex" if self.brain.using_backup else "claude", **self._steps()})
+                           "brain": "codex" if self.brain.using_backup else "claude", **self._steps(spoken)})
             if not self.listening:            # the talk key may already have started the next listen
                 self.idle("cancelled")
             return
@@ -1001,7 +1017,7 @@ class Daemon:
         self.tools.replied(SESSION, reply)
         self._history({"at": time.time(), "source": source, "transcript": text, "reply": reply, "tools": tools,
                        "heard_s": heard_s, "think_s": round(think_s, 2),
-                       "brain": "codex" if self.brain.using_backup else "claude", **self._steps()})
+                       "brain": "codex" if self.brain.using_backup else "claude", **self._steps(spoken)})
         if reply:
             await self._say(reply, turn)
         else:
@@ -1051,11 +1067,23 @@ class Daemon:
         else:
             self.set_state("idle", detail)
 
-    def _steps(self) -> dict:
+    def _progress(self, turn: Turn | None) -> Progress | None:
+        """The spoken progress of a request, if its answer is spoken here (the phone reads text) and it's on."""
+        if not self.voice_on or not self.settings.get("progress", True) or (turn and turn.origin == "phone"):
+            return None
+
+        def suppressed() -> bool:          # never over the user, after a stop or the end of the request, or with the voice off
+            return not self.voice_on or bool(self.listening) or self.tools.cancelled(SESSION) or lane.closed
+
+        lane = Progress(lambda line: not suppressed() and self.voice.speak(line, caption=False, unless=suppressed))
+        return lane
+
+    def _steps(self, spoken: Progress | None = None) -> dict:
         """For the history record of a request that just ended: how long each tool call took ({"steps": [[tool,
-        seconds], ...]}), or nothing if it made none. think_s less these is the time the model took."""
+        seconds], ...]}), or nothing if it made none. think_s less these is the time the model took. spoken: the
+        progress lines it said, if any."""
         steps = [[name, round(sec, 2)] for name, sec in self.tools.take_timings(SESSION)]
-        return {"steps": steps} if steps else {}
+        return {**({"steps": steps} if steps else {}), **({"progress": spoken.lines} if spoken and spoken.lines else {})}
 
     def _history(self, record: dict) -> None:
         STATE_DIR.mkdir(parents=True, exist_ok=True)

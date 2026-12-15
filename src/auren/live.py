@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import math
 import os
+import re
 from urllib.parse import urlsplit
 
 import numpy as np
@@ -71,15 +72,23 @@ _PHRASES = {
 }
 
 
-def describe(tool: str, args: dict | None = None) -> tuple[str, bool]:
-    """('Opening WhatsApp', uses_mouse) for a tool call."""
+# What a name in a spoken line may be made of: one short label, never a sentence the model or a page wrote.
+LABEL = re.compile(r"[\w#@&'()+-]+(?: [\w#@&'()+-]+){0,2}")      # up to three words
+HOST = re.compile(r"(?:[a-z0-9-]+\.)+[a-z]{2,}")                 # a name: a numeric address reads badly
+
+
+def describe(tool: str, args: dict | None = None, speech: bool = False) -> tuple[str, bool]:
+    """('Opening WhatsApp', uses_mouse) for a tool call. speech: the line is spoken, so an argument that isn't
+    a plain label (it has a full stop, a colon...) is left out."""
     args = args or {}
     phrase = _PHRASES.get(tool, "Working")
     fields = {k: str(v)[:28] for k, v in args.items() if isinstance(v, (str, int, float)) and str(v).strip()}
+    if speech:
+        fields = {k: v for k, v in fields.items() if LABEL.fullmatch(v)}
     if tool in ("browser_open", "open_url") and (url := str(args.get("url") or "")):
         try:
             host = urlsplit(url if "://" in url else "//" + url).hostname
-            if host and not url.startswith("bookmark:"):
+            if host and not url.startswith("bookmark:") and (not speech or HOST.fullmatch(host)):
                 phrase = "Opening " + host.removeprefix("www.")
         except ValueError:
             pass
@@ -104,6 +113,17 @@ SCREEN_KINDS = {"click_at": "click", "drag_at": "mouse", "scroll_at": "mouse", "
 NO_NOTICE = {"system_state", "system_lookup", "system_info", "list_agents", "read_agent", "job_status",
              "browser_read", "browser_scroll", "browser_bookmarks", "recent_downloads", "look_at_screen",
              "screenshot", "volume", "brightness", "notify", "lock_screen"}
+
+
+# Steps that aren't said aloud while Auren works (progress.py): key names read badly, and a yes says nothing.
+UNSPOKEN = {"press_keys", "confirm_action"}
+
+
+def spoken_step(tool: str, args: dict | None = None) -> str | None:
+    """What to say while this tool call runs ("Opening WhatsApp."), or None for quick reads and the like."""
+    if tool in UNSPOKEN or not notice_kind(tool):
+        return None
+    return describe(tool, args, speech=True)[0] + "."
 
 
 def notice_kind(tool: str) -> str | None:

@@ -204,11 +204,18 @@ class Voice:
         self._lock = threading.Lock()
         self.on_level, self.on_sentence = on_level, on_sentence
         self._timeline: list[tuple[float, float, list[float], str]] = []   # (start, end, envelope, sentence)
+        self._caption = True
 
-    def speak(self, text: str) -> bool:
-        """Blocking. Returns False if it was interrupted."""
+    def speak(self, text: str, caption: bool = True, unless: Callable[[], bool] | None = None) -> bool:
+        """Blocking. Returns False if it was interrupted. caption=False: the sentences aren't reported to
+        on_sentence (a line said while Auren works isn't the reply, and the bubble keeps showing the work).
+        unless: asked once the voice is free, so a line that waited for it isn't said if it no longer should
+        be (it returns False then)."""
         with self._lock:
             self._stop.clear()
+            if unless and unless():
+                return False
+            self._caption = caption
             if MAC:
                 from .mac.audio import Player
                 self._player = Player(self.rate)
@@ -275,7 +282,7 @@ class Voice:
                     level = env[min(int((now - start) * 20), len(env) - 1)] if env else 0.0
                     current = sentence
                     break
-            if current is not None and current != heard and self.on_sentence:
+            if current is not None and current != heard and self.on_sentence and self._caption:
                 heard = current
                 self.on_sentence(current)
             if self.on_level:

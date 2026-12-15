@@ -150,6 +150,8 @@ KEYS = [
     Key("voice.speed", "speed", _SPEED[0], _number(*_SPEED[1:]), f"How fast it speaks: {_SPEED[1]} to {_SPEED[2]}"),
     Key("voice.volume", "volume", _VOLUME[0], _number(*_VOLUME[1:]), "Volume relative to the system's: 0.1 to 1"),
     Key("voice.pause", "pause", _PAUSE[0], _number(*_PAUSE[1:]), "Silence between sentences in seconds: 0 to 1"),
+    Key("voice.progress", "progress", True, _boolean,
+        "While a task takes more than a couple of seconds, say what Auren is doing (\"Opening WhatsApp.\"); the result still comes at the end"),
     Key("listen.autosend", "autosend", False, _boolean,
         "Send by itself when you stop talking (false: after 3 s of quiet it reminds you to press Super+A, after 12 s it sends)"),
     Key("listen.autosend_after", "autosendAfter", 5, _number(1, 15),
