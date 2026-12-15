@@ -154,6 +154,7 @@ class Listening:
         self._done = asyncio.Event()
         self._final = asyncio.Event()     # a final turn arrived after the turn was sent
         self.error: str | None = None
+        self.hold = False                    # a held key: only its release sends (no reminder, no send by itself)
 
     async def start(self) -> None:
         key = secret("ASSEMBLYAI_API_KEY")

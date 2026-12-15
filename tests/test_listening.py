@@ -157,7 +157,7 @@ class _Session:
     def __init__(self, d, steps=None, quiet=0.0, words=0):
         self.d, self.steps = d, iter(steps) if steps is not None else None
         self.words, self.held_seconds, self.text, self.quiet = words, 1.0, "open spotify", quiet
-        self.cancelled = 0
+        self.cancelled, self.hold = 0, False
 
     @property
     def quiet_seconds(self):
@@ -213,18 +213,20 @@ class _Harness(daemon.Daemon):
         self.cancelled += 1
         self.listening = None
 
-    async def press(self, fresh=False):
+    async def press(self, fresh=False, hold=False):
         self.pressed += 1
+        self.held = hold
         return "listening"
 
 
-def _watch(tmp_path, monkeypatch, steps, autosend=False, after=5, fail_on=None):
+def _watch(tmp_path, monkeypatch, steps, autosend=False, after=5, fail_on=None, hold=False):
     monkeypatch.setattr(daemon, "QUIET_TICK", 0)
 
     async def go():
         d = _Harness(tmp_path, autosend, after)
         d.fail_on = fail_on
         session = d.listening = _Session(d, steps)
+        session.hold = hold
         await d._watch_quiet(session, fresh=False)
         return d, session
 
@@ -352,3 +354,173 @@ def test_the_autosend_command_saves_and_checks(tmp_path):
     assert replies[4] == "autosend off, after 3 s"
     saved, _ = settings.read(settings.CONFIG_FILE.read_text())
     assert saved["autosend"] is False and saved["autosendAfter"] == 3
+
+
+# --- hold to talk: `auren-ctl start` on the key's press, `stop` on its release --------------------------
+
+def test_a_held_key_is_never_reminded_or_sent_by_itself(tmp_path, monkeypatch):
+    # Thinking for twenty seconds with the key down is not "gone quiet": only letting go sends.
+    d, _ = _watch(tmp_path, monkeypatch, [(3, 2), (12, 2), (20, 2), (40, 0)], hold=True)
+    assert d.shown == [] and d.released == 0
+
+
+def test_a_held_key_with_auto_send_on_still_waits_for_the_release(tmp_path, monkeypatch):
+    d, _ = _watch(tmp_path, monkeypatch, [(6, 2), (30, 2)], autosend=True, after=2, hold=True)
+    assert d.shown == [] and d.released == 0
+
+
+def test_a_held_key_still_stops_at_the_two_minute_cap(tmp_path, monkeypatch):
+    # A release that never arrives must not leave the mic open and billing.
+    monkeypatch.setattr(daemon, "MAX_LISTEN", 0.5)
+    d, _ = _watch(tmp_path, monkeypatch, [(0, 5)], hold=True)
+    assert d.released == 1
+
+
+def test_start_listens_as_a_hold_and_stop_sends(tmp_path):
+    async def go():
+        d = _Harness(tmp_path)
+        assert await d.command("start") == "listening"
+        assert d.pressed == 1 and d.held is True
+        d.listening = _Session(d)
+        d.listening.hold = True
+        assert await d.command("stop") == "heard" and d.released == 1
+        return d
+
+    asyncio.run(go())
+
+
+def test_the_toggle_key_is_not_a_hold(tmp_path):
+    async def go():
+        d = _Harness(tmp_path)
+        d.held = None
+        assert await d.command("talk") == "listening"
+        assert d.held is False
+        return d
+
+    asyncio.run(go())
+
+
+def test_the_release_of_the_hold_key_doesnt_send_a_listen_the_toggle_key_started(tmp_path):
+    async def go():
+        d = _Harness(tmp_path)
+        d.listening = _Session(d)                      # started by Super+A
+        assert await d.command("stop") == "not holding" and d.released == 0 and d.listening is not None
+
+    asyncio.run(go())
+
+
+class _Mic:
+    """A Listening whose mic takes a while to start."""
+
+    made: list = []
+
+    def __init__(self, *args, **kwargs):
+        self.gate, self.cancelled, self.hold, self.held_seconds = asyncio.Event(), 0, False, 0.0
+        self.text, self.words = "", 0
+        _Mic.made.append(self)
+
+    async def start(self):
+        await self.gate.wait()
+
+    async def cancel(self):
+        self.cancelled += 1
+
+
+def test_a_tap_that_ends_while_the_mic_starts_closes_the_mic_when_it_opens(tmp_path, monkeypatch):
+    # Without this the mic and the speech connection stayed open, with nobody to stop them.
+    monkeypatch.setattr(daemon, "Listening", _Mic)
+    monkeypatch.setattr(daemon.Daemon, "_show", lambda self, *a, **k: None)
+    _Mic.made = []
+
+    class Real(daemon.Daemon):
+        def __init__(self):
+            self.settings = {"voice": True, "autosend": False, "autosendAfter": 5}
+            self.tools = Runtime(tmp_path / "tools.sock")
+            self.voice = self.profile = self.phone = self.listening = None
+            self.vocab, self._open, self._finishing, self._hearing = [], (), {}, None
+            self.level, self.state = _Level(), "idle"
+
+        def set_state(self, state, detail="", **extra):
+            self.state = state
+
+    async def go():
+        d = Real()
+        pressing = asyncio.create_task(d.command("start"))
+        await asyncio.sleep(0.05)                      # the mic is starting...
+        assert await d.command("stop") == "too short"  # ...and the key is already up
+        _Mic.made[0].gate.set()
+        assert await pressing == "cancelled"
+        return d
+
+    d = asyncio.run(go())
+    assert _Mic.made[0].cancelled == 2 and d.listening is None and d.state == "idle"
+
+
+def test_a_reply_waits_for_a_held_key_to_come_up(tmp_path):
+    """A hold started while Auren worked: the reply that arrives meanwhile plays after the key is up, not into the mic."""
+    from types import SimpleNamespace
+
+    order = []
+
+    async def go():
+        d = _Harness(tmp_path)
+        d.listening = SimpleNamespace(hold=True)
+
+        async def say(text):
+            order.append("reply")
+
+        d.say = say
+
+        async def release():
+            await asyncio.sleep(0.25)
+            order.append("key up")
+            d.listening = None
+
+        await asyncio.gather(d._say("Sent it to Sam.", None), release())
+
+    asyncio.run(go())
+    assert order == ["key up", "reply"]
+
+
+def test_a_mic_that_fails_to_start_after_a_tap_leaves_the_newer_hold_alone(tmp_path, monkeypatch):
+    class Failing(_Mic):
+        async def start(self):
+            await self.gate.wait()
+            raise RuntimeError("no mic")
+
+    made = []
+
+    def listening(*args, **kwargs):
+        made.append(Failing(*args, **kwargs) if not made else _Mic(*args, **kwargs))
+        return made[-1]
+
+    monkeypatch.setattr(daemon, "Listening", listening)
+    monkeypatch.setattr(daemon.Daemon, "_show", lambda self, *a, **k: None)
+    monkeypatch.setattr(daemon.Daemon, "_notify", lambda self, *a, **k: None)
+
+    class Real(daemon.Daemon):
+        def __init__(self):
+            self.settings = {"voice": True, "autosend": False, "autosendAfter": 5}
+            self.tools = Runtime(tmp_path / "tools.sock")
+            self.voice = self.profile = self.phone = self.listening = None
+            self.vocab, self._open, self._finishing, self._hearing = [], (), {}, None
+            self.level, self.state = _Level(), "idle"
+
+        def set_state(self, state, detail="", **extra):
+            self.state = state
+
+    async def go():
+        d = Real()
+        first = asyncio.create_task(d.command("start"))
+        await asyncio.sleep(0.05)
+        assert await d.command("stop") == "too short"              # the tap ends while the first mic starts
+        second = asyncio.create_task(d.command("start"))
+        await asyncio.sleep(0.05)
+        made[1].gate.set()
+        assert await second == "listening"                         # the second hold is open...
+        made[0].gate.set()
+        assert (await first).startswith("error")                   # ...when the first mic fails
+        assert d.listening is made[1]                              # and it is still the hold
+        return d
+
+    asyncio.run(go())

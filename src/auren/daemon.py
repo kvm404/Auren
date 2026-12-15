@@ -5,7 +5,7 @@
     auren-ctl talk-fresh    # Super+Shift+A: the same, in a fresh conversation
     auren-ctl listen        # hands-free (a phone button): start listening; it sends when you stop talking
     auren-ctl listen-fresh  # the same, in a fresh conversation
-    auren-ctl start|stop    # press / release, for a hold-to-talk binding of your own
+    auren-ctl start|stop    # hold-to-talk: press / release (nothing sends it by itself while the key is held)
     auren-ctl ask <text>    # a typed request through the same pipeline (spoken reply)
     auren-ctl say <text> | cancel | status | quit
     auren-ctl forget        # a fresh conversation (also by voice: "start fresh", "forget everything")
@@ -344,8 +344,10 @@ class Daemon:
         if cmd in ("listen", "listen-fresh"):
             return await (self.release() if self.listening else self.press(cmd == "listen-fresh", hands_free=True))
         if cmd == "start":
-            return await self.press()
+            return await self.press(hold=True)
         if cmd == "stop":
+            if self.listening and not self.listening.hold:
+                return "not holding"                 # a listen the toggle key started isn't the hold key's to send
             return await self.release()
         if cmd == "voice-name":
             name, _, sample = arg.strip().partition(" ")
@@ -589,7 +591,7 @@ class Daemon:
         return "tts " + " ".join(f"{k} {v}" for k, v in values.items())
 
     async def press(self, fresh: bool = False, hands_free: bool = False, turn: Turn | None = None,
-                    audio: asyncio.Queue | None = None) -> str:
+                    audio: asyncio.Queue | None = None, hold: bool = False) -> str:
         if self.listening:
             return "already listening"
         turn = turn or Turn("desk")
@@ -605,22 +607,31 @@ class Daemon:
                 asyncio.create_task(self.release())
         session = self.listening = Listening(self.vocab, on_level=self.level.set, on_end=ended if hands_free else None,
                                              audio=audio)
+        session.hold = hold
         session.on_partial = lambda _text: self._show_listening(session, fresh)
         self._reminding = False
         try:
-            await self.listening.start()
+            await session.start()
         except Exception as e:  # noqa: BLE001
-            self.listening = None
-            self._notify("Auren couldn't start listening", str(e), "error")
-            self._close(turn)
-            self.set_state("error", str(e))
+            if self.listening is session:              # not a newer listen's: a tap may have ended this one already
+                self.listening = None
+                self._notify("Auren couldn't start listening", str(e), "error")
+                self._close(turn)
+                self.set_state("error", str(e))
+            else:
+                await session.cancel()
             return f"error: {e}"
+        if self.listening is not session:          # a short tap ended it while the mic was starting
+            await session.cancel()
+            return "cancelled"
         self.set_state("listening", "", fresh=fresh)
         self._show("Listening (fresh start)…" if fresh else "Listening…", "listening", 1200)
         self._quiet_watch = asyncio.create_task(self._watch_quiet(session, fresh))
         return "listening"
 
     def _quiet_action(self, session: Listening) -> str:
+        if session.hold:                  # the user is holding the key: its release sends, a pause is thinking
+            return ""
         return after_quiet(session.quiet_seconds, session.words > 0, self.autosend, self.autosend_after)
 
     def _show_listening(self, session: Listening, fresh: bool, what: str | None = None) -> None:
@@ -654,7 +665,7 @@ class Daemon:
             if self.listening is not session:
                 return
             quiet, heard = session.quiet_seconds, session.words > 0
-            what = after_quiet(quiet, heard, self.autosend, self.autosend_after)
+            what = "" if session.hold else after_quiet(quiet, heard, self.autosend, self.autosend_after)
             if session.held_seconds >= MAX_LISTEN:
                 log.info("listening stopped after %ss", MAX_LISTEN)
                 what = "send"
@@ -1005,6 +1016,8 @@ class Daemon:
                 self.phone.reply(turn, text)
             self.idle()
             return
+        while self.listening and self.listening.hold:     # a hold started while Auren worked: the reply never plays into its mic
+            await asyncio.sleep(0.1)
         await self.say(text)
 
     async def say(self, text: str) -> None:

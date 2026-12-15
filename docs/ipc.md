@@ -70,7 +70,7 @@ while Auren thinks or works stops the answer as always; `cancel` stops it at any
 | Command | Does |
 |---|---|
 | `talk` / `talk-fresh` | Start listening; again to send (fresh: a new conversation). Within 2 s after a send by itself (of something heard) it does nothing and replies `already sent` |
-| `start` / `stop` | Push to talk (press, release) |
+| `start` / `stop` | Hold to talk: `start` on the key's press, `stop` on its release. While held nothing sends by itself (no reminder, no auto-send); the 2-minute cap still applies. `stop` with nothing being heard replies `not listening` |
 | `cancel` | Stop listening, the answer in progress (brain and tools) or speaking |
 | `ask <text>` | A typed request through the same pipeline |
 | `say <text>` | Speak a sentence |

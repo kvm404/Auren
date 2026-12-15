@@ -13,6 +13,7 @@
 | Models | `brain.claude_model` (Claude Code's `--model`, default `haiku`), `brain.codex_model` (default `gpt-6-luna`) and `brain.codex_effort` (default `low`) in `config.toml`. A new Claude model restarts its process (fresh conversation); Codex's apply from the next request. `auren chat --model` overrides Claude's for that chat | `Brain.set_claude()`, `Brain.set_codex()` |
 | Voice | Gradium's Phonon 31m through `ptts`, on the CPU: Everly, speed 1.0 (decision 0001). Sentence by sentence, each streamed into `pw-cat` in chunks as it is decoded, so the first words play ~0.1 s after synthesis starts | `src/auren/voice.py` |
 | Interrupting | Pressing Super+A while Auren is speaking stops the voice and starts listening. While it thinks or works, Super+A (or Super+Shift+A) stops it instead, keeping the conversation ([safety.md](safety.md#stopping)) | `Daemon.command()` |
+| Hold to talk | An option next to the toggle, for a key of your own: `auren-ctl start` on its press and `auren-ctl stop` on its release (see below). While the key is down nothing sends by itself (no reminder, no auto-send), so a pause to think is fine; letting go sends. A tap shorter than 0.35 s is ignored, and the 2-minute cap still ends a listen whose release never arrived. Pressed while Auren works, it starts a listen that queues behind the answer (the toggle key stops the answer instead) | `Daemon.press(hold=True)`, `Listening.hold` |
 | Voice choice | `auren-ctl voice-name Hugh [sample]` (any case; also the bar panel and a phone's `voice.set`, the same setting): Everly (the default), Juniper, Hugh or Trevor, the list in `voice.VOICES`. Saved in `~/.config/auren/config.toml`, says the sample (or "Hi, this is Hugh.") when idle. Picking a mascot in the panel uses this to switch to its voice and say hello. A Supertonic name left in `config.toml` (`F2`, `M3`, …) becomes Everly once, with a log line | `Daemon.set_voice_name()`, `Voice.set_voice()` |
 | Claude's effort | `auren-ctl effort low\|medium\|high\|xhigh\|max` (also the panel's Brain page). Claude Code's `--effort` is fixed when its process starts, so this restarts the brain (warm, ~1 s), which starts a fresh conversation; it waits for an answer in progress. Saved in `config.toml`, shown in `state.json` as `effort`. Low is decision 0003's default | `Brain.set_claude()`, `Daemon._set_claude()` |
 | Codex's effort | `auren-ctl codex-effort minimal\|low\|medium\|high\|xhigh` (also the panel's Brain page while Codex answers). Codex starts a process per request, so it applies from the next one: nothing restarts. Saved in `config.toml` as `brain.codex_effort`, shown in `state.json` as `codexEffort`. Low is the default | `Brain.set_codex()` |
@@ -61,6 +62,21 @@ auren-ctl safety task               # ask once per task; ask | task | free
 auren-ctl autosend on               # send when you stop talking; autosend after 3 sets the wait
 auren-ctl yes                       # answer what it is asking (no: drop it)
 ```
+
+## Hold to talk
+
+Super+A toggles. For a key you would rather hold, bind its press to `auren-ctl start` and its release to
+`auren-ctl stop`. Omarchy's `o.bind_hold` does both halves (and still sends the release when other keys were
+pressed during the hold). In `~/.config/hypr/bindings.lua`, for a Copilot key (it sends Super+Shift+XF86Assistant,
+keycode 201, which Omarchy's menu uses until it is unbound):
+
+```lua
+hl.unbind("SUPER + SHIFT + code:201")
+o.bind_hold("SUPER + SHIFT + code:201", "Auren: talk (hold)", "~/.local/share/auren/bin/auren-ctl start",
+            "Auren: send (release)", "~/.local/share/auren/bin/auren-ctl stop")
+```
+
+The other keys (Super+A, Super+Shift+A) keep working as before.
 
 ## Measured (2026-10-10)
 
