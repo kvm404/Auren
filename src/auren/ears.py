@@ -31,6 +31,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import json
+import logging
 import re
 import signal
 import time
@@ -43,6 +44,7 @@ import websockets
 from .config import CONFIG_DIR, DATA, MAC, secret
 from .live import loudness
 
+log = logging.getLogger("auren")
 USER_VOCAB = CONFIG_DIR / "vocab.txt"     # the user's own words (names, projects), most important first
 RATE, CHUNK = 16000, 1600                  # 50 ms of 16-bit mono
 MIN_SEND, MAX_SEND = 1600, 32000           # AssemblyAI wants 50-1000 ms per message
@@ -124,6 +126,28 @@ def connection_params(vocab: list[str], hands_free: bool = False) -> dict:
     return params
 
 
+def why_failed(error: Exception | None, said: str, connected: bool) -> str:
+    """The speech service failed: what went wrong and what to do next, for the user. `said` is the service's own
+    reason (its Error message, else the close reason), `connected` whether the socket ever opened. Its reasons:
+    https://www.assemblyai.com/docs/streaming/common-session-errors-and-closures"""
+    said = said.lower()
+    status = getattr(getattr(error, "response", None), "status_code", None)      # refused at the handshake
+    code = getattr(getattr(error, "rcvd", None), "code", None)                   # closed with this code
+    # Despite its words, "concurrent sessions" is the limit on new sessions in one minute.
+    if "too many concurrent sessions" in said or status == 429:
+        return "Too many requests to the speech service. Wait a minute and try again."
+    if "insufficient funds" in said:
+        return "Your AssemblyAI account is out of credit. Add funds and try again."
+    if "unauthorized" in said or status in (401, 403) or code == 1008:
+        return ("The speech service rejected the connection. Check your AssemblyAI key and account. "
+                "The key is in ~/.config/auren/secrets.env.")
+    if not connected and status is None:
+        return "Can't reach the speech service. Check your internet connection."
+    if not said and (error is None or isinstance(error, (OSError, websockets.ConnectionClosed))) and connected:
+        return "Lost the connection to the speech service. Please say it again."
+    return "The speech service had a problem. Try again in a moment."
+
+
 class Listening:
     """One turn of listening. With on_end it is hands-free: on_end is called when the user stops talking.
     With `audio`, the sound comes from that queue (16 kHz mono s16le chunks, then None at the end: the phone's
@@ -153,25 +177,32 @@ class Listening:
         self._tasks: list[asyncio.Task] = []
         self._done = asyncio.Event()
         self._final = asyncio.Event()     # a final turn arrived after the turn was sent
-        self.error: str | None = None
+        self.error: str | None = None        # why it failed, as the user is told
+        self.server_error = ""               # the service's own words for it
         self.hold = False                    # a held key: only its release sends (no reminder, no send by itself)
 
     async def start(self) -> None:
         key = secret("ASSEMBLYAI_API_KEY")
         if not key:
-            raise RuntimeError("no AssemblyAI key (ASSEMBLYAI_API_KEY in ~/.config/auren/secrets.env)")
+            raise RuntimeError("No AssemblyAI key. Add ASSEMBLYAI_API_KEY to ~/.config/auren/secrets.env.")
         self.opened_at = time.perf_counter()
         if self.audio is not None:
             self._tasks.append(asyncio.create_task(self._read_audio()))
         else:
             # The mic starts first so nothing said while the socket connects is lost.
-            if MAC:
-                from .mac.audio import Mic
-                self.mic = Mic(RATE)
-            else:
-                self.mic = await asyncio.create_subprocess_exec(
-                    "pw-record", *self.source, "--raw", "--rate", str(RATE), "--channels", "1", "--format", "s16", "-",
-                    stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL)
+            try:
+                if MAC:
+                    from .mac.audio import Mic
+                    self.mic = Mic(RATE)
+                else:
+                    self.mic = await asyncio.create_subprocess_exec(
+                        "pw-record", *self.source, "--raw", "--rate", str(RATE), "--channels", "1", "--format", "s16",
+                        "-", stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL)
+            except FileNotFoundError as e:
+                raise RuntimeError("Recording needs pw-record, which isn't installed. "
+                                   "Install PipeWire's audio tools.") from e
+            except (OSError, RuntimeError) as e:
+                raise RuntimeError("Couldn't open the microphone. Check your input device and try again.") from e
             self._tasks.append(asyncio.create_task(self._read_mic()))
         self._tasks.append(asyncio.create_task(self._stream(f"{URL}?{urlencode(connection_params(self.vocab, self.on_end is not None))}", key)))
 
@@ -196,10 +227,11 @@ class Listening:
                 self.on_level(level)
 
     async def _stream(self, url: str, key: str) -> None:
+        failed: Exception | None = None
         try:
             async with websockets.connect(url, additional_headers={"Authorization": key}, open_timeout=10) as ws:
                 self.ws = ws
-                await ws.recv()                                   # Begin
+                self._note_error(json.loads(await ws.recv()))     # Begin, or why it is refusing
 
                 async def send():
                     pending = bytearray()
@@ -224,9 +256,22 @@ class Listening:
                     with contextlib.suppress(asyncio.CancelledError, Exception):
                         await sender
         except Exception as e:  # noqa: BLE001 - reported to the user, never crashes the daemon
-            self.error = f"{type(e).__name__}: {e}"[:200]
+            failed = e
         finally:
+            if failed or (self.server_error and not self._final.is_set()):
+                self._stream_failed(failed)
             self._done.set()
+
+    def _stream_failed(self, error: Exception | None) -> None:
+        close = getattr(error, "rcvd", None)
+        said = self.server_error or (close.reason if close else "")
+        log.warning("speech service failed: %s%s", f"{type(error).__name__}: {error}" if error else "session ended",
+                    f" (it said: {self.server_error})" if self.server_error else "")
+        self.error = self.error or why_failed(error, said, self.ws is not None)
+
+    def _note_error(self, msg: dict) -> None:
+        if msg.get("type") == "Error" or "error" in msg:
+            self.server_error = str(msg.get("error") or msg)[:200]
 
     async def _receive(self, ws) -> None:
         """The transcripts, until the service ends the session."""
@@ -252,8 +297,8 @@ class Listening:
                     self._settle = asyncio.get_running_loop().call_later(SETTLE, self._settled)
             elif msg.get("type") == "Termination":
                 break
-            elif msg.get("type") == "Error" or "error" in msg:
-                self.error = str(msg)[:200]
+            else:
+                self._note_error(msg)
 
     def _settled(self) -> None:
         """No newer partial for a while: this one is as good as it gets until the final, so show all of it."""
@@ -319,7 +364,9 @@ class Listening:
         for t in pending:
             t.cancel()
         if not done and not self.finals:
-            self.error = self.error or "speech service didn't answer in time"
+            log.warning("speech service didn't answer within %ss", timeout)
+            self.error = self.error or ("The speech service didn't answer. Please say it again." if self.ws
+                                        else why_failed(None, "", connected=False))
         await self.cancel()
         return " ".join(f for f in self.finals if f).strip()
 

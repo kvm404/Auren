@@ -639,6 +639,7 @@ class Daemon:
         try:
             await session.start()
         except Exception as e:  # noqa: BLE001
+            log.warning("couldn't start listening: %r", e.__cause__ or e)
             if self.listening is session:              # not a newer listen's: a tap may have ended this one already
                 self.listening = None
                 self._notify("Auren couldn't start listening", str(e), "error")
@@ -674,16 +675,17 @@ class Daemon:
         enforces MAX_LISTEN, so if it fails, it stops the listen rather than leave the mic open."""
         try:
             await self._watch_quiet_until_sent(session, fresh)
-        except Exception as e:  # noqa: BLE001 - logged and reported; the listen must not outlive its watch
+        except Exception:  # noqa: BLE001 - logged and reported; the listen must not outlive its watch
             log.exception("the quiet watch failed: stopping this listen")
+            why = "Something went wrong while listening. Please try again."
             if self.listening is session:
                 await self.cancel()
             else:                                            # it failed in release(): its mic may still be open
                 await session.cancel()
                 if self.listening is None:                   # not if the user started another listen meanwhile
                     self.level.set(0)
-                    self.set_state("error", f"listening failed: {e}"[:200])
-            self._notify("Auren stopped listening", str(e)[:200], "error")
+                    self.set_state("error", why)
+            self._notify("Auren stopped listening", why, "error")
 
     async def _watch_quiet_until_sent(self, session: Listening, fresh: bool) -> None:
         while self.listening is session:

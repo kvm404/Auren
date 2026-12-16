@@ -1,6 +1,7 @@
 """A listen that the user forgets to send: the reminder, the send by itself, and auto-send."""
 
 import asyncio
+import json
 
 import pytest
 
@@ -292,7 +293,8 @@ def test_a_failing_watch_stops_the_listen(tmp_path, monkeypatch, _no_notices):
 
 def test_a_failing_send_still_closes_the_mic(tmp_path, monkeypatch):
     d, session = _watch(tmp_path, monkeypatch, [(12, 2)], fail_on="release")
-    assert session.cancelled == 1 and d.state == "error" and "speech service broke" in d.shown[-1][1]
+    assert session.cancelled == 1 and d.state == "error"
+    assert d.shown[-1][1] == "Something went wrong while listening. Please try again."
 
 
 def test_the_key_pressed_just_after_a_send_by_itself_does_nothing(tmp_path, monkeypatch):
@@ -540,3 +542,103 @@ def test_a_mic_that_fails_to_start_after_a_tap_leaves_the_newer_hold_alone(tmp_p
         return d
 
     asyncio.run(go())
+
+
+# --- when the speech service fails ----------------------------------------------------------------------------
+
+def _fails(monkeypatch, server=None, url="", timeout=8, **serving):
+    """A real Listening against a local speech service that behaves like `server` (or against `url`)."""
+    import websockets
+
+    async def go(url):
+        monkeypatch.setattr(ears, "URL", url)
+        monkeypatch.setattr(ears, "secret", lambda name: "key")
+        audio = asyncio.Queue()
+        session = ears.Listening([], audio=audio)
+        await session.start()
+        audio.put_nowait(b"\0\0" * 1600)
+        await asyncio.wait([asyncio.create_task(session._done.wait())], timeout=0.5)
+        text = await session.finish(timeout=timeout)
+        return session, text
+
+    async def serve():
+        if server is None:
+            return await go(url)
+        async with websockets.serve(server, "127.0.0.1", 0, **serving) as srv:
+            return await go(f"ws://127.0.0.1:{srv.sockets[0].getsockname()[1]}")
+
+    return asyncio.run(serve())
+
+
+def _refuses(reason, code=1008):
+    """As AssemblyAI does it: an Error message with its reason, then a close that only points at it."""
+    async def server(ws):
+        await ws.send(json.dumps({"type": "Error", "error_code": code, "error": reason}))
+        await ws.close(code, "See Error message for details")
+    return server
+
+
+@pytest.mark.parametrize(("reason", "code", "told"), [
+    ("Unauthorized Connection: Too many concurrent sessions", 1008, "Wait a minute and try again."),
+    ("Unauthorized Connection: Invalid API key", 1008, "Check your AssemblyAI key and account."),
+    ("Unauthorized Connection: Insufficient funds", 1008, "out of credit. Add funds"),
+    ("Session Cancelled: An error occurred", 3005, "had a problem. Try again"),
+])
+def test_a_refusal_is_told_with_what_to_do(monkeypatch, caplog, reason, code, told):
+    session, text = _fails(monkeypatch, _refuses(reason, code))
+    assert text == "" and told in session.error
+    assert reason in caplog.text and str(code) in caplog.text       # the service's own words are kept in the log
+
+
+def test_a_dropped_connection_is_told(monkeypatch):
+    async def drops(ws):
+        await ws.send(json.dumps({"type": "Begin"}))
+        ws.transport.abort()
+
+    session, _ = _fails(monkeypatch, drops)
+    assert session.error == "Lost the connection to the speech service. Please say it again."
+
+
+def test_no_network_says_to_check_it(monkeypatch):
+    session, _ = _fails(monkeypatch, url="ws://127.0.0.1:1")
+    assert session.error == "Can't reach the speech service. Check your internet connection."
+
+
+def test_sent_before_the_connection_times_out_says_to_check_the_network_too(monkeypatch):
+    import socket
+
+    with socket.socket() as hang:                 # takes the connection and never answers
+        hang.bind(("127.0.0.1", 0))
+        hang.listen()
+        session, _ = _fails(monkeypatch, url=f"ws://127.0.0.1:{hang.getsockname()[1]}", timeout=0.2)
+    assert session.error == "Can't reach the speech service. Check your internet connection."
+
+
+def test_a_connected_service_that_stays_silent_is_told(monkeypatch):
+    async def silent(ws):
+        await ws.send(json.dumps({"type": "Begin"}))
+        await ws.wait_closed()
+
+    session, _ = _fails(monkeypatch, silent, timeout=0.2)
+    assert session.error == "The speech service didn't answer. Please say it again."
+
+
+@pytest.mark.parametrize(("status", "told"), [
+    (401, "Check your AssemblyAI key"),
+    (429, "Wait a minute"),
+    (503, "had a problem"),
+])
+def test_a_refused_handshake_is_told(monkeypatch, status, told):
+    session, _ = _fails(monkeypatch, _refuses(""), process_request=lambda ws, request: ws.respond(status, "no"))
+    assert told in session.error
+
+
+def test_a_microphone_that_cant_be_opened_says_what_to_do(monkeypatch):
+    async def missing(*args, **kwargs):
+        raise FileNotFoundError("pw-record")
+
+    monkeypatch.setattr(ears, "secret", lambda name: "key")
+    monkeypatch.setattr(ears, "MAC", False)
+    monkeypatch.setattr(ears.asyncio, "create_subprocess_exec", missing)
+    with pytest.raises(RuntimeError, match="pw-record, which isn't installed"):
+        asyncio.run(ears.Listening([]).start())
