@@ -3,11 +3,13 @@ exactly the chat they named, send into it and show it.
 
     c = chat.open_chat("whatsapp", "Sam")   # abu's current tab afterwards, so browser_read / _click work on it
     chat.show(c)                            # its window to the front (never fails)
-    chat.send(c, "hello")                   # only into that chat; when it can't tell what happened, it says so
+    m = chat.message(c, "@[Mira] hello")    # on Discord, who each tag means
+    chat.send(c, m)                         # only into that chat; when it can't tell what happened, it says so
 
 - A chat is proven by its message box's name, and by the tab's address (which on Discord is the chat's own).
   Nothing is typed without that proof, and abu checks both again right before the first key.
 - A name that fits several chats opens none, and a near miss (speech to text) is only suggested.
+- A Discord tag is picked from Discord's own list and read back before Enter. One that can't be: nothing is sent.
 - After an input that may have happened, nothing is sent again: the page is read and reported.
 - What each site is expected to look like is in its class below. When it isn't there, the error says to use the
   browser tools or screen control: nothing is guessed.
@@ -24,6 +26,7 @@ import json
 import logging
 import re
 import time
+from collections import Counter
 from collections.abc import Callable
 from dataclasses import dataclass
 from typing import NamedTuple
@@ -31,13 +34,17 @@ from urllib.parse import urlsplit
 
 from .. import safety
 from ..profile import Profile
-from . import abu, desktop
+from . import abu, desktop, tags
 from .browser import BrowserError
 
 log = logging.getLogger("auren.chat")
 
 LOAD_WAIT = 30          # seconds for the app to load (WhatsApp shows a loading screen for several)
 STEP_WAIT = 6           # for search results, and for a chat to open
+LISTED = 10                  # the members Discord's list shows at most
+TAG_WAIT = 2.5          # for Discord's list after an @: with nothing to offer, it never shows
+SETTLE = 0.25           # after Control+Home or Control+A: Discord's editor notices a moment later, and drops
+                        # or misplaces a key sent before that
 POLL = 0.25
 MAX_CHARS = 4000        # of the latest messages, or of the chat list
 ELSEWHERE = "use the browser tools (browser_read, browser_click) or screen control instead"
@@ -260,6 +267,16 @@ def _tied(said: str, hits: list[Hit]) -> list[Hit]:
     return fits if len(fits) > 1 else []
 
 
+def _close(said: str, names: list[str]) -> list[str]:
+    """Up to three names that sound or look like what was said, the closest first."""
+    want = " ".join(_words(said))
+
+    def close(name: str) -> float:
+        return max(difflib.SequenceMatcher(None, want, x).ratio() for x in (" ".join(_words(name)), *_words(name), ""))
+
+    return sorted((n for n in names if close(n) >= 0.65), key=close, reverse=True)[:3]
+
+
 def _pick(said: str, hits: list[Hit], others: list[str] = ()) -> Hit:
     """The one chat that fits best. Several fit equally: ask which. None fits: only suggest close names,
     taken also from `others` the app showed."""
@@ -271,13 +288,7 @@ def _pick(said: str, hits: list[Hit], others: list[str] = ()) -> Hit:
         twins = " Chats with the very same name can only be opened by the user." if len({h.again for h in fits}) < len(fits) else ""
         raise ChatError(f"several chats fit “{said}”, so none was opened: ask the user which one, then call chat_send "
                         f"(or chat_open) again with exactly the `to` (and server) shown for it.{twins}\n" + _choices(fits))
-    want = " ".join(_words(said))
-
-    def close(name: str) -> float:
-        return max(difflib.SequenceMatcher(None, want, x).ratio() for x in (" ".join(_words(name)), *_words(name), ""))
-
-    names = dict.fromkeys([n for h in hits for n in h.names] + list(others))
-    near = sorted((n for n in names if close(n) >= 0.65), key=close, reverse=True)[:3]
+    near = _close(said, list(dict.fromkeys([n for h in hits for n in h.names] + list(others))))
     hint = " Close names (ask the user whether they meant one; don't pick):\n" + _listed(near) if near else ""
     raise ChatError(f"no chat fits “{said}”, so none was opened.{hint}")
 
@@ -929,21 +940,340 @@ def look(app: str, to: str = "", server: str = "", show_it: bool | None = None) 
             + safety.untrusted("\n".join(lines), c.app.name))
 
 
+# --- tags (Discord) ------------------------------------------------------------------------------------
+
+def _fits(tag: tags.Tag, who: tuple[str, str]) -> int:
+    """How well a (name, username) of Discord's fits a tag as written, on _score's scale; 0 not at all, 1 only
+    part of the name."""
+    name, username = who
+    if not tag.only and tag.said.casefold() in tags.EVERYONE:       # the whole chat, never a person of that name
+        return 6 if who == (tag.said.casefold(), "") else 0
+    if tag.only == "@":
+        return 7 if tag.said.casefold() == username.casefold() else 0
+    if tag.only == "&":
+        return 0 if username else _rank(tag.said, name)
+    return _score(tag.said, Hit(name, tuple(filter(None, who)), (), username=username))
+
+
+def _entries(c: Chat, query: str) -> list[tuple[tuple[str, str], str]]:
+    """(who, ref) for every entry of the list Discord shows for @query; [] if it shows none."""
+    def entries(page: Page) -> list:
+        return [(who, n.ref) for i, box in enumerate(page.nodes)
+                if box.role == "listbox" and box.name.casefold().endswith(f" matching @{query}".casefold())
+                for n in _under(page.nodes, i) if n.role == "option" and (who := tags.option(n.name))]
+    _, found = c.where.wait(entries, TAG_WAIT)
+    if found:                                   # more can arrive from Discord's server: one more look
+        time.sleep(POLL)
+        found = entries(c.where.read()) or found
+    return found
+
+
+def _who(c: Chat, box: Node, tag: tags.Tag) -> None:
+    """Fill in who a tag means, from Discord's list for this chat: typed after @ in the empty box and read.
+    One person or role has to fit best: nobody and several are errors, and a near miss is only suggested."""
+    said = tag.said
+    words = [w for w in (w.strip(".,!?:;()'\"") for w in said.split()) if w] or [said]
+    offered: dict[tuple[str, str], str] = {}           # who -> the word that offered them
+    everyone = not tag.only and said.casefold() in tags.EVERYONE      # "@[@here]" is a person's username
+
+    def look(query: str) -> bool:
+        """Note who @query offers; is the list full, so that others may be left out of it?"""
+        c.where.act("type", ref=box.ref, text=f"@{query}", replace=True, expect={"url": c.url, "name": c.box})
+        found = _entries(c, query)
+        for who, _ in found:
+            offered.setdefault(who, query)
+        return sum(bool(username) for (_, username), _ in found) >= LISTED
+
+    def best() -> list[tuple[str, str]]:
+        if everyone:
+            return [who for who in offered if who == (said.casefold(), "")]
+        scores = {who: _fits(tag, who) for who in offered}
+        top = max(scores.values(), default=0)
+        return [who for who, score in scores.items() if top and score == top]
+
+    full = False
+    for word in words:                                  # a space closes the list: one word at a time
+        cut = look(word)
+        full = full or cut
+        if any(_fits(tag, who) >= (7 if cut else 3) for who in offered):    # a full list: another word may add one
+            break
+    fits = best()
+    if not fits and everyone:
+        raise ChatError(f"Discord doesn't offer @{said.casefold()} in this chat (no permission?), so nothing was "
+                        "sent: tell the user")
+    if not fits:
+        near: list[str] = []                    # near misses, to suggest: they share how the name starts
+        for start in dict.fromkeys((words[0][:3], words[0][:2], words[0][:1], "")):
+            near = _close(said, list(dict.fromkeys(n for who in offered for n in who if n)))
+            if near or not start:
+                break
+            if start != words[0]:
+                look(start)
+        hint = " Close names (ask the user whether they meant one; don't pick):\n" + _listed(near) if near else ""
+        raise ChatError(f"nobody in this chat matches “{said}”, so nothing was sent.{hint}")
+    if len(fits) > 1 or (full and _fits(tag, fits[0]) == 1):        # part of a name, and not everyone was listed
+        lines = [f"{tags.exact(name, username)}  ({name if username else 'a role'})" for name, username in fits[:6]]
+        match = "match" if len(fits) > 1 else "may match"
+        raise ChatError(f"several here {match} “{said}”, so nothing was sent: ask the user which one, then call "
+                        "chat_send again with the tag shown for them.\n" + _listed(lines))
+    tag.name, tag.username = fits[0]
+    tag.query = _query(fits[0], offered[fits[0]])
+
+
+def _query(who: tuple[str, str], word: str) -> str:
+    """What to type after @ for Discord to offer them: a username finds exactly them; a role, and a bot's
+    "name#1234", by the word that did."""
+    return who[1] if re.fullmatch(r"[\w.]+", who[1]) else word
+
+
+def _in_the_way(c: Chat, draft: str) -> ChatError:
+    return ChatError("its message box already holds unsent text, so nothing was typed. Tell the user; pass "
+                     "replace_draft=True only if they say to overwrite it.\n"
+                     + safety.untrusted(draft[:300], "unsent text") + c.note)
+
+
+def _look_up(c: Chat, box: Node, m: Message, replace_draft: bool) -> None:
+    """Who every tag means. The box is only borrowed: unsent text the user let be replaced goes back, since
+    nothing has been asked or sent yet."""
+    had = _value(c, box)                                # as it is now: they may have typed since the page was read
+    if had.strip(_BLANK) and not replace_draft:
+        raise _in_the_way(c, had.strip(_BLANK))
+    tagged = bool(tags.picked(had))
+    if tagged:                                          # a click on a tag opens a profile: clear it with keys
+        _clear(c, box)
+        had = ""                                        # (and a tag can't be typed back)
+    try:
+        for tag in m.parts[1::2]:
+            _who(c, box, tag)
+    except BrowserError as e:
+        with contextlib.suppress(BrowserError):
+            _give_back(c, box, had.strip(_BLANK))
+        if tagged:
+            raise _unsent(f"{e}\nThe unsent text in the box had a tag in it, so it was cleared: tell the user.") \
+                from None
+        raise
+    _give_back(c, box, had.strip(_BLANK))
+
+
+def _give_back(c: Chat, box: Node, had: str) -> None:
+    _clear(c, box)
+    if had:
+        c.where.act("type", ref=box.ref, text=had, replace=True, expect={"url": c.url, "name": c.box})
+
+
+def _press(c: Chat, box: Node, keys: str, ready: Callable[[], None] | None = None, **params) -> None:
+    """A key in the message box. If the focus is elsewhere, the box is clicked first: a click can land on a tag
+    and open that person's profile, which Escape closes."""
+    here = {"url": c.url, "name": c.box}                # never in a chat the user switched to meanwhile
+    params.setdefault("expect", here)
+    try:
+        c.where.act("press", ref=box.ref, keys=keys, **params)
+    except BrowserError as e:
+        if getattr(e, "code", "") != "not_focused" or not getattr(e, "untouched", False):
+            raise
+        c.where.act("click", ref=box.ref, expect=here)
+        time.sleep(POLL * 2)
+        page = c.where.read()
+        if len(c.app.boxes(page)) > 1 or any(n.role == "dialog" for n in page.nodes):
+            c.where.act("press", keys="Escape")
+            time.sleep(POLL)
+        if ready:
+            ready()                                     # Stop, pressed while the box was focused again
+        c.where.act("press", ref=box.ref, keys=keys, **params)
+
+
+def _jump(c: Chat, box: Node, keys: str) -> None:
+    _press(c, box, keys)
+    time.sleep(SETTLE)
+
+
+def _clear(c: Chat, box: Node) -> None:
+    """Empty the box with keys, as a person would: Discord doesn't notice a value set to nothing."""
+    for _ in range(3):
+        _jump(c, box, "Control+A")
+        _press(c, box, "Backspace")
+        if not _value(c, box).strip(_BLANK):
+            return
+    raise _unsent("not sent: its message box couldn't be cleared, so it still holds unsent text. Tell the user")
+
+
+def _value(c: Chat, box: Node) -> str:
+    return c.where.ask("page.inspect", ref=box.ref).get("value") or ""
+
+
+def _held(c: Chat, box: Node) -> str:
+    """Everything the box holds: the outline cuts long text short."""
+    return (_value(c, box) or box.value) if box.value.strip(_BLANK) else ""
+
+
+def _unconverted(query: str) -> str:
+    """The query as typed with the rest of the message. Discord turns an exact "@username " or "@Role " into a
+    tag by itself, moving the text under the cursor; only in the very same case, and its list takes any."""
+    other = query.swapcase()
+    return other if other != query and len(other) == len(query) else query[:-1] or query
+
+
+_MATCHING = re.compile(r" matching @(.*)$", re.I)      # "Members matching @sa"
+
+
+def _walk(c: Chat, box: Node, steps: int) -> None:
+    """The cursor to that many steps from the start of the box."""
+    _jump(c, box, "Control+Home")
+    for _ in range(steps):
+        _press(c, box, "ArrowRight")
+
+
+def _offer(c: Chat, box: Node, word: str, who: tuple[str, str], steps: int) -> str:
+    """The ref of who in Discord's list, the cursor having been moved to just after @word. The list is named for
+    the word the cursor is in, so a key the editor dropped shows, and is made up for."""
+    want = word.casefold()
+    for _ in range(3):
+        if ref := next((ref for found, ref in _entries(c, word) if found == who), None):
+            return ref
+        at = next((m[1].casefold() for n in c.where.read().nodes
+                   if n.role == "listbox" and (m := _MATCHING.search(n.name))), None)
+        if at and at != want and want.startswith(at):
+            for _ in range(len(want) - len(at)):
+                _press(c, box, "ArrowRight")
+        else:
+            _walk(c, box, steps)
+    raise ChatError(f"Discord's list didn't offer {who[0]} while typing")
+
+
+def _compose(c: Chat, box: Node, m: Message) -> str:
+    """The message put in the box with every tag picked from Discord's list; what the box reads then.
+    The whole text is typed first, into a box with no tag in it: typing starts with a click in the box's middle,
+    and a click on a tag opens a profile with its own private message box. Then, from the last tag to the first,
+    the cursor goes back to it with keys alone, and the person is picked."""
+    pieces = [p if isinstance(p, str) else f"@{_unconverted(p.query)}" for p in m.parts]
+    typed = "".join(pieces)
+    r = c.where.act("type", ref=box.ref, text=typed, replace=True, expect={"url": c.url, "name": c.box})
+    if r.get("check") != "ok":
+        raise ChatError("the app changed the text while it was typed")
+    for i in range(len(m.parts) - 2, 0, -2):
+        tag, following = m.parts[i], m.parts[i + 1]
+        end = len("".join(pieces[:i + 1]))
+        back, forth = tags.steps(typed[end:]), tags.steps(typed[:end])
+        if i == len(m.parts) - 2 and back <= forth:     # the cursor is at the end, and no tag is picked yet
+            for _ in range(back):
+                _press(c, box, "ArrowLeft")
+        else:
+            _walk(c, box, forth)
+        ref = _offer(c, box, pieces[i][1:], (tag.name, tag.username), forth)
+        c.where.act("click", ref=ref, expect={"url": c.url})
+        picked = sum(t.picked == tag.picked for t in m.parts[i::2])         # this one and the later ones of them
+        end_of_wait = time.monotonic() + STEP_WAIT / 2
+        while len(tag.picked.findall(value := _value(c, box))) < picked:
+            if time.monotonic() >= end_of_wait:
+                raise ChatError(f"picking {tag.name} from Discord's list didn't tag them")
+            time.sleep(POLL)
+        after = tag.picked.split(value, maxsplit=1)[1]
+        if len(after) - len(after.lstrip(" \xa0")) > len(following) - len(following.lstrip(" ")):
+            _press(c, box, "Backspace")                 # the space Discord adds after a tag
+    value = _value(c, box)
+    if not tags.reads(value, m.parts):
+        raise ChatError("the box didn't end up holding exactly that message with its tags")
+    return value
+
+
+def _put(c: Chat, box: Node, m: Message, ready: Callable[[], None] | None = None) -> str:
+    """_compose, leaving nothing half made behind: a failure (or Stop) empties the box again."""
+    try:
+        value = _compose(c, box, m)
+        if ready:
+            ready()
+        return value
+    except (BrowserError, PermissionError) as e:
+        try:
+            _clear(c, box)
+            left = "the box was cleared"
+        except BrowserError:
+            left = "what was typed may still be in the box"
+        if isinstance(e, PermissionError):
+            raise
+        raise _unsent(f"not sent: {e} ({left}). Tell the user") from None
+
+
 # --- sending -------------------------------------------------------------------------------------------
 
-def check(c: Chat, text: str, replace_draft: bool = False, page: Page | None = None) -> Page:
+@dataclass
+class Message:
+    """What goes into a chat box. On Discord its tags are picked from Discord's list, not typed."""
+    parts: list                     # text, Tag, text, ..., text (tags.parse)
+    careful: bool = False           # it holds an @, so Discord's list can be open: read the box before Enter
+    drafted: bool = False           # the box held exactly this already when it was last checked
+
+    @property
+    def shown(self) -> str:
+        return tags.shown(self.parts)
+
+    @property
+    def tagged(self) -> str:
+        """Who it tags, for the user: "Sam and Mira"."""
+        people = list(dict.fromkeys((t.name, t.username) for t in self.parts[1::2]))
+        shared = Counter(name for name, _ in people)
+        names = [f"@{n}" if not u and n in tags.EVERYONE else f"{n} ({u})" if u and shared[n] > 1 else n
+                 for n, u in people]
+        return " and ".join(filter(None, [", ".join(names[:-1]), names[-1]])) if names else ""
+
+
+def message(c: Chat, text: str, replace_draft: bool = False) -> Message:
+    """The message for that chat, its box checked and every tag looked up: a tag that fits nobody, or several,
+    is a ChatError that says so, before anything is asked or sent."""
+    if c.app.name != "Discord":
+        if tags.bracketed(text):
+            raise ChatError(f"chat_send can't tag anyone on {c.app.name} yet, so nothing was sent: tell the user")
+        m = Message([text])
+    else:
+        parts = tags.parse(text)
+        m = Message(parts, careful=len(parts) > 1 or "@" in tags.shown(parts))
+    page = check(c, m, replace_draft, c.page)
+    if len(m.parts) > 1 and not m.drafted:
+        _look_up(c, c.app.box_of(page, c), m, replace_draft)
+    return m
+
+
+def check(c: Chat, m: Message, replace_draft: bool = False, page: Page | None = None) -> Page:
     """The page (read now, or the one given), if it shows that very chat and its box holds nothing else
     unsent; else ChatError."""
     page = page or c.where.read()
     box = c.app.box_of(page, c)
     if box is None:
         raise ChatError(f"{c.app.name} doesn't show that chat any more, so nothing was sent{c.note}")
-    draft = box.value.strip(_BLANK)
-    if draft and draft != text.strip() and not replace_draft:
-        raise ChatError("its message box already holds unsent text, so nothing was typed. Tell the user; pass "
-                        "replace_draft=True only if they say to overwrite it.\n"
-                        + safety.untrusted(draft[:300], "unsent text") + c.note)
+    held = _held(c, box)
+    draft = held.strip(_BLANK)
+    m.drafted = bool(draft) and _holds(c, held, m)
+    if draft and not m.drafted and not replace_draft:
+        raise _in_the_way(c, draft)
     return page
+
+
+_drafted: dict[str, tuple[list, str]] = {}   # chat's url -> (the tags as written, what our draft left in its box)
+
+
+def _written(m: Message) -> list:
+    return [(t.said.casefold(), t.only) for t in m.parts[1::2]]
+
+
+def _holds(c: Chat, value: str, m: Message) -> bool:
+    """Is that message in the box already (a draft being sent)? Its tags are then the ones picked there."""
+    found = m.parts[1::2]
+    if not found:
+        return tags.canon(value) == tags.canon(m.shown) if m.careful else value.strip(_BLANK) == m.shown.strip()
+    if all(t.name for t in found):                      # looked up, or taken from the draft: only those people,
+        return tags.reads(value, m.parts)               # who the user may have been asked about
+    picks = tags.picked(value)
+    enough = 1 if _drafted.get(c.url) == (_written(m), value) else 2    # half a name: only as we drafted it ourselves
+    if len(picks) != len(found) or not all(_fits(t, who) >= enough for t, who in zip(found, picks, strict=True)):
+        return False
+    for tag, who in zip(found, picks, strict=True):
+        tag.name, tag.username = who
+        tag.query = _query(who, who[0].split()[0])      # to type it again, if the draft is gone by the yes
+    if tags.reads(value, m.parts):
+        return True
+    for tag in found:
+        tag.name = tag.username = tag.query = ""
+    return False
 
 
 def _unsent(message: str) -> ChatError:
@@ -987,29 +1317,80 @@ def _left(c: Chat, box: Node) -> str | None:
         time.sleep(POLL)
 
 
-def send(c: Chat, text: str, replace_draft: bool = False, page: Page | None = None,
-         ready: Callable[[], None] | None = None) -> str:
-    """Type text into that chat's box and press Enter, once. page: one check() just read. If the app no longer
-    shows the chat (the user moved on while auren asked), exactly that chat is opened again first. ready: called
-    right before the typing, after that has taken its seconds: it raises if the user pressed Stop meanwhile."""
+def _open_for(c: Chat, m: Message, replace_draft: bool, page: Page | None) -> tuple[Page, Node]:
+    """The page showing that chat, checked, and its box. If the app no longer shows the chat (the user moved on
+    while auren asked), exactly that chat is opened again first."""
     if page is None:
         page = c.where.read()
         if c.app.box_of(page, c) is None:
             page, hit = c.app.search(c.where, page, "me" if c.own else c.username or c.name, c.server)
             c.moved = c.moved or hit.moved
-        check(c, text, replace_draft, page)
-    box = c.app.box_of(page, c)
+        check(c, m, replace_draft, page)
+    return page, c.app.box_of(page, c)
+
+
+def _type(c: Chat, box: Node, text: str, submit: bool) -> dict:
+    """The whole text at once, and abu reads it back before any Enter."""
+    if tags.picked(_held(c, box)):                      # typing over tags: a click could open a profile
+        _clear(c, box)
+    return c.where.act("type", ref=box.ref, text=text, replace=True, submit=submit,
+                       expect={"url": c.url, "name": c.box})
+
+
+def draft(c: Chat, m: Message, replace_draft: bool = False, ready: Callable[[], None] | None = None) -> str:
+    """Put the message in that chat's box and leave it there unsent."""
+    _, box = _open_for(c, m, replace_draft, None)
+    if not m.drafted:
+        if ready:
+            ready()
+        if m.careful:
+            value = _put(c, box, m, ready)
+            _drafted[c.url] = (_written(m), value)
+        elif _type(c, box, m.shown, False).get("check") != "ok":
+            raise _unsent("typed, but the app changed the text in the box: read it and tell the user")
+    return (f"drafted, not sent: it's in the message box for {c.label} on {c.app.name}"
+            + (f", tagging {m.tagged}" if m.tagged else "")
+            + ". To send it, call chat_send again with the same text." + c.note)
+
+
+def send(c: Chat, m: Message, replace_draft: bool = False, page: Page | None = None,
+         ready: Callable[[], None] | None = None) -> str:
+    """Put the message in that chat's box and press Enter, once. A draft already there is only sent. page: one
+    check() just read. ready: called right before the typing and before Enter, after that has taken its seconds:
+    it raises if the user pressed Stop meanwhile."""
+    page, box = _open_for(c, m, replace_draft, page)
     if ready:
         ready()
-    try:
-        r = c.where.act("type", ref=box.ref, text=text, replace=True, submit=True, expect={"url": c.url, "name": c.box})
-    except BrowserError as e:
-        if getattr(e, "untouched", False):
-            raise                                   # abu's word that nothing went to the page
-        raise _unsure(c, str(e)) from None
-    if r.get("check") != "ok":                      # abu pressed nothing: the box doesn't hold just the text
-        raise _unsent("typed, but didn't send: the app changed the text in the box. Read it (browser_read) and tell "
-                      "the user")
+    if m.careful:
+        if not m.drafted:
+            value = _put(c, box, m, ready)
+        elif not tags.reads(value := _held(c, box), m.parts):
+            raise ChatError("its message box changed meanwhile, so nothing was sent. Tell the user")
+        if any(n.role == "listbox" for n in c.where.read().nodes):
+            _press(c, box, "Escape")                    # or Enter picks from it
+        try:
+            if ready:
+                ready()                                 # Stop, pressed while that took its moment
+            _press(c, box, "Enter", ready, expect={"url": c.url, "name": c.box, "field": box.ref, "value": value})
+        except PermissionError:
+            if not m.drafted:
+                with contextlib.suppress(BrowserError):
+                    _clear(c, box)
+            raise
+        except BrowserError as e:
+            if getattr(e, "untouched", False):
+                raise
+            raise _unsure(c, str(e)) from None
+    else:
+        try:
+            r = _type(c, box, m.shown, True)
+        except BrowserError as e:
+            if getattr(e, "untouched", False):
+                raise                                   # abu's word that nothing went to the page
+            raise _unsure(c, str(e)) from None
+        if r.get("check") != "ok":                      # abu pressed nothing: the box doesn't hold just the text
+            raise _unsent("typed, but didn't send: the app changed the text in the box. Read it (browser_read) and "
+                          "tell the user")
     left = _left(c, box)
     if left:
         raise _unsent("not sent: after Enter the box still holds the text. Tell the user")

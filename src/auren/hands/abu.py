@@ -342,6 +342,7 @@ def _error(e: abu_client.AbuError, key: str, tab) -> BrowserError:
         msg += ". Nothing was done"
     error = BrowserError(msg)
     error.untouched = e.applied == "no"          # abu's word that no input went to the page
+    error.code = e.code
     return error
 
 

@@ -101,6 +101,8 @@ def describe(tool: str, args: dict | None = None, speech: bool = False) -> tuple
         phrase = "Checking Spotify"                                      # nothing to find: it is asked what's on
     elif tool == "spotify_play" and args.get("action") == "open":
         phrase = "Opening it in Spotify"                                 # a link: nothing is searched for
+    elif tool == "chat_send" and args.get("draft"):
+        phrase = "Drafting it for {to}"                                  # nothing is sent
     if tool in ("chat_open", "chat_send"):
         fields["app"] = {"whatsapp": "WhatsApp", "discord": "Discord"}.get(fields.get("app", "").lower(), "chat")
     if fields.get("target", "").removeprefix("e").isdigit():      # "click 7" (an item number from a page read) says nothing

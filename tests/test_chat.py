@@ -243,8 +243,15 @@ class Discord(Site):
     """People are (display, username[, kind, unread]); folders are (server names, note); marks put an
     "unread" or "1 mention" before a server's name in the sidebar, as the real page does."""
 
-    def __init__(self, servers=None, people=(), groups=(), open=None, fuzzy=False, folders=(), marks=None, dms=None):
+    def __init__(self, servers=None, people=(), groups=(), open=None, fuzzy=False, folders=(), marks=None, dms=None,
+                 members=(), roles=(), everyone=True):
         super().__init__()
+        # The message box, as measured on the real site: what is typed is text; only picking from the @ list
+        # makes a tag, and a click on the box that lands on a tag opens a profile with its own message box.
+        self.members, self.roles, self.everyone = list(members), list(roles), everyone
+        self.atoms, self.cursor, self.selected, self.focused = {}, 0, False, False
+        self.listed, self.dismissed, self.popout, self.profiles = {}, False, False, 0
+        self.jumped, self.drops = None, 0
         self.servers = servers if servers is not None else {"Book Club": ["general", "random"], "Chess": ["general"]}
         self.marks = {"Book Club": "3 mentions"} if marks is None else marks
         self.folders = list(folders)
@@ -282,6 +289,124 @@ class Discord(Site):
             return "Discord | Friends"
         return {"channel": f"(1) Discord | #{o[2]} | {o[1]}" if o[0] == "channel" else "",
                 "dm": f"• Discord | @{o[1]}", "group": f"Discord | {o[1]}"}[o[0]]
+
+    # --- the message box ---
+
+    def box(self) -> list:
+        """The box's contents: one string per character as a reader sees it, one (name, username) per tag."""
+        chat_ = self.label()
+        if chat_ not in self.atoms or self.drafts.get(chat_) != self.render(self.atoms[chat_]):
+            self.atoms[chat_] = self.split(self.drafts.get(chat_) or "")
+            self.cursor = len(self.atoms[chat_])
+        return self.atoms[chat_]
+
+    @staticmethod
+    def split(text) -> list:
+        return re.findall("[\U0001f1e6-\U0001f1ff]{2}|.(?:\u200d.|[\ufe0f\u0300-\u036f\U0001f3fb-\U0001f3ff])*",
+                          text, re.S)
+
+    @staticmethod
+    def render(atoms) -> str:
+        out = "".join(a if isinstance(a, str) else
+                      f"@{a[0]}\n{a[1]}\n\ufeff\n" if a[1] else f"@{a[0]}\n\ufeff\n" for a in atoms)
+        return "\ufeff" + out if atoms and not isinstance(atoms[0], str) else out
+
+    def keep(self, atoms):
+        self.atoms[self.label()] = atoms
+        self.drafts[self.label()] = self.render(atoms)
+        self.dismissed = False
+
+    def query(self) -> str | None:
+        """The word after an @ the cursor is in, as Discord's list reads it: a space closes it."""
+        if not self.open or not self.focused:
+            return None
+        before = "".join(a if isinstance(a, str) else "\n" for a in self.box()[:self.cursor])
+        m = re.search(r"(?:^|[\s(])@([^\s@]*)$", before)
+        return m[1] if m else None
+
+    def offered(self) -> tuple[str, list]:
+        """The list's name and its entries, ten members at most, as (label, atom)."""
+        query = self.query()
+        if query is None or self.dismissed:
+            return "", []
+        want = query.casefold()
+        people = [(f"{name} {user}", (name, user)) for name, user in self.members
+                  if want in name.casefold() or want in user.casefold()][:10]
+        roles = [(f"@{r} Notify users with this role who have permission to view this channel.", (r, ""))
+                 for r in self.roles if want in r.casefold()]
+        special = [(f"@{w} Notify everyone who has permission to view this channel.", (w, ""))
+                   for w in ("everyone", "here") if self.everyone and want and w.startswith(want)]
+        kind = "Members" if people else "Roles" if roles else "Options"
+        return f"{kind} matching @{query}", [*people, *roles, *special]
+
+    def convert(self, atoms) -> list:
+        """What Discord makes a tag of by itself: an exact "@username " or "@Role ", in that very case."""
+        exact = {user: (name, user) for name, user in self.members}
+        exact |= {r: (r, "") for r in [*self.roles, "everyone", "here"]}
+        out, i = [], 0
+        while i < len(atoms):
+            word = next((w for w in exact if atoms[i] == "@" and "".join(atoms[i + 1:i + 1 + len(w)]) == w
+                         and atoms[i + 1 + len(w):i + 2 + len(w)] == [" "]), None)
+            out.append(exact[word] if word else atoms[i])
+            i += 1 + len(word) if word else 1
+        return out
+
+    def pick(self, atom):
+        atoms, start = self.box(), self.cursor
+        while atoms[start - 1] != "@":
+            start -= 1
+        atoms = [*atoms[:start - 1], atom, " ", *atoms[self.cursor:]]
+        self.keep(atoms)
+        self.cursor, self.focused = start + 1, True
+
+    def value(self, chat_) -> str:
+        return self.drafts.get(chat_) or "\n"
+
+    def key(self, ref, keys, expect):
+        expect = expect or {}
+        if ref and (expect.get("url", self.url) != self.url or expect.get("name", self.box_name()) != self.box_name()):
+            raise AbuError("expect_failed", "the page changed", "no", {"guard": "name"})
+        if keys == "Escape" and self.popout:
+            self.popout, self.focused = False, True
+            return {}
+        if ref == "e90" and not self.focused:
+            error = AbuError("not_focused", "the focus isn't in that field", "no")
+            raise error
+        atoms = self.box()
+        # The real editor notices a jump a moment later, and drops what comes before that.
+        jumped, self.jumped = self.jumped, chat.time.monotonic() if keys in ("Control+Home", "Control+A") else None
+        if jumped is not None and chat.time.monotonic() - jumped < 0.1:
+            return {}
+        if keys == "ArrowRight" and self.drops:
+            self.drops -= 1
+            return {}
+        if keys == "Escape":
+            self.dismissed = True
+        elif keys in ("ArrowLeft", "ArrowRight", "Control+Home"):
+            move = {"ArrowLeft": -1, "ArrowRight": 1, "Control+Home": -len(atoms)}[keys]
+            self.cursor, self.dismissed, self.selected = max(0, min(len(atoms), self.cursor + move)), False, False
+        elif keys == "Control+A":
+            self.selected = True
+        elif keys == "Backspace":
+            gone = [] if self.selected else [*atoms[:self.cursor - 1], *atoms[self.cursor:]]
+            cursor, self.selected = 0 if not gone else self.cursor - 1, False
+            self.keep(gone)
+            self.cursor = cursor
+        elif keys == "Enter":
+            if "value" in expect and expect["value"] != self.value(self.label()):
+                raise AbuError("expect_failed", "the box changed", "no", {"guard": "value"})
+            if self.offered()[1]:                       # the list is open: Enter picks from it
+                self.pick(self.offered()[1][0][1])
+                return {}
+            if self.enter_error and not self.enter_error_sends:
+                raise self.enter_error
+            if not self.keeps:
+                self.sent.append((self.label(), "".join(a if isinstance(a, str) else f"<@{a[1] or a[0]}>" for a in atoms)))
+                self.keep([])
+                self.cursor = 0
+            if self.enter_error:
+                raise self.enter_error
+        return {}
 
     def box_name(self) -> str:
         o = self.open
@@ -351,7 +476,20 @@ class Discord(Site):
                 if text.startswith("https://"):
                     add(5, f'link {q(text)} [ref=e147] → {q(text)}')
             add(1, "form")
-            add(2, f"textbox {q(self.box_name())} [ref=e90]: {q(self.value(self.label()))}")
+            value = self.value(self.label())                    # abu's outline cuts long text
+            value = value[:299] + "…" if len(value) > 300 else value
+            add(2, f"textbox {q(self.box_name())} [ref=e90]: {q(value)}")
+            name, entries = self.offered()
+            self.listed = {}
+            if entries:
+                add(2, f"listbox {q(name)} [ref=e600]")
+                for label, atom in entries:
+                    ref = f"e{601 + len(self.listed)}"
+                    self.listed[ref] = atom
+                    add(3, f"option {q(label)} [ref={ref}]")
+            if self.popout:
+                add(0, 'dialog "profile" [ref=e700]')
+                add(1, 'textbox "Message @Someone" [ref=e701]: "\\n"')
             if self.open[0] == "channel":
                 add(0, 'complementary "Members" [ref=e500]')
                 for i in range(80):
@@ -374,6 +512,9 @@ class Discord(Site):
 
     def input(self, kind, ref=None, text="", replace=True, submit=False, expect=None, keys="", observe=True):
         self.snapshot()
+        if kind == "press" and (ref == "e90" or (self.popout and keys == "Escape")):
+            self.pressed.append(keys)
+            return self.key(ref, keys, expect)
         if kind == "press":
             self.pressed.append(keys)
             if keys == "Control+K":
@@ -384,6 +525,12 @@ class Discord(Site):
                     self.switcher, self.escaped = None, 0
             return {}
         if kind == "click":
+            if ref in self.listed:
+                self.pick(self.listed[ref])
+                return {}
+            if ref == "e90":
+                self.click_box()
+                return {}
             if ref == "e6":                             # "Direct Messages" in the sidebar: the DM page
                 self.open = None
                 return {}
@@ -395,8 +542,27 @@ class Discord(Site):
             self.switcher = text
             return {}
         if ref == "e90" and self.open:
-            return self.submit(self.label(), self.box_name(), text, expect, submit)
+            if expect and (expect.get("url") != self.url or expect.get("name") != self.box_name()):
+                raise AbuError("expect_failed", "the page changed", "no", {"guard": "name"})
+            self.click_box()                            # abu clicks the field before typing into it
+            atoms = self.split(text) if replace else [*self.box(), *self.split(text)]
+            if not submit and (converted := self.convert(atoms)) != atoms:
+                self.keep(converted)
+                self.cursor = len(converted)
+                return {"check": "differs"}
+            out = self.submit(self.label(), self.box_name(), "".join(a for a in atoms if isinstance(a, str)),
+                              expect, submit)
+            if self.drafts.get(self.label()):           # not sent: the cursor is at the end of what was typed
+                self.atoms[self.label()], self.cursor, self.dismissed = atoms, len(atoms), False
+            return out
         raise self.stale()
+
+    def click_box(self):
+        if any(not isinstance(a, str) for a in self.box()):
+            self.popout, self.profiles, self.focused = True, self.profiles + 1, False
+        else:
+            self.focused = True
+        self.selected = False
 
 
 class Browser:
@@ -1949,3 +2115,478 @@ def test_a_long_display_name_never_cuts_off_the_username(world, rt):
     assert asked["ask_user"] == f"Send “hello” to Mira Northern Lighthouse… ({user}) on Discord?"
     [done] = yes(rt)
     assert done.say == f"Sent it to Mira Northern Lighthouse… ({user})."
+
+
+# --- 7. tags on Discord --------------------------------------------------------------------------------------
+
+PEOPLE = [("Mira", "mira_7"), ("Ann Roy", "annroy"), ("Sam", "sam123"), ("Samir", "samir")]
+
+
+def server(world, **kw):
+    """#general of Book Club, open, with four members and a role."""
+    kw.setdefault("members", PEOPLE)
+    kw.setdefault("roles", ["Mods"])
+    return discord(world, open=("channel", "Book Club", "general"), **kw)
+
+
+def say(rt, text, **more):
+    return send(rt, "discord", "#general", text, server="Book Club", **more)
+
+
+def sent(page):
+    return [text for _, text in page.sent]
+
+
+@pytest.mark.parametrize(("text", "goes"), [
+    ("@[Mira] can you look", "<@mira_7> can you look"),
+    ("hey @[mira] can you look", "hey <@mira_7> can you look"),
+    ("can you look @[Mira]", "can you look <@mira_7>"),
+    ("@[Mira]", "<@mira_7>"),
+    ("hey @sam come and join @[Ann Roy] now", "hey <@sam123> come and join <@annroy> now"),
+    ("@[Mira] @[Sam]", "<@mira_7> <@sam123>"),
+    ("@[Mira], @[Ann Roy]: call at 5", "<@mira_7>, <@annroy>: call at 5"),
+    ("thanks (@[roy]) 🎉\nsee you @[Mira]!", "thanks (<@annroy>) 🎉\nsee you <@mira_7>!"),
+    ("👨‍👩‍👧 night @[Samir]\nbring 🇮🇳 flags", "👨‍👩‍👧 night <@samir>\nbring 🇮🇳 flags"),
+    ("@[Mods] please pin this", "<@Mods> please pin this"),
+    ("@everyone standup now", "<@everyone> standup now"),
+    ("@[mira] and again @[Mira]", "<@mira_7> and again <@mira_7>"),
+])
+def test_a_tag_is_picked_from_discords_list_wherever_it_stands(world, rt, text, goes):
+    rt.set_level("never")
+    page, _ = server(world)
+    out = say(rt, text)
+    assert out.startswith("sent:") and sent(page) == [goes]
+    assert page.profiles == 0                               # no click ever landed on a tag
+
+
+def test_nothing_is_typed_that_discord_would_turn_into_a_tag_by_itself(world, rt):
+    rt.set_level("never")
+    page, _ = server(world, members=[*PEOPLE, ("Raj", "12345")])
+    assert page.convert(page.split("@mira_7 x"))[0] == ("Mira", "mira_7")            # the fake does what Discord does
+    assert say(rt, "@[@mira_7] and @[Mods] and @everyone and @[@12345] look").startswith("sent:")
+    assert sent(page) == ["<@mira_7> and <@Mods> and <@everyone> and <@12345> look"]
+    assert world.inputs("type")[-1]["text"] == "@MIRA_7 and @mODS and @EVERYONE and @1234 look"
+
+
+def test_the_box_is_typed_into_once_before_it_holds_a_tag(world, rt):
+    rt.set_level("never")
+    server(world)
+    say(rt, "hey @[sam] and @[Ann Roy] hi")
+    typed = [p["text"] for p in world.inputs("type")]
+    assert typed == ["@sam", "@Ann", "hey @SAM123 and @ANNROY hi"] and world.boxes() == []
+
+
+def test_the_question_and_the_confirmation_say_who_gets_tagged(world, rt):
+    page, _ = server(world)
+    asked = json.loads(say(rt, "@[roy] dinner?"))
+    assert asked["ask_user"] == "Send “@Ann Roy dinner?” to #general in Book Club on Discord, tagging Ann Roy?"
+    assert page.sent == [] and page.drafts.get("Book Club/#general") in (None, "")     # nothing waits in the box
+    [done] = yes(rt)
+    assert done.say == "Sent it to #general in Book Club, tagging Ann Roy." and sent(page) == ["<@annroy> dinner?"]
+
+
+def test_the_judge_is_told_the_tags_are_real(world, rt):
+    rt.set_level("free")
+    server(world)
+    say(rt, "@[mira] and @[sam] dinner?")
+    [(_, action)] = rt.judge.calls
+    assert "@Mira and @Sam dinner?" in action
+    assert action.endswith("Its @names are real tags: Mira and Sam will be notified")
+
+
+def refused(world, page, out, *words):
+    assert out.startswith("error:") and all(w in out for w in words), out
+    assert page.sent == [] and page.drafts.get("Book Club/#general") in (None, "") and world.boxes() == []
+
+
+def test_a_name_nobody_has_sends_nothing_and_offers_close_ones(world, rt):
+    rt.set_level("never")
+    page, _ = server(world)
+    refused(world, page, say(rt, "hi @[Meera] and @[Sam]"), "nobody in this chat matches “Meera”", "Close names", "Mira")
+
+
+def test_two_who_fit_are_asked_about_and_the_answer_settles_it(world, rt):
+    rt.set_level("never")
+    page, _ = server(world, members=[("Mira", "mira_7"), ("Mira", "mira")])
+    refused(world, page, say(rt, "@[Mira] hi"), "several here match “Mira”", "@[@mira_7]", "@[@mira]")
+    assert say(rt, "@[@mira] hi").startswith("sent:") and sent(page) == ["<@mira> hi"]
+
+
+def test_a_person_and_a_role_of_one_name_are_told_apart(world, rt):
+    rt.set_level("never")
+    page, _ = server(world, members=[("Mods", "modsguy")])
+    refused(world, page, say(rt, "@[Mods] hi"), "several here match", "@[@modsguy]", "@[&Mods]")
+    assert say(rt, "@[&Mods] hi").startswith("sent:") and sent(page) == ["<@Mods> hi"]
+
+
+def test_a_person_is_picked_by_username_past_the_ten_discord_lists(world, rt):
+    rt.set_level("never")
+    crowd = [(f"Sam {n}", f"sam_{n}") for n in range(10)] + [("Sam", "sam123")]
+    page, _ = server(world, members=crowd)
+    assert say(rt, "@[Sam] hi").startswith("error: several")           # ten others fill the list: never a guess
+    assert say(rt, "@[@sam123] hi").startswith("sent:") and sent(page) == ["<@sam123> hi"]
+
+
+def test_everyone_without_the_permission_sends_nothing(world, rt):
+    rt.set_level("never")
+    page, _ = server(world, everyone=False)
+    refused(world, page, say(rt, "@[everyone] hi"), "doesn't offer @everyone")
+
+
+def test_discord_not_offering_the_list_sends_nothing(world, rt, monkeypatch):
+    rt.set_level("never")
+    page, _ = server(world)
+    monkeypatch.setattr(page, "offered", lambda: ("", []))
+    refused(world, page, say(rt, "@[Mira] hi"), "nobody in this chat matches “Mira”")
+
+
+def test_a_tag_that_didnt_take_sends_nothing_and_empties_the_box(world, rt, monkeypatch):
+    rt.set_level("never")
+    page, _ = server(world)
+    real = page.pick
+    picks = []
+
+    def only_the_first(atom):
+        picks.append(atom)
+        if len(picks) == 1:
+            real(atom)
+
+    monkeypatch.setattr(page, "pick", only_the_first)
+    out = say(rt, "@[Mira] and @[Sam] hi")
+    refused(world, page, out, "didn't tag them", "the box was cleared")
+
+
+def test_arrow_keys_the_editor_drops_are_made_up_for(world, rt):
+    rt.set_level("never")
+    page, _ = server(world)
+    page.drops = 3
+    assert say(rt, "@[Mira] and @[Sam] look at this please").startswith("sent:")
+    assert sent(page) == ["<@mira_7> and <@sam123> look at this please"] and page.drops == 0
+
+
+def test_a_box_that_wont_clear_is_said_not_left_quietly(world, rt, monkeypatch):
+    rt.set_level("never")
+    page, _ = server(world)
+    real = page.key
+    monkeypatch.setattr(page, "key", lambda ref, keys, expect: {} if keys == "Backspace" else real(ref, keys, expect))
+    out = say(rt, "@[Mira] hi")
+    assert out.startswith("error:") and "couldn't be cleared" in out and page.sent == []
+
+
+def test_an_at_sign_that_is_meant_literally_opens_no_list_when_enter_is_pressed(world, rt):
+    rt.set_level("never")
+    page, _ = server(world)
+    assert say(rt, "the \\@sam").startswith("sent:") and sent(page) == ["the @sam"]
+    assert page.pressed[-2:] == ["Escape", "Enter"]
+
+
+def test_a_draft_is_tagged_and_left_and_send_it_presses_enter_without_typing_it_again(world, rt):
+    page, tab = server(world)
+    out = say(rt, "@[Mira] and @[Sam] dinner?", draft=True)
+    assert out.startswith("drafted, not sent:") and "tagging Mira and Sam" in out
+    assert page.sent == [] and rt.judge.calls == []
+    assert page.drafts["Book Club/#general"] == "\ufeff@Mira\nmira_7\n\ufeff\n and @Sam\nsam123\n\ufeff\n dinner?"
+    typed = len(world.inputs("type"))
+    rt.set_level("never")
+    assert say(rt, "@[Mira] and @[Sam] dinner?").startswith("sent:")
+    assert sent(page) == ["<@mira_7> and <@sam123> dinner?"]
+    assert len(world.inputs("type")) == typed and page.profiles == 0
+
+
+def test_a_draft_deleted_before_the_yes_is_written_again_with_the_same_tags(world, rt):
+    page, _ = server(world)
+    say(rt, "@[roy] dinner?", draft=True)
+    asked = json.loads(say(rt, "@[roy] dinner?"))
+    assert "tagging Ann Roy" in asked["ask_user"]
+    page.drafts["Book Club/#general"] = ""                     # the user emptied the box, then said yes
+    [done] = yes(rt)
+    assert sent(page) == ["<@annroy> dinner?"], done
+
+
+def test_send_it_opens_no_profile_when_the_focus_is_elsewhere(world, rt):
+    rt.set_level("never")
+    page, _ = server(world)
+    say(rt, "@[Mira]", draft=True)
+    page.focused = False                                       # the user clicked somewhere else meanwhile
+    assert say(rt, "@[Mira]").startswith("sent:") and sent(page) == ["<@mira_7>"]
+    assert page.popout is False and page.profiles == 1         # the click hit the tag: Escape closed the profile
+
+
+def test_a_draft_isnt_announced_as_a_message():
+    assert live.describe("chat_send", {"app": "discord", "to": "#general", "draft": True})[0] == "Drafting it for #general"
+    assert live.describe("chat_send", {"app": "discord", "to": "#general"})[0] == "Messaging #general"
+
+
+def test_an_enter_in_a_chat_with_a_draft_asks(world, rt):
+    server(world)
+    say(rt, "@[Mira] dinner?", draft=True)
+    keyed = list(rt._session("daemon").keyed.values())
+    assert [k.text for k in keyed] == ["@Mira dinner?"]
+    rt.set_level("never")
+    say(rt, "@[Mira] dinner?")
+    assert rt._session("daemon").keyed == {}
+
+
+def test_a_draft_holding_something_else_is_left_alone(world, rt):
+    rt.set_level("never")
+    page, _ = server(world)
+    say(rt, "@[Mira] dinner?", draft=True)
+    out = say(rt, "@[Sam] lunch?")
+    assert out.startswith("error: its message box already holds unsent text") and page.sent == []
+    assert say(rt, "@[Sam] lunch?", replace_draft=True).startswith("sent:")
+    assert sent(page) == ["<@sam123> lunch?"] and page.profiles == 0
+
+
+def test_a_long_draft_is_still_recognised_and_sent(world, rt):
+    rt.set_level("never")
+    page, _ = server(world)
+    text = "@[Mira] " + "the plan for friday is the same as before. " * 12 + "@[Sam]"
+    say(rt, text, draft=True)
+    assert say(rt, text).startswith("sent:")
+    assert sent(page)[0].startswith("<@mira_7> the plan") and sent(page)[0].endswith("before. <@sam123>")
+    assert page.profiles == 0
+
+
+def test_a_blank_line_and_a_message_without_tags_can_be_drafted(world, rt):
+    rt.set_level("never")
+    page, _ = server(world)
+    assert say(rt, "see you at 5", draft=True).startswith("drafted, not sent:") and page.sent == []
+    assert say(rt, "see you at 5").startswith("sent:") and sent(page) == ["see you at 5"]
+    assert say(rt, "@[Mira] one\n\ntwo").startswith("sent:") and sent(page)[1] == "<@mira_7> one\n\ntwo"
+
+
+def test_whatsapp_says_it_cant_tag_and_sends_nothing(world, rt):
+    rt.set_level("never")
+    page, _ = whatsapp(world, person("Sam Lee"), group("Book Club"), open="Book Club")
+    out = send(rt, "whatsapp", "Book Club", "@[Sam] hi")
+    assert out.startswith("error: chat_send can't tag anyone on WhatsApp yet") and page.sent == []
+
+
+def test_stop_while_tagging_empties_the_box(world, rt, monkeypatch):
+    rt.set_level("never")
+    page, _ = server(world)
+    real = page.pick
+
+    def stop_then_pick(atom):
+        monkeypatch.setattr(rt, "cancelled", lambda session: True)
+        real(atom)
+
+    monkeypatch.setattr(page, "pick", stop_then_pick)
+    out = say(rt, "@[Mira] hi")
+    assert "cancelled" in out and page.sent == [] and page.drafts.get("Book Club/#general") in (None, "")
+
+
+MIRAS_HERE = [("Mira", "mira_7"), ("Mira K", "mirak")]
+OTHER_MIRA = "\ufeff@Mira K\nmirak\n\ufeff\n dinner?"
+
+
+def test_the_yes_tags_only_who_it_asked_about(world, rt):
+    page, _ = server(world, members=MIRAS_HERE)
+    asked = json.loads(say(rt, "@[Mira] dinner?"))
+    assert "tagging Mira?" in asked["ask_user"]
+    page.drafts["Book Club/#general"] = OTHER_MIRA                 # another Mira put there meanwhile
+    yes(rt)
+    assert page.sent == [] and page.drafts["Book Club/#general"] == OTHER_MIRA
+
+
+def test_a_draft_edited_after_the_last_check_is_not_sent(world, rt, monkeypatch):
+    rt.set_level("never")
+    page, _ = server(world)
+    say(rt, "@[Mira] dinner?", draft=True)
+    real = chat._open_for                                            # the check right before sending
+
+    def then_edited(*args):
+        out = real(*args)
+        page.drafts["Book Club/#general"] += " and bring the money"
+        return out
+
+    monkeypatch.setattr(chat, "_open_for", then_edited)
+    out = say(rt, "@[Mira] dinner?")
+    assert out.startswith("error:") and page.sent == []
+    assert page.drafts["Book Club/#general"].endswith("and bring the money")      # theirs: left alone
+
+
+def test_the_users_draft_is_still_there_until_the_message_replaces_it(world, rt):
+    page, _ = server(world)
+    page.drafts["Book Club/#general"] = "half a thought of mine"
+    assert say(rt, "@[Zed] hi", replace_draft=True).startswith("error: nobody")
+    assert page.drafts["Book Club/#general"] == "half a thought of mine"
+    asked = json.loads(say(rt, "@[Mira] hi", replace_draft=True))
+    assert "tagging Mira" in asked["ask_user"] and page.drafts["Book Club/#general"] == "half a thought of mine"
+    yes(rt)
+    assert sent(page) == ["<@mira_7> hi"]
+
+
+def test_keys_never_go_to_a_chat_the_user_switched_to(world, rt, monkeypatch):
+    rt.set_level("never")
+    page, _ = server(world)
+    real = page.pick
+
+    def switched_then_pick(atom):
+        real(atom)
+        page.open = ("channel", "Chess", "general")                 # they clicked another channel meanwhile
+        page.drafts["Chess/#general"] = "their words"
+
+    monkeypatch.setattr(page, "pick", switched_then_pick)
+    out = say(rt, "@[Mira] and @[Sam] hi")
+    assert out.startswith("error:") and page.sent == []
+    assert page.drafts["Chess/#general"] == "their words"
+
+
+def test_a_username_is_never_read_as_the_whole_chat(world, rt):
+    rt.set_level("never")
+    page, _ = server(world, members=[("Harry", "here")])
+    assert say(rt, "@[@here] hi").startswith("sent:") and sent(page) == ["<@here> hi"]
+    assert world.inputs("type")[-1]["text"] == "@HERE hi"
+    assert world.inputs("press")[-1]["expect"]["value"].startswith("\ufeff@Harry\nhere\n")
+
+
+def test_the_question_names_a_ping_of_the_whole_chat(world, rt):
+    server(world)
+    asked = json.loads(say(rt, "@[here] dinner?"))
+    assert asked["ask_user"].endswith("tagging @here?")
+
+
+TWO_SAMS = [("Sam", "sam.one"), ("Sam", "sam.two")]
+
+
+def test_two_of_one_name_are_told_apart(world, rt):
+    page, _ = server(world, members=TWO_SAMS)
+    asked = json.loads(say(rt, "@[@sam.one] pay @[@sam.two]"))
+    assert asked["ask_user"].endswith("tagging Sam (sam.one) and Sam (sam.two)?")
+    swapped = "﻿@Sam\nsam.two\n﻿\n pay @Sam\nsam.one\n﻿\n﻿"
+    page.drafts["Book Club/#general"] = swapped
+    yes(rt)
+    assert page.sent == [] and page.drafts["Book Club/#general"] == swapped
+
+
+def test_every_word_of_a_name_is_looked_up_when_discords_list_is_full(world, rt):
+    rt.set_level("never")
+    crowd = [("Sam Lee", "slee1"), *((f"Sam {i}", f"s{i}") for i in range(9)), ("Sam Lee", "slee2")]
+    page, _ = server(world, members=crowd)
+    out = say(rt, "@[Sam Lee] hi")
+    assert out.startswith("error: several here") and "@[@slee1]" in out and "@[@slee2]" in out and page.sent == []
+
+
+def test_part_of_a_name_in_a_full_list_is_asked_about(world, rt):
+    rt.set_level("never")
+    crowd = [("Sam Jones", "sjones"), *((f"Samir {i}", f"s{i}") for i in range(10)), ("Sam Kumar", "skumar")]
+    page, _ = server(world, members=crowd)
+    out = say(rt, "@[Sam] hi")
+    assert out.startswith("error: several here may match") and "@[@sjones]" in out and page.sent == []
+
+
+def test_send_it_sends_the_draft_auren_wrote_from_half_a_name(world, rt):
+    rt.set_level("never")
+    page, _ = server(world)
+    say(rt, "@[roy] dinner?", draft=True)
+    typed = len(world.inputs("type"))
+    assert say(rt, "@[roy] dinner?").startswith("sent:") and sent(page) == ["<@annroy> dinner?"]
+    assert len(world.inputs("type")) == typed                  # as it stood: nothing typed again
+
+
+def test_a_draft_tagging_someone_else_of_that_name_is_not_taken_for_it(world, rt):
+    rt.set_level("never")
+    page, _ = server(world, members=[("Sam Jones", "sjones"), ("Sam", "sam123")])
+    say(rt, "@[Sam Jones] hi", draft=True)
+    out = say(rt, "@[Sam] hi", draft=True)                   # "no, tag Sam"
+    assert out.startswith("error: its message box already holds unsent text")
+    assert say(rt, "@[Sam] hi", draft=True, replace_draft=True).startswith("drafted")
+    assert "\nsam123\n" in page.drafts["Book Club/#general"]
+
+
+def test_text_typed_while_the_chat_was_being_read_is_not_written_over(world, rt, monkeypatch):
+    rt.set_level("never")
+    page, _ = server(world)
+    real = chat.check
+
+    def then_typed(*args):
+        out = real(*args)
+        page.drafts["Book Club/#general"] = "just typing"
+        return out
+
+    monkeypatch.setattr(chat, "check", then_typed)
+    out = say(rt, "@[Mira] hi")
+    assert out.startswith("error: its message box already holds unsent text")
+    assert page.drafts["Book Club/#general"] == "just typing" and world.inputs("type") == []
+
+
+def test_a_tagged_draft_cleared_for_a_lookup_that_fails_is_owned_up_to(world, rt):
+    page, _ = server(world)
+    say(rt, "@[Mira] dinner?", draft=True)
+    out = say(rt, "@[Zed] hi", replace_draft=True)
+    assert out.startswith("error: nobody") and "was cleared" in out
+    assert page.drafts["Book Club/#general"] in ("", None) and page.profiles == 0
+
+
+def test_stop_just_before_enter_sends_nothing(world, rt, monkeypatch):
+    rt.set_level("never")
+    page, _ = server(world)
+    real = chat._put
+
+    def then_stopped(*args):
+        out = real(*args)
+        monkeypatch.setattr(rt, "cancelled", lambda session: True)
+        return out
+
+    monkeypatch.setattr(chat, "_put", then_stopped)
+    out = say(rt, "@[Mira] hi")
+    assert "cancelled" in out and page.sent == [] and page.drafts.get("Book Club/#general") in (None, "")
+
+
+def test_a_screen_enter_doesnt_send_a_chat_draft(world, rt, monkeypatch):
+    server(world)
+    say(rt, "@[Mira] dinner?", draft=True)
+    [window] = rt._session("daemon").keyed
+    pressed = []
+    title = next(w["title"] for w in world.windows if w["address"] == window)
+    monkeypatch.setattr(tools.screen, "key_target", lambda: window)
+    monkeypatch.setattr(tools.screen, "window", lambda address: {"class": "brave-discord", "title": title})
+    monkeypatch.setattr(tools.screen, "press_keys", lambda keys: pressed.append(keys) or "pressed")
+    out = call(rt, "press_keys", keys="Enter")
+    assert out.startswith("error:") and "chat_send" in out and pressed == []
+
+
+def test_an_at_bracket_in_code_is_not_a_tag_on_whatsapp(world, rt):
+    rt.set_level("never")
+    page, _ = whatsapp(world, person("Sam"))
+    assert send(rt, "whatsapp", "Sam", "run `@[0]` now").startswith("sent:")
+    assert page.sent == [("Sam", "run `@[0]` now")]
+
+
+def test_an_unread_badge_doesnt_drop_the_draft_guard(world, rt, monkeypatch):
+    server(world)
+    say(rt, "@[Mira] dinner?", draft=True)
+    [window] = rt._session("daemon").keyed
+    title = next(w["title"] for w in world.windows if w["address"] == window)
+    pressed = []
+    monkeypatch.setattr(tools.screen, "key_target", lambda: window)
+    monkeypatch.setattr(tools.screen, "press_keys", lambda keys: pressed.append(keys) or "pressed")
+    assert title.startswith("(1) ")                            # another message came in meanwhile
+    monkeypatch.setattr(tools.screen, "window", lambda address: {"class": "brave-discord", "title": "(4)" + title[3:]})
+    assert call(rt, "press_keys", keys="Enter").startswith("error:") and pressed == []
+
+
+def test_stop_while_the_box_is_focused_again_for_enter_sends_nothing(world, rt, monkeypatch):
+    rt.set_level("never")
+    page, _ = server(world)
+    say(rt, "@[Mira]", draft=True)
+    page.focused = False                                       # Enter is refused once: the box isn't focused
+    real = chat.time.sleep
+
+    def sleep(seconds):
+        if page.profiles:                                      # the click to focus it has happened
+            monkeypatch.setattr(rt, "cancelled", lambda session: True)
+        real(seconds)
+
+    monkeypatch.setattr(chat.time, "sleep", sleep)
+    out = say(rt, "@[Mira]")
+    assert "cancelled" in out and page.sent == []
+
+
+def test_a_persons_tag_never_stands_for_the_whole_chat(world, rt):
+    rt.set_level("never")
+    page, _ = server(world, members=[("here", "harry")])
+    page.drafts["Book Club/#general"] = "﻿@here\nharry\n﻿\n hi"
+    out = say(rt, "@[here] hi")
+    assert out.startswith("error:") and page.sent == []

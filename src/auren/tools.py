@@ -43,7 +43,7 @@ from typing import Any
 
 from . import integrations, safety
 from .brain.judge import Judge, mentions_self
-from .hands import chat, desktop, excalidraw, herdr, screen, shell, spotify, web
+from .hands import abu, chat, desktop, excalidraw, herdr, screen, shell, spotify, web
 from .integrations import active, hidden_tools
 from .profile import Profile
 
@@ -116,6 +116,7 @@ class Keyed:
     known: bool = True      # (a terminal) the line holds just `text`; a key or a click may have changed it
     edits: int = 0          # keys, clicks and typing there since: a yes covers the text as it was asked about
     allowed: tuple[int, str] | None = None     # a click went ahead with it (edits then, the window's title)
+    draft: str = ""         # a chat_send draft: the window's title then. An Enter there can't check the box
 
     @property
     def terminal(self) -> bool:
@@ -1061,42 +1062,72 @@ def chat_open(app: str, to: str = "", server: str = "", show: bool | None = None
 
 
 @tool(lock=BROWSER)
-def chat_send(app: str, to: str, text: str, server: str = "", replace_draft: bool = False) -> str:
+def chat_send(app: str, to: str, text: str, server: str = "", replace_draft: bool = False, draft: bool = False) -> str:
     """Send a message on WhatsApp or Discord. Uses the app before an ordinary tab, opens exactly that chat, shows it, types text
     and presses Enter. app, to, server: as for chat_open; pass the name the user said, it searches. It asks the user
     itself when needed: just call it. If it says several chats fit, ask which, then call again with the `to` it shows.
     If it says the message may have been sent, don't send it again. replace_draft=True overwrites unsent text in the
-    box, only when the user said so."""
-    _warm_judge()
+    box, only when the user said so. To tag someone on Discord, write @[Name] where the tag goes (@[everyone],
+    @[here]): it is picked from Discord's list, and nothing is sent if it can't be; \\@ is a plain at-sign.
+    draft=True leaves the message in the box unsent; to send that draft, call again with the same text."""
+    if not draft:
+        _warm_judge()
     if not to.strip() or not text.strip():
         return "error: chat_send needs both to and text"
-    try:
-        c = chat.open_chat(app, to, server)
-        chat.show(c)                                    # before any question: the user sees who it goes to
-        chat.check(c, text, replace_draft, c.page)      # unsent text in the box: say so rather than ask
-    except chat.Outside as e:
-        return f"error: not sent. {e}"
-    except (web.BrowserError, desktop.DesktopError) as e:
-        return f"error: {e}"
-    checked: list = []          # the page the judge's verdict was checked against, so it isn't read twice
-    short = text if len(text) <= 60 else text[:57] + "…"
-    who = c.label[:60]
 
     def not_stopped() -> None:
         now = _call.get()
         if now.runtime.cancelled(now.session):
             raise PermissionError("the user cancelled this request")
+    try:
+        c = chat.open_chat(app, to, server)
+        chat.show(c)                                    # before any question: the user sees who it goes to
+        # Unsent text in the box, or a tag that fits nobody or several: say so rather than ask.
+        msg = chat.message(c, text, replace_draft)
+    except chat.Outside as e:
+        return f"error: not sent. {e}"
+    except (web.BrowserError, desktop.DesktopError) as e:
+        return f"error: {e}"
+    if draft:
+        out = _run(chat.draft, c, msg, replace_draft, not_stopped)
+        if not out.startswith("error:"):
+            _left_draft(c, msg.shown)
+        return out
+    checked: list = []          # the page the judge's verdict was checked against, so it isn't read twice
+    short = msg.shown if len(msg.shown) <= 60 else msg.shown[:57] + "…"
+    who = c.label[:60]
+    tagging = f", tagging {msg.tagged}" if msg.tagged else ""
     # The user's own chat is proven by its "(You)" header, and told to the judge in Auren's words, not the page's.
     # Another chat is never given that wording: if its name could pass for it ("yourself"), the user is asked.
     box, how = (("Message yourself", "by pressing Enter, in the user's own chat with themselves") if c.own
                 else (c.box, "by pressing Enter"))
-    message = "" if not c.own and mentions_self(c.name) else _message(text, box, {"title": c.page.title, "url": c.url}, how)
-    return _gate({safety.SEND}, f"Send “{short}” to {who} on {c.app.name}?",
-                 lambda: chat.send(c, text, replace_draft, checked.pop() if checked else None, not_stopped),
+    message = "" if not c.own and mentions_self(c.name) else _message(msg.shown, box, {"title": c.page.title, "url": c.url}, how)
+    if message and msg.tagged:
+        message += f". Its @names are real tags: {msg.tagged} will be notified"
+
+    def run() -> str:
+        out = chat.send(c, msg, replace_draft, checked.pop() if checked else None, not_stopped)
+        s = _session_now()                              # a draft of it is gone from the box now
+        s.keyed = {w: k for w, k in s.keyed.items() if k.text != msg.shown}
+        return out
+    return _gate({safety.SEND}, f"Send “{short}” to {who} on {c.app.name}{tagging}?", run,
                  # A window that was moved is something to tell: then the brain gets the result and says it.
-                 say=lambda result: None if c.moved else f"Sent it to {who}.",
+                 say=lambda result: None if c.moved else f"Sent it to {who}{tagging}.",
                  message=message,
-                 same=lambda: checked.append(chat.check(c, text, replace_draft)))
+                 same=lambda: checked.append(chat.check(c, msg, replace_draft)))
+
+
+def _chat_title(title: str) -> str:
+    """A chat's window title without the unread count, which comes and goes."""
+    return re.sub(r"^\s*(?:\(\d+\+?\)|[•●])\s*", "", title)
+
+
+def _left_draft(c: chat.Chat, text: str) -> None:
+    """A draft left in a chat's box: an Enter there on the screen would send it, so it asks like any send."""
+    s = _session_now()
+    with contextlib.suppress(Exception):               # no window found: then there's nothing to press Enter in
+        if w := abu.window(c.where.key, c.where.tab, activate=False):
+            s.keyed[w["address"]] = Keyed(w["address"], w.get("class", ""), text, draft=w.get("title", ""))
 
 
 @tool(repeatable=True)
@@ -1478,6 +1509,9 @@ def press_keys(keys: str) -> str:
             k = s.keyed[window] = Keyed(window, app, "", fresh=True, known=False)
     does = _enter(keys, bool(k and k.terminal))
     if k and does == "send":                    # Enter where the brain typed: it runs or sends that text
+        if k.draft and _chat_title(screen.window(window).get("title", "")) == _chat_title(k.draft):   # box unread here
+            return ("error: that box holds a chat draft, and this Enter can't check it still says what you drafted: "
+                    "send it with chat_send. If the user changed the draft, ask them to press Enter themselves.")
         return _run_line(k, keys) if k.terminal else _send_keyed(k, f"pressing {keys}", lambda: screen.press_keys(keys))
     out = _run(screen.press_keys, keys)
     if k and does == "line" and not out.startswith("error:"):
