@@ -1054,7 +1054,9 @@ class Daemon:
             return
         except BrainError as e:
             self._earlier = earlier + self._earlier
-            reply = "Sorry, my brain hit an error: " + str(e)[:120]
+            reply = self.brain.explain(e)
+            if self.tools.acted(SESSION):      # asking again could do something twice
+                reply += " I had already started, so check what got done first."
             log.error("brain error: %s", e)
         think_s = time.perf_counter() - t0
         if brain_text is None:                    # what the user asked, if this reply asked them something

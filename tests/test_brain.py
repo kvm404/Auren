@@ -1,5 +1,7 @@
 """Which brain runs: Claude's process only when the mode uses it, models from config."""
 
+import time
+
 import pytest
 
 from auren import brain as b
@@ -282,3 +284,56 @@ def test_the_brain_folder_is_made_private(monkeypatch, tmp_path):
 ])
 def test_what_counts_as_a_usage_limit(said, limit):
     assert bool(b.LIMIT.search(said)) is limit
+
+
+@pytest.mark.parametrize(("error", "name", "told"), [
+    ("Claude Code isn't installed (no claude command)", "Claude",
+     "Claude Code isn't installed. Install it, then ask again."),
+    ("You've hit your weekly limit · resets 11:30pm (Asia/Kolkata)", "Claude",
+     "Claude's usage limit is reached. It resets at 11:30pm."),
+    ("You've hit your weekly limit · resets Oct 28, 5pm (Asia/Kolkata)", "Claude",
+     "Claude's usage limit is reached. It resets Oct 28, 5pm."),
+    ('{"type": "error", "message": "You\'ve hit your usage limit."}', "Codex",
+     "Codex's usage limit is reached. Try again later."),
+    ("Credit balance is too low", "Claude", "Claude's API credit has run out. Add credit, then ask again."),
+    ("Failed to authenticate: OAuth session expired and could not be refreshed", "Claude",
+     "Claude couldn't sign in. Run claude in a terminal and type /login."),
+    ('codex failed: {"type": "turn.failed", "error": {"message": "401 Unauthorized"}}', "Codex",
+     "Codex couldn't sign in. Run codex login in a terminal."),
+    ("API Error: Connection error.", "Claude", "Claude can't be reached. Check your internet connection."),
+    ("API Error: 529 Overloaded", "Claude", "Claude is having trouble right now. Try again in a minute."),
+    ("codex failed: stream disconnected before completion: 503 Service Unavailable", "Codex",
+     "Codex is having trouble right now. Try again in a minute."),
+    ('the brain process stopped: Traceback (most recent call last):\n  File "x.py"', "Claude",
+     "Something went wrong while I was working on that. Please ask again."),
+])
+def test_a_brain_error_is_told_in_plain_words(error, name, told):
+    assert b.explain(b.BrainError(error), name) == told
+
+
+def test_a_failed_backup_says_why_claude_wasnt_used(monkeypatch):
+    brain, _ = _brain(monkeypatch, "auto")
+    assert brain.explain(b.BrainError("API Error: Connection error.")).startswith("Claude can't be reached")
+    brain.limited_since = time.time()
+    assert brain.explain(b.BrainError("codex failed: stream disconnected")) == (
+        "Claude's usage limit is reached, and Codex couldn't take over. "
+        "Codex can't be reached. Check your internet connection.")
+
+
+def test_codex_keeps_what_it_said_went_wrong(tmp_path, monkeypatch):
+    import types
+
+    fake = tmp_path / "bin" / "codex"
+    fake.parent.mkdir()
+    fake.write_text('#!/bin/sh\ncat >/dev/null\n'
+                    'echo \'{"type": "turn.failed", "error": {"message": "401 Unauthorized"}}\'\nexit 1\n')
+    fake.chmod(0o755)
+    monkeypatch.setenv("PATH", f"{fake.parent}:/usr/bin:/bin")
+    monkeypatch.setattr(b, "brain_dir", lambda: tmp_path)
+    runtime = types.SimpleNamespace(socket=tmp_path / "t.sock", level="ask", summary=lambda s: "",
+                                    cancelled=lambda s: False)
+    c = b.CodexBrain(runtime)
+    monkeypatch.setattr(c.profile, "static_context", lambda: "")
+    monkeypatch.setattr(c.profile, "live_context", lambda: "")
+    with pytest.raises(b.BrainError, match="401 Unauthorized"):
+        list(c.ask("hello"))

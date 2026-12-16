@@ -53,6 +53,29 @@ def _installed(command: str) -> bool:
     return shutil.which(command) is not None
 
 
+def explain(error: Exception, name: str) -> str:
+    """A brain that failed, as the user is told: what went wrong and what to do. `name` is "Claude" or "Codex".
+    The error itself goes to the log; it is JSON or a stack of stderr, and the reply is read aloud."""
+    said = str(error).lower()
+    if "isn't installed" in said:
+        return f"{'Claude Code' if name == 'Claude' else name} isn't installed. Install it, then ask again."
+    if LIMIT.search(said):
+        when = re.search(r"resets (?:at )?([^(\n\"·]+)", str(error))
+        when = when.group(1).strip(" .") if when else ""
+        again = f"It resets {'at ' if when[0].isdigit() else ''}{when}." if when else "Try again later."
+        return f"{name}'s usage limit is reached. {again}"
+    if "credit balance is too low" in said:
+        return f"{name}'s API credit has run out. Add credit, then ask again."
+    if re.search(r"authenticat|oauth|not logged in|/login|\b401\b|unauthorized|api key", said):
+        login = "claude in a terminal and type /login" if name == "Claude" else "codex login in a terminal"
+        return f"{name} couldn't sign in. Run {login}."
+    if re.search(r"overloaded|internal server error|service unavailable|\b(?:503|529)\b", said):
+        return f"{name} is having trouble right now. Try again in a minute."
+    if re.search(r"connection|network|econnrefused|enotfound|timed out|fetch failed|stream disconnected", said):
+        return f"{name} can't be reached. Check your internet connection."
+    return "Something went wrong while I was working on that. Please ask again."
+
+
 class BrainError(RuntimeError):
     pass
 
@@ -318,6 +341,7 @@ class CodexBrain:
                 raise Interrupted("cancelled")
             proc.stdin.write(message)
             proc.stdin.close()
+            failed = ""                                    # what Codex itself said went wrong
             for line in proc.stdout:
                 try:
                     ev = json.loads(line)
@@ -336,6 +360,7 @@ class CodexBrain:
                     err = json.dumps(ev)[:300]
                     if LIMIT.search(err):
                         raise UsageLimit(err)
+                    failed = err
             proc.wait()
             if self._interrupted:
                 raise Interrupted("cancelled")
@@ -343,7 +368,7 @@ class CodexBrain:
         finally:
             last.unlink(missing_ok=True)
         if proc.returncode != 0 or not text:
-            raise BrainError("codex failed: " + proc.stderr.read()[-300:])
+            raise BrainError(f"codex failed: {failed} {proc.stderr.read()[-300:]}")
         text = speakable(text)
         self.history.append((transcript, text))
         yield ("say", text)
@@ -393,6 +418,14 @@ class Brain:
         if self.mode != "auto" or self.limited_since is None or self.only_codex or not self.using_backup:
             return None
         return self.limited_since + self.RETRY_AFTER
+
+    def explain(self, error: Exception) -> str:
+        """An error from ask(), as the user is told."""
+        if not self.using_backup:
+            return explain(error, "Claude")
+        limited = self.mode == "auto" and self.limited_since is not None
+        return ("Claude's usage limit is reached, and Codex couldn't take over. " if limited else "") \
+            + explain(error, "Codex")
 
     def ask(self, transcript: str) -> Iterator[tuple]:
         if self.mode == "claude":
