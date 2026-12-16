@@ -234,6 +234,7 @@ class _Voice:
         self.events, self.captions, self.stopped = events, [], threading.Event()
 
     during = None                       # something to do while a line is playing
+    failed = False
 
     def speak(self, text, caption=True, unless=None):
         if unless and unless():

@@ -256,7 +256,7 @@ class Daemon:
         the daemon: without the voice, replies show in the mascot's bubble; a brain that didn't start is
         retried on the first request."""
         t = time.perf_counter()
-        problems = []
+        note, problems = "", []                # a note is for the panel; a problem is told to the user
         if self.speak_enabled:
             from .voice import VoiceModelMissing
             try:
@@ -266,17 +266,22 @@ class Daemon:
                 # runs no setup, so the daemon fetches the new model itself, in the background. Replies show as
                 # text until it's ready.
                 self._start_fetch()
-                problems.append("downloading the voice: replies are text until it's ready")
+                note = "downloading the voice: replies are text until it's ready"
             except Exception as e:  # noqa: BLE001 - run text-only rather than not at all
                 log.error("voice didn't load, replies are text only: %s", e)
-                problems.append(f"voice off ({str(e)[:80]})")
+                problems.append("The voice didn't load, so replies show as text. Run auren doctor to see why.")
         try:
             await asyncio.to_thread(self.brain.warm)
         except Exception as e:  # noqa: BLE001
             log.error("brain didn't start: %s", e)
-            problems.append(f"brain didn't start ({str(e)[:80]})")
+            problems.append(self.brain.explain(e))
         log.info("ready in %.1fs (vocabulary %d terms)", time.perf_counter() - t, len(self.vocab))
-        self.set_state("idle", "; ".join(problems))
+        if problems:
+            why = " ".join(problems)
+            self._notify("Auren", why, "error")
+            self.set_state("error", why)
+        else:
+            self.set_state("idle", note)
 
     async def _load_voice(self) -> None:
         from .voice import Voice
@@ -1096,17 +1101,26 @@ class Daemon:
 
     async def say(self, text: str) -> None:
         if not self.voice_on:
-            self._notify("Auren", text)
-            self.set_state("speaking", text, reply=text, silent=True)
-            await asyncio.sleep(min(8.0, 1.5 + len(text) / 18))    # time to read it in the mascot's bubble
-            if self.state == "speaking":
-                self.idle()
+            await self._show_reply(text)
             return
         self._reply = text
         self.set_state("speaking", "", reply=text)
         finished = await asyncio.to_thread(self.voice.speak, text)
-        if self.state == "speaking":
+        if self.state != "speaking":
+            return
+        if self.voice.failed:              # the reply isn't lost with the sound
+            self._notify("Auren couldn't play that aloud", "Check your sound output.", "error", always=True)
+            await self._show_reply(text)
+        else:
             self.idle("" if finished else "interrupted")
+
+    async def _show_reply(self, text: str) -> None:
+        """A reply that isn't spoken: shown, long enough to read it."""
+        self._notify("Auren", text)
+        self.set_state("speaking", text, reply=text, silent=True)
+        await asyncio.sleep(min(8.0, 1.5 + len(text) / 18))    # time to read it in the mascot's bubble
+        if self.state == "speaking":
+            self.idle()
 
     def _caption(self, sentence: str) -> None:
         """The voice started a new sentence: show it in the mascot's bubble."""

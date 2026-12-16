@@ -213,30 +213,38 @@ class Voice:
         be (it returns False then)."""
         with self._lock:
             self._stop.clear()
+            self.failed = False             # it couldn't be played (not: it was stopped)
             if unless and unless():
                 return False
             self._caption = caption
-            if MAC:
-                from .mac.audio import Player
-                self._player = Player(self.rate)
-            else:
-                self._player = subprocess.Popen(
-                    ["pw-cat", "--playback", "--raw", "--format", "f32", "--channels", "1", "--rate", str(self.rate),
-                     "--media-role", "Assistant", "-"], stdin=subprocess.PIPE, stderr=subprocess.DEVNULL)
             self._timeline = []
-            clock = threading.Thread(target=self._follow, daemon=True)
-            clock.start()
+            clock = None
             try:
+                if MAC:
+                    from .mac.audio import Player
+                    self._player = Player(self.rate)
+                else:
+                    self._player = subprocess.Popen(
+                        ["pw-cat", "--playback", "--raw", "--format", "f32", "--channels", "1", "--rate",
+                         str(self.rate), "--media-role", "Assistant", "-"],
+                        stdin=subprocess.PIPE, stderr=subprocess.DEVNULL)
+                clock = threading.Thread(target=self._follow, daemon=True)
+                clock.start()
                 for i, sentence in enumerate(sentences(text)):
                     if self._stop.is_set():
                         break
                     self._sentence(sentence, gap=self.pause if i else 0.0)
                 self._player.stdin.close()
-                self._player.wait()
-            except (BrokenPipeError, ValueError):
-                pass
+                if self._player.wait() and not self._stop.is_set():
+                    log.error("couldn't speak: the player failed")
+                    self.failed = True
+            except (BrokenPipeError, ValueError) as e:     # the player went away: stopped, or it died
+                if not self._stop.is_set():
+                    log.error("couldn't speak: %s", e)
+                    self.failed = True
             except Exception as e:  # noqa: BLE001 - the model or the player failed: no speech, but no crash
                 log.error("couldn't speak: %s", e)
+                self.failed = not self._stop.is_set()
                 self._stop.set()            # counts as interrupted: the daemon goes back to idle
                 p = self._player
                 for step in (lambda: p.kill(), lambda: p.stdin.close(), lambda: p.wait()):   # nothing left playing
@@ -245,7 +253,8 @@ class Voice:
             finally:
                 self._player = None
                 self._timeline = []
-                clock.join(1)
+                if clock:
+                    clock.join(1)
             return not self._stop.is_set()
 
     def _sentence(self, sentence: str, gap: float) -> None:

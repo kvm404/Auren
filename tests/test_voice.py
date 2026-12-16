@@ -327,9 +327,41 @@ def test_a_failure_while_speaking_stops_the_player_and_counts_as_interrupted(pho
         yield
 
     v.tts.stream = offline
-    assert v.speak("Hello.") is False and killed == [1] and v._player is None
+    assert v.speak("Hello.") is False and killed == [1] and v._player is None and v.failed
     v.tts.stream = _FakePhonon().stream
-    assert v.speak("Hello.") is True                    # the next reply speaks again
+    assert v.speak("Hello.") is True and not v.failed   # the next reply speaks again
+
+
+def test_a_player_that_dies_counts_as_failed_but_a_stop_doesnt(phonon, monkeypatch):
+    from types import SimpleNamespace
+
+    from auren import voice
+    monkeypatch.setattr(voice.subprocess, "Popen", lambda *a, **k: SimpleNamespace(stdin=phonon, wait=lambda: 1))
+    v = voice.Voice()
+    v.speak("Hello.")
+    assert v.failed
+
+    def broken(audio):
+        raise BrokenPipeError
+
+    pipe = SimpleNamespace(write=broken, flush=lambda: None, close=lambda: None)
+    monkeypatch.setattr(voice.subprocess, "Popen", lambda *a, **k: SimpleNamespace(
+        stdin=pipe, wait=lambda: 0, kill=lambda: None))
+    v.speak("Hello.")
+    assert v.failed
+
+    def stopped_then_broken(audio):
+        v.stop()
+        raise BrokenPipeError
+
+    pipe.write = stopped_then_broken
+    assert v.speak("Hello.") is False and not v.failed
+
+    def missing(*args, **kwargs):
+        raise FileNotFoundError("pw-cat")
+
+    monkeypatch.setattr(voice.subprocess, "Popen", missing)
+    assert v.speak("Hello.") is False and v.failed
 
 
 def test_an_interrupted_reply_goes_back_to_idle():
@@ -338,11 +370,31 @@ def test_an_interrupted_reply_goes_back_to_idle():
     from types import SimpleNamespace
 
     states = []
-    d = SimpleNamespace(voice_on=True, voice=SimpleNamespace(speak=lambda text: False), state="idle")
+    d = SimpleNamespace(voice_on=True, voice=SimpleNamespace(speak=lambda text: False, failed=False), state="idle")
     d.set_state = lambda state, detail="", **k: setattr(d, "state", state) or states.append((state, detail))
     d.idle = lambda detail="": d.set_state("idle", detail)
     asyncio.run(daemon.Daemon.say(d, "Hello."))
     assert states == [("speaking", ""), ("idle", "interrupted")]
+
+
+def test_a_reply_that_cant_be_played_is_shown_instead(monkeypatch):
+    import asyncio
+    from types import SimpleNamespace
+
+    states, told, slept = [], [], []
+
+    async def sleep(seconds):
+        slept.append(seconds)
+
+    monkeypatch.setattr(daemon.asyncio, "sleep", sleep)
+    d = SimpleNamespace(voice_on=True, voice=SimpleNamespace(speak=lambda text: True, failed=True), state="idle")
+    d.set_state = lambda state, detail="", **k: setattr(d, "state", state) or states.append((state, detail))
+    d.idle = lambda detail="": d.set_state("idle", detail)
+    d._notify = lambda *a, **k: told.append(a[:2])
+    d._show_reply = lambda text: daemon.Daemon._show_reply(d, text)
+    asyncio.run(daemon.Daemon.say(d, "It's 5 PM."))
+    assert states == [("speaking", ""), ("speaking", "It's 5 PM."), ("idle", "")] and slept
+    assert told[0] == ("Auren couldn't play that aloud", "Check your sound output.")
 
 
 class _FakeVoice:
@@ -845,3 +897,34 @@ def test_a_download_deletes_the_old_model_only_when_it_worked(monkeypatch, tmp_p
     monkeypatch.setattr(voice, "_register", lambda tts, name: True)
     voice.download_model(lambda line: None)
     assert not old.exists()
+
+
+def test_a_brain_that_cant_start_is_said_on_screen(monkeypatch):
+    import asyncio
+
+    d = _starting()
+    d.speak_enabled = False
+
+    def warm():
+        raise RuntimeError("Claude Code isn't installed (no claude command)")
+
+    d.brain.warm = warm
+    d.brain.explain = lambda e: "Claude Code isn't installed. Install it, then ask again."
+    asyncio.run(d.warm_up())
+    assert d.state == "error" and d.detail == "Claude Code isn't installed. Install it, then ask again."
+    assert d.notes == [d.detail]
+
+
+def test_a_voice_that_wont_load_is_said_on_screen(monkeypatch):
+    import asyncio
+
+    from auren import voice
+
+    def broken(**kwargs):
+        raise RuntimeError("bad model file")
+
+    monkeypatch.setattr(voice, "Voice", broken)
+    d = _starting()
+    asyncio.run(d.warm_up())
+    assert d.state == "error" and d.notes == [d.detail]
+    assert d.detail == "The voice didn't load, so replies show as text. Run auren doctor to see why."
