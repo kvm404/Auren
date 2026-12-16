@@ -179,6 +179,8 @@ class Listening:
         self._final = asyncio.Event()     # a final turn arrived after the turn was sent
         self.error: str | None = None        # why it failed, as the user is told
         self.server_error = ""               # the service's own words for it
+        self._broke_listening = False        # it failed before the listen was sent
+        self._cancelled = False
         self.hold = False                    # a held key: only its release sends (no reminder, no send by itself)
 
     async def start(self) -> None:
@@ -209,7 +211,11 @@ class Listening:
     async def _read_mic(self) -> None:
         while chunk := await self.mic.stdout.read(CHUNK):
             await self._heard_chunk(chunk)
-        await self.queue.put(None)
+        if not (self.released_at or self._cancelled):          # nobody stopped it
+            log.warning("the microphone stopped by itself")
+            self._fail("The microphone stopped. Check that it's connected and try again.")
+            self._done.set()      # finish() has nothing to wait for
+        await self.queue.put(None)         # the session still ends properly (_receive ignores what comes back)
 
     async def _read_audio(self) -> None:
         while (chunk := await self.audio.get()) is not None:
@@ -249,7 +255,8 @@ class Listening:
                 sender = asyncio.create_task(send())
                 try:
                     await self._receive(ws)
-                    await sender
+                    if self.released_at:                          # else the sender waits for a mic that's still on
+                        await sender
                 finally:
                     # The stream can end, fail or be cancelled with the sender still waiting on the queue.
                     sender.cancel()
@@ -258,7 +265,8 @@ class Listening:
         except Exception as e:  # noqa: BLE001 - reported to the user, never crashes the daemon
             failed = e
         finally:
-            if failed or (self.server_error and not self._final.is_set()):
+            over = not (self.released_at or self._cancelled or self.error)    # it ended while still listening
+            if failed or (not self._cancelled and (over or self.server_error and not self._final.is_set())):
                 self._stream_failed(failed)
             self._done.set()
 
@@ -267,17 +275,31 @@ class Listening:
         said = self.server_error or (close.reason if close else "")
         log.warning("speech service failed: %s%s", f"{type(error).__name__}: {error}" if error else "session ended",
                     f" (it said: {self.server_error})" if self.server_error else "")
-        self.error = self.error or why_failed(error, said, self.ws is not None)
+        self._fail(why_failed(error, said, self.ws is not None))
+
+    def _fail(self, why: str) -> None:
+        """Something listening needs stopped working. The first reason is the one kept."""
+        if not self.error:
+            self.error, self._broke_listening = why, not self.released_at
+
+    @property
+    def cut_short(self) -> bool:
+        """It failed before all that was said came back, so the text is a part of it at most: never send that."""
+        if self.on_end and self.finals:       # hands-free sends its first finished sentence, and it has that
+            return False
+        return bool(self.error) and (self._broke_listening or bool(self.partial) or not self._final.is_set())
 
     def _note_error(self, msg: dict) -> None:
         if msg.get("type") == "Error" or "error" in msg:
-            self.server_error = str(msg.get("error") or msg)[:200]
+            self.server_error = str(msg.get("error") or msg)
 
     async def _receive(self, ws) -> None:
         """The transcripts, until the service ends the session."""
         async for raw in ws:
             msg = json.loads(raw)
             if msg.get("type") == "Turn":
+                if self.error:            # listening already failed: nothing heard after that counts
+                    continue
                 text = corrected(msg.get("transcript", ""))
                 if msg.get("end_of_turn"):
                     self._unsettle()
@@ -363,14 +385,16 @@ class Listening:
         done, pending = await asyncio.wait(waits, timeout=timeout, return_when=asyncio.FIRST_COMPLETED)
         for t in pending:
             t.cancel()
-        if not done and not self.finals:
+        unfinished = self.partial and not self.on_end          # words on screen whose final never came
+        if not done and (not self.finals or unfinished):
             log.warning("speech service didn't answer within %ss", timeout)
-            self.error = self.error or ("The speech service didn't answer. Please say it again." if self.ws
-                                        else why_failed(None, "", connected=False))
+            self._fail("The speech service didn't answer. Please say it again." if self.ws
+                       else why_failed(None, "", connected=False))
         await self.cancel()
         return " ".join(f for f in self.finals if f).strip()
 
     async def cancel(self) -> None:
+        self._cancelled = True               # what stops from here on was stopped on purpose
         if self.audio is not None:
             self.audio.put_nowait(None)
         if self.mic and self.mic.returncode is None:

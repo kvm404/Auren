@@ -697,6 +697,9 @@ class Daemon:
             if session.held_seconds >= MAX_LISTEN:
                 log.info("listening stopped after %ss", MAX_LISTEN)
                 what = "send"
+            elif session.error and session.held_seconds >= MIN_HOLD:    # the mic or the service failed: say so now
+                log.info("listening stopped: %s", session.error)
+                what = "send"
             elif what == "send":
                 how = "nothing said" if not heard else "auto-send" if self.autosend else "sending by itself"
                 log.info("%s after %.1fs without new words", how, quiet)
@@ -789,10 +792,14 @@ class Daemon:
             self._close(turn)
             return "cancelled"
         heard_in = time.perf_counter() - t
-        if session.error and not text:
-            self._notify("Auren couldn't hear you", session.error, "error")
-            self._close(turn)
-            self.set_state("error", session.error)
+        if session.error and (not text or session.cut_short):
+            if text:
+                log.info("not sent, the rest was lost: %s", text)
+            self._notify("Auren couldn't hear you", session.error, "error", always=bool(self.listening))
+            if not self.listening:               # a newer listen keeps the state
+                self.set_state("error", session.error)
+            # After the state goes out: a phone takes the reason from it, not from its turn ending.
+            asyncio.get_running_loop().call_soon(self._close, turn)
             return "error"
         if not text:
             self._show("Didn't catch that", "unheard")

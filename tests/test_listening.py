@@ -158,7 +158,7 @@ class _Session:
     def __init__(self, d, steps=None, quiet=0.0, words=0):
         self.d, self.steps = d, iter(steps) if steps is not None else None
         self.words, self.held_seconds, self.text, self.quiet = words, 1.0, "open spotify", quiet
-        self.cancelled, self.hold = 0, False
+        self.cancelled, self.hold, self.error = 0, False, None
 
     @property
     def quiet_seconds(self):
@@ -642,3 +642,219 @@ def test_a_microphone_that_cant_be_opened_says_what_to_do(monkeypatch):
     monkeypatch.setattr(ears.asyncio, "create_subprocess_exec", missing)
     with pytest.raises(RuntimeError, match="pw-record, which isn't installed"):
         asyncio.run(ears.Listening([]).start())
+
+
+# --- a listen that failed: ended at once, and a part of what was said is never sent ----------------------------
+
+def _turn(transcript, end=True):
+    return json.dumps({"type": "Turn", "transcript": transcript, "end_of_turn": end})
+
+
+def _serves(*turns, then="drop", before_drop=0.0):
+    """Begin, the turns, then: drop the connection, close it cleanly, or wait for the send and drop or answer."""
+    async def server(ws):
+        await ws.send(json.dumps({"type": "Begin"}))
+        for turn in turns:
+            await ws.send(turn)
+        if then == "close":
+            await ws.close()
+            return
+        if then != "drop":
+            async for message in ws:
+                if isinstance(message, str) and "ForceEndpoint" in message:
+                    break
+        if then == "answer":
+            await ws.send(_turn("delete the old logs but keep this week's"))
+        await asyncio.sleep(before_drop)
+        ws.transport.abort()
+    return server
+
+
+@pytest.mark.parametrize("server", [
+    _serves(_turn("delete the old logs"), _turn("but keep", end=False)),               # dropped while talking
+    _serves(_turn("delete the old logs"), then="drop at send"),                        # ... or before the last final
+    _serves(_turn("delete the old logs"), then="close"),                               # ended by the service
+])
+def test_a_part_of_what_was_said_is_marked_as_cut_short(monkeypatch, server):
+    session, text = _fails(monkeypatch, server)
+    assert text == "delete the old logs" and session.cut_short and session.error
+
+
+def test_a_drop_after_the_final_text_is_harmless(monkeypatch):
+    session, text = _fails(monkeypatch, _serves(then="answer"))
+    assert text == "delete the old logs but keep this week's" and not session.cut_short
+
+
+def test_words_left_unfinished_by_a_silent_service_are_cut_short(monkeypatch):
+    async def server(ws):
+        await ws.send(json.dumps({"type": "Begin"}))
+        await ws.send(_turn("delete the old logs"))
+        await ws.send(_turn("but keep", end=False))
+        await ws.wait_closed()
+
+    session, text = _fails(monkeypatch, server, timeout=0.2)
+    assert session.cut_short and session.error == "The speech service didn't answer. Please say it again."
+
+
+class _DeadMic:
+    """pw-record that exits after one chunk (the device went away)."""
+
+    def __init__(self):
+        self.stdout, self.returncode, self.chunks = self, 1, [b"\0\0" * 1600]
+
+    async def read(self, n):
+        return self.chunks.pop() if self.chunks else b""
+
+
+def test_a_microphone_that_stops_by_itself_is_told(monkeypatch):
+    import websockets
+
+    async def server(ws):
+        await ws.send(json.dumps({"type": "Begin"}))
+        async for message in ws:
+            if isinstance(message, str) and "Terminate" in message:
+                ended.append(True)
+                await ws.send(json.dumps({"type": "Termination"}))
+                break
+
+    async def start(*args, **kwargs):
+        return _DeadMic()
+
+    ended = []
+
+    async def go():
+        async with websockets.serve(server, "127.0.0.1", 0) as srv:
+            monkeypatch.setattr(ears, "URL", f"ws://127.0.0.1:{srv.sockets[0].getsockname()[1]}")
+            monkeypatch.setattr(ears, "secret", lambda name: "key")
+            monkeypatch.setattr(ears, "MAC", False)
+            monkeypatch.setattr(ears.asyncio, "create_subprocess_exec", start)
+            session = ears.Listening([])
+            await session.start()
+            await asyncio.wait_for(session._done.wait(), 3)
+            await asyncio.sleep(0.2)
+            await session.cancel()
+            return session
+
+    session = asyncio.run(go())
+    assert session.error == "The microphone stopped. Check that it's connected and try again." and session.cut_short
+    assert ended == [True]                            # the service heard the session end
+
+
+def test_a_listen_that_is_cancelled_has_not_failed(monkeypatch):
+    import websockets
+
+    async def server(ws):
+        await ws.send(json.dumps({"type": "Begin"}))
+        await ws.wait_closed()
+
+    async def go():
+        async with websockets.serve(server, "127.0.0.1", 0) as srv:
+            monkeypatch.setattr(ears, "URL", f"ws://127.0.0.1:{srv.sockets[0].getsockname()[1]}")
+            monkeypatch.setattr(ears, "secret", lambda name: "key")
+            session = ears.Listening([], audio=asyncio.Queue())
+            await session.start()
+            await asyncio.sleep(0.1)
+            await session.cancel()
+            await asyncio.sleep(0.05)
+            return session
+
+    assert asyncio.run(go()).error is None
+
+
+def test_a_failed_listen_ends_at_once_even_while_the_key_is_held(tmp_path, monkeypatch):
+    monkeypatch.setattr(daemon, "QUIET_TICK", 0.01)
+    monkeypatch.setattr(daemon.notice, "show", lambda *a, **k: None)
+    d = _Harness(tmp_path)
+    d.listening = session = _Session(d, quiet=0.0, words=2)
+    session.hold, session.error = True, "Lost the connection to the speech service. Please say it again."
+    asyncio.run(asyncio.wait_for(d._watch_quiet(session, fresh=False), 1))
+    assert d.released == 1
+
+
+@pytest.mark.parametrize(("cut_short", "sent"), [(True, []), (False, ["open spotify"])])
+def test_only_a_whole_transcript_is_sent(tmp_path, monkeypatch, cut_short, sent):
+    d = _Harness(tmp_path)
+    asked, told = [], []
+
+    async def respond(text, **kwargs):
+        asked.append(text)
+
+    async def finish():
+        return "open spotify"
+
+    monkeypatch.setattr(daemon.Daemon, "_notify", lambda self, *a, **k: told.append(a))
+    d.respond, d._finishing = respond, {}
+    d.listening = session = _Session(d, words=2)
+    session.finish, session.error, session.cut_short = finish, "Lost the connection.", cut_short
+
+    async def go():
+        out = await daemon.Daemon._release(d)
+        await asyncio.sleep(0)
+        return out
+
+    out = asyncio.run(go())
+    assert asked == sent
+    if cut_short:
+        assert out == "error" and d.state == "error" and told[0][1] == "Lost the connection."
+
+
+def test_a_microphone_that_dies_hands_free_sends_nothing(monkeypatch):
+    """The end of the audio would have made the service finish the sentence, and hands-free sends what's final."""
+    import websockets
+
+    async def server(ws):
+        await ws.send(json.dumps({"type": "Begin"}))
+        async for message in ws:
+            if isinstance(message, bytes):                 # what was heard before the mic died, finished
+                await ws.send(_turn("delete the old logs"))
+
+    async def start(*args, **kwargs):
+        return _DeadMic()
+
+    async def go():
+        async with websockets.serve(server, "127.0.0.1", 0) as srv:
+            monkeypatch.setattr(ears, "URL", f"ws://127.0.0.1:{srv.sockets[0].getsockname()[1]}")
+            monkeypatch.setattr(ears, "secret", lambda name: "key")
+            monkeypatch.setattr(ears, "MAC", False)
+            monkeypatch.setattr(ears.asyncio, "create_subprocess_exec", start)
+            ended = []
+            session = ears.Listening([], on_end=lambda: ended.append(True))
+            await session.start()
+            await asyncio.sleep(0.3)
+            text = await asyncio.wait_for(session.finish(), 1)        # known to have failed: no waiting
+            return session, ended, text
+
+    session, ended, text = asyncio.run(go())
+    assert ended == [] and text == "" and session.cut_short and "microphone stopped" in session.error
+
+
+def test_words_after_the_last_final_are_cut_short():
+    session = ears.Listening([])
+    session.error, session.partial = "Lost the connection.", "but keep"
+    session._final.set()
+    assert session.cut_short
+
+
+@pytest.mark.parametrize(("again", "events"), [(False, ["error", "closed"]), (True, ["closed"])])
+def test_a_failed_listen_reports_before_its_turn_ends_and_not_over_a_new_one(tmp_path, monkeypatch, again, events):
+    """A phone names the reason from the state, so it goes out before the turn's end."""
+    d, seen = _Harness(tmp_path), []
+    monkeypatch.setattr(daemon.Daemon, "_notify", lambda self, *a, **k: None)
+    d._close = lambda turn: seen.append("closed")
+    d.set_state = lambda state, detail="", **k: seen.append(state)
+    d._finishing = {}
+    d.listening = session = _Session(d, words=2)
+
+    async def finish():
+        if again:
+            d.listening = _Session(d)                # pressed again while this one was finishing
+        return ""
+
+    session.finish, session.error = finish, "Lost the connection."
+
+    async def go():
+        await daemon.Daemon._release(d)
+        await asyncio.sleep(0)
+
+    asyncio.run(go())
+    assert seen == events
