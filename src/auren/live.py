@@ -69,6 +69,11 @@ _PHRASES = {
     "type_text": "Typing",
     "press_keys": "Pressing {keys}",
     "confirm_action": "Doing it",
+    "spotify_play": "Finding it on Spotify",
+    "send_to_phone": "Sending it to your phone",
+    "browser_setup": "Setting up the browser",
+    "excalidraw_draw": "Drawing it",
+    "excalidraw_read": "Reading the drawing",
 }
 
 
@@ -92,6 +97,8 @@ def describe(tool: str, args: dict | None = None, speech: bool = False) -> tuple
                 phrase = "Opening " + host.removeprefix("www.")
         except ValueError:
             pass
+    if tool == "spotify_play" and args.get("action") in ("now_playing", "status"):
+        phrase = "Checking Spotify"                                      # nothing to find: it is asked what's on
     if tool in ("chat_open", "chat_send"):
         fields["app"] = {"whatsapp": "WhatsApp", "discord": "Discord"}.get(fields.get("app", "").lower(), "chat")
     if fields.get("target", "").removeprefix("e").isdigit():      # "click 7" (an item number from a page read) says nothing

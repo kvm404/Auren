@@ -14,6 +14,13 @@ def test_describe_drops_missing_or_meaningless_arguments():
     assert live.describe("some_new_tool", {}) == ("Working", False)
 
 
+def test_every_tool_has_its_own_words():
+    from auren.tools import TOOLS
+    assert [name for name in TOOLS if name not in live._PHRASES] == []      # else it shows and says "Working"
+    assert live.describe("spotify_play", {"action": "play", "query": "x"})[0] == "Finding it on Spotify"
+    assert live.describe("spotify_play", {"action": "now_playing"})[0] == "Checking Spotify"
+
+
 def test_loudness_scale():
     assert live.loudness(np.zeros(1000)) == 0.0
     quiet = live.loudness(0.005 * np.sin(np.arange(4410)))
