@@ -150,6 +150,28 @@ def test_herdr_command_saves_where_new_agents_go(tmp_path, monkeypatch):
     assert state["herdr"] == "app" and state["herdrs"] == ["app", "cli"]
 
 
+def test_progress_command_saves_it_and_shows_it_in_the_state(tmp_path, monkeypatch):
+    import asyncio
+    import json
+    from types import SimpleNamespace
+
+    _config_in(tmp_path, monkeypatch)
+    monkeypatch.setattr(daemon, "RUNTIME_DIR", tmp_path)
+    monkeypatch.setattr(daemon, "STATE_FILE", tmp_path / "state.json")
+    monkeypatch.setattr(daemon, "installed_backends", lambda: ["cli"])
+    d = _Quiet()
+    assert asyncio.run(d.command("progress maybe")) == "usage: progress on|off|toggle"
+    assert asyncio.run(d.command("progress off")) == "progress off"
+    assert _saved(tmp_path)["progress"] is False and d.refreshed == 1
+    d.brain = _FakeBrain()
+    d.brain.primary = SimpleNamespace(effort="low")
+    d.brain.backup = SimpleNamespace(model="gpt-6.1-sol", effort="low")
+    d.set_state("idle")
+    assert json.loads((tmp_path / "state.json").read_text())["progress"] is False
+    assert asyncio.run(d.command("progress toggle")) == "progress on"
+    assert _saved(tmp_path)["progress"] is True
+
+
 def test_settings_ignore_an_unknown_effort(tmp_path, monkeypatch):
     _config_in(tmp_path, monkeypatch)
     (tmp_path / "config.toml").write_text('[brain]\neffort = "ludicrous"\n')

@@ -12,7 +12,7 @@ import qs.Ui
 //                 pages on the left, the page on the right, and Auren's on/off, restart and log below:
 //                   Home     the live mascot (click it to talk), status, Yes/No when it asks, last exchange, quick switches
 //                   Mascot   Auren or Veyra; speech bubble, sleep animation, voice follows mascot, fade, size
-//                   Voice    spoken replies in English, voice (voiceChoices), speed, volume,
+//                   Voice    spoken replies in English, spoken progress, voice (voiceChoices), speed, volume,
 //                            pause, test; listening: auto-send and its delay
 //                   Brain    auto / Claude / Codex, Claude's effort, how much it asks before risky actions, today's numbers
 //                   Vocabulary  words Auren should listen for
@@ -67,6 +67,8 @@ Panel {
   readonly property string mood: !daemonAlive ? "off" : (st.state || "idle")
   readonly property bool awaiting: mood === "idle" && st.awaiting === true && (st.until || 0) > Date.now() / 1000
   readonly property bool voiceOn: st.voice !== false
+  // Spoken progress: on a request that takes more than a couple of seconds, it says what it is doing.
+  readonly property bool progress: st.progress !== false
   readonly property string brainMode: st.mode || "auto"
   readonly property string effort: st.effort || "low"
   readonly property string codexEffort: st.codexEffort || "low"
@@ -577,6 +579,7 @@ Panel {
   }
   function toggleAuren() { systemctl(root.daemonActive || root.daemonAlive ? "stop" : "start", "auren") }
   function toggleVoice() { ctlRun(["voice", root.voiceOn ? "off" : "on"]) }
+  function toggleProgress() { ctlRun(["progress", root.progress ? "off" : "on"]) }
   function toggleMascot() { systemctl(root.mascotActive ? "stop" : "start", "auren-mascot") }
   function setBrain(mode) { ctlRun(["brain", mode]) }
   function setEffort(level) { if (level !== root.effort) ctlRun(["effort", level]) }
@@ -766,6 +769,7 @@ Panel {
       { n: root.mascotActions.length, act: function(c) { root.runAction(root.mascotActions, c) } }]
     if (page === 2) return [
       { n: 1, act: function() { root.toggleVoice() } },
+      { n: 1, act: function() { root.toggleProgress() } },
       { n: root.voiceChoices.length, act: function(c) { root.setVoiceName(root.voiceChoices[c].value) } },
       { n: 1, adjust: function(dx) { root.nudge("speed", dx) } },
       { n: 1, adjust: function(dx) { root.nudge("volume", dx) } },
@@ -1326,15 +1330,26 @@ Panel {
               spacing: Style.space(12)
               opacity: root.voiceOn ? 1 : 0.5
 
+              Toggle {
+                width: parent.width
+                label: "Spoken progress"
+                description: !root.voiceOn ? "Needs voice replies"
+                             : root.progress ? "Says what it's doing on tasks over 2 s" : "Silent until the answer is ready"
+                checked: root.progress
+                foreground: root.fg; fontFamily: root.font
+                hasCursor: root.has(1)
+                onClicked: root.toggleProgress()
+                onHovered: function(h) { if (h) root.hover(1) }
+              }
               Choice {
                 width: parent.width
                 title: "VOICE"
                 options: root.voiceChoices
                 value: root.voiceName
                 foreground: root.fg; fontFamily: root.font
-                cursorIndex: root.has(1) ? root.cursorCol : -1
+                cursorIndex: root.has(2) ? root.cursorCol : -1
                 onPicked: function(v) { root.setVoiceName(v) }
-                onHoveredIndex: function(i) { root.hover(1, i) }
+                onHoveredIndex: function(i) { root.hover(2, i) }
               }
               SliderRow {
                 id: speedRow
@@ -1345,9 +1360,9 @@ Panel {
                 minimum: root.sliders.speed.min; maximum: root.sliders.speed.max; step: root.sliders.speed.step
                 value: root.ttsValue("speed")
                 foreground: root.fg; fontFamily: root.font
-                hasCursor: root.has(2)
+                hasCursor: root.has(3)
                 onReleased: function(v) { root.setTts("speed", root.round(v, 0.05).toFixed(2)) }
-                onHovered: root.hover(2)
+                onHovered: root.hover(3)
               }
               SliderRow {
                 id: volumeRow
@@ -1358,9 +1373,9 @@ Panel {
                 minimum: root.sliders.volume.min; maximum: root.sliders.volume.max; step: root.sliders.volume.step
                 value: root.ttsValue("volume")
                 foreground: root.fg; fontFamily: root.font
-                hasCursor: root.has(3)
+                hasCursor: root.has(4)
                 onReleased: function(v) { root.setTts("volume", root.round(v, 0.05).toFixed(2)) }
-                onHovered: root.hover(3)
+                onHovered: root.hover(4)
               }
               SliderRow {
                 id: pauseRow
@@ -1371,17 +1386,17 @@ Panel {
                 minimum: root.sliders.pause.min; maximum: root.sliders.pause.max; step: root.sliders.pause.step
                 value: root.ttsValue("pause")
                 foreground: root.fg; fontFamily: root.font
-                hasCursor: root.has(4)
+                hasCursor: root.has(5)
                 onReleased: function(v) { root.setTts("pause", root.round(v, 0.05).toFixed(2)) }
-                onHovered: root.hover(4)
+                onHovered: root.hover(5)
               }
               Choice {
                 width: parent.width
                 options: root.asOptions(root.voiceActions)
                 foreground: root.fg; fontFamily: root.font
-                cursorIndex: root.has(5) ? root.cursorCol : -1
+                cursorIndex: root.has(6) ? root.cursorCol : -1
                 onPicked: function(v, i) { root.runAction(root.voiceActions, i) }
-                onHoveredIndex: function(i) { root.hover(5, i) }
+                onHoveredIndex: function(i) { root.hover(6, i) }
               }
             }
 
@@ -1394,9 +1409,9 @@ Panel {
                                          : "Reminds you to press Super+A after 3 s of quiet; sends after 12 s"
               checked: root.autosend
               foreground: root.fg; fontFamily: root.font
-              hasCursor: root.has(6)
+              hasCursor: root.has(7)
               onClicked: root.toggleAutosend()
-              onHovered: function(h) { if (h) root.hover(6) }
+              onHovered: function(h) { if (h) root.hover(7) }
             }
             Choice {
               width: parent.width
@@ -1405,9 +1420,9 @@ Panel {
               options: root.autosendDelays
               value: String(root.autosendAfter)
               foreground: root.fg; fontFamily: root.font
-              cursorIndex: root.has(7) ? root.cursorCol : -1
+              cursorIndex: root.has(8) ? root.cursorCol : -1
               onPicked: function(v) { root.setAutosendAfter(v) }
-              onHoveredIndex: function(i) { root.hover(7, i) }
+              onHoveredIndex: function(i) { root.hover(8, i) }
             }
           }
 

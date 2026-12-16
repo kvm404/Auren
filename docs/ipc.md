@@ -45,6 +45,7 @@ Always present:
 | `tts` | `{speed, volume, pause}` |
 | `safety` | Approval level: `ask`, `task`, `free` or `never` ([safety.md](safety.md#approval-levels)) |
 | `autosend`, `autosendAfter` | Auto-send on, and its delay in seconds ([daemon.md](daemon.md)) |
+| `progress` | Spoken progress on: it says what it is doing while a request takes a while |
 | `origin` | Who owns the turn now: `desk`, `phone`, or `null` when nobody does ([phone.md](phone.md#how-a-phone-turn-works)) |
 | `herdr` | Where new coding agents and commands go: `auto`, `app` (the Herdr app) or `cli` (herdr) ([hands.md](hands.md#the-herdr-app)) |
 | `herdrs` | Which of them are installed: `app`, `cli`, both or neither. The panel offers the `herdr` choice only when both are |
@@ -84,6 +85,7 @@ while Auren thinks or works stops the answer as always; `cancel` stops it at any
 | `codex-effort minimal\|low\|medium\|high\|xhigh` | Codex's effort (from its next answer) |
 | `safety ask\|task\|free\|never` | How much Auren asks before risky actions (saved in `config.toml`) |
 | `herdr auto\|app\|cli` | Where new coding agents and commands go, when both the Herdr app and herdr are installed (saved in `config.toml`) |
+| `progress on\|off\|toggle` | Say what it is doing while a request takes a while (saved in `config.toml`) |
 | `autosend on\|off\|toggle` / `autosend after N` | Send by itself when you stop talking, and after how many seconds (1 to 15; saved in `config.toml`) |
 | `yes` / `no` | Answer the question(s) it is waiting on (the bubble's and the panel's buttons send these; bind them to keys if you like). The reply says how many were approved or dropped, or that nothing is waiting |
 | `status` | JSON: state, brain, mode, effort, voice, safety |

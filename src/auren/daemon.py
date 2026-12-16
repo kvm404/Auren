@@ -18,6 +18,7 @@
     auren-ctl safety ask|task|free|never    # how much it asks before risky actions (saved in config.toml)
     auren-ctl autosend on|off|toggle  # send by itself when you stop talking (off: remind you to press Super+A)
     auren-ctl autosend after 5        # seconds without new words before auto-send sends (1 to 15)
+    auren-ctl progress on|off|toggle  # say what it is doing while a request takes a while
     auren-ctl yes | no                # answer the question(s) it is waiting on (the bubble's buttons do this)
     auren-ctl reload                  # re-read config.toml and the vocabulary (auren config and auren vocab send this)
 
@@ -150,7 +151,8 @@ class Daemon:
                                    "voiceName": self.voice.name if self.voice else self.settings["voiceName"],
                                    "voices": list(VOICES),
                                    "tts": tuning(self.settings), "autosend": self.autosend,
-                                   "autosendAfter": self.autosend_after, "origin": self._origin(),
+                                   "autosendAfter": self.autosend_after, "progress": self.progress,
+                                   "origin": self._origin(),
                                    "herdr": self.settings.get("herdr", "auto"), "herdrs": installed_backends(), **extra}))
         tmp.replace(STATE_FILE)
         if self.phone:
@@ -177,6 +179,10 @@ class Daemon:
         return float(self.settings.get("autosendAfter", 5))
 
     @property
+    def progress(self) -> bool:
+        return bool(self.settings.get("progress", True))
+
+    @property
     def voice_on(self) -> bool:
         return bool(self.voice and self.speak_enabled and self.settings["voice"])
 
@@ -185,8 +191,8 @@ class Daemon:
         try:
             extra = {k: v for k, v in json.loads(STATE_FILE.read_text()).items()
                      if k not in ("state", "detail", "since", "pid", "brain", "mode", "effort", "codexModel", "codexEffort",
-                                  "voice", "voiceName", "voices", "tts", "safety", "autosend", "autosendAfter", "origin",
-                                  "herdr", "herdrs")}
+                                  "voice", "voiceName", "voices", "tts", "safety", "autosend", "autosendAfter", "progress",
+                                  "origin", "herdr", "herdrs")}
         except (OSError, json.JSONDecodeError):
             extra = {}
         self.set_state(self.state, self.detail, **extra)
@@ -421,6 +427,13 @@ class Daemon:
             return "safety " + level
         if cmd == "autosend":
             return self._autosend(arg.split())
+        if cmd == "progress":
+            word = arg.strip()
+            if word not in ("on", "off", "toggle"):
+                return "usage: progress on|off|toggle"
+            self._save({"progress": not self.progress if word == "toggle" else word == "on"})
+            self._refresh_state()
+            return "progress " + ("on" if self.progress else "off")
         if cmd == "herdr":
             use = arg.strip()
             if use not in HERDR_USES:
@@ -1069,11 +1082,12 @@ class Daemon:
 
     def _progress(self, turn: Turn | None) -> Progress | None:
         """The spoken progress of a request, if its answer is spoken here (the phone reads text) and it's on."""
-        if not self.voice_on or not self.settings.get("progress", True) or (turn and turn.origin == "phone"):
+        if not self.voice_on or not self.progress or (turn and turn.origin == "phone"):
             return None
 
-        def suppressed() -> bool:          # never over the user, after a stop or the end of the request, or with the voice off
-            return not self.voice_on or bool(self.listening) or self.tools.cancelled(SESSION) or lane.closed
+        def suppressed() -> bool:  # never over the user, after a stop or the request's end, or once it or the voice is off
+            return (not self.voice_on or not self.progress or bool(self.listening) or self.tools.cancelled(SESSION)
+                    or lane.closed)
 
         lane = Progress(lambda line: not suppressed() and self.voice.speak(line, caption=False, unless=suppressed))
         return lane

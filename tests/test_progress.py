@@ -274,7 +274,8 @@ class _Steps:
         yield ("say", self.reply)
 
 
-def _think(tmp_path, brain, monkeypatch, progress=True, turn=None, voice=True, spoke=None, stop_during_a_line=False):
+def _think(tmp_path, brain, monkeypatch, progress=True, turn=None, voice=True, spoke=None, stop_during_a_line=False,
+           during=None):
     monkeypatch.setattr(daemon, "Progress", partial(Progress, first=0.1, gap=0.15))
     events = []
 
@@ -286,6 +287,8 @@ def _think(tmp_path, brain, monkeypatch, progress=True, turn=None, voice=True, s
         d.speak_enabled, d.voice, d._earlier = True, _Voice(events) if voice else None, ()
         if voice and spoke:
             d.voice.during = spoke.set
+        if during:                              # something done to the daemon while a line plays
+            d.voice.during = lambda: during(d)
         d.level = SimpleNamespace(set=lambda value: None)
         if voice and stop_during_a_line:        # Stop (the real one) comes while the first line plays
             d.voice.during = lambda: asyncio.run_coroutine_threadsafe(d.cancel(), d.loop).result(5)
@@ -322,6 +325,13 @@ def test_it_can_be_turned_off(tmp_path, monkeypatch):
     brain = _Steps([(0.3, "launch_app", {"app": "Spotify"}), (0.3, "chat_send", {"to": "Sam"})])
     d, events = _think(tmp_path, brain, monkeypatch, progress=False)
     assert events == ["REPLY: Sent it to Sam."]
+
+
+def test_switching_it_off_while_a_request_works_stops_the_talk(tmp_path, monkeypatch):
+    brain = _Steps([(0.3, "launch_app", {"app": "Spotify"}), (0.4, "chat_send", {"app": "whatsapp", "to": "Sam"}),
+                    (0.3, "browser_read", {})])
+    d, events = _think(tmp_path, brain, monkeypatch, during=lambda d: d.settings.update(progress=False))
+    assert events == ["Opening Spotify.", "REPLY: Sent it to Sam."]
 
 
 def test_without_a_voice_nothing_is_said_either(tmp_path, monkeypatch):
