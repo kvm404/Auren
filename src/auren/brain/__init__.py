@@ -36,7 +36,9 @@ from . import prompt
 log = logging.getLogger("auren")
 MAX_CONTEXT = 80_000            # tokens; then start a fresh conversation (under Haiku 5.5's 100k cheap-input tier)
 INTERRUPT_GRACE = 5.0           # seconds for Claude Code to stop by itself before its process is killed
-LIMIT_WORDS = ("usage limit", "rate limit", "limit reached", "out of usage", "quota")
+# The last one is Claude Code's own wording: "You've hit your weekly limit", "reached your Fable 5 limit".
+LIMIT = re.compile(r"usage limit|rate limit|limit reached|out of usage|quota|(?:hit|reached) your [\w .]{0,30}limit",
+                   re.I)
 
 
 def speakable(text: str) -> str:
@@ -236,7 +238,7 @@ class ClaudeBrain:
                     raise Interrupted("cancelled")
                 if ev.get("is_error"):
                     err = str(ev.get("result") or ev.get("errors") or "")
-                    if any(w in err.lower() for w in LIMIT_WORDS):
+                    if LIMIT.search(err):
                         raise UsageLimit(err[:300])
                     raise BrainError(err[:300])
                 text = speakable(said[-1] if said else (ev.get("result") or "").strip())
@@ -332,7 +334,7 @@ class CodexBrain:
                         yield ("result", item.get("tool"), text or str(item.get("error") or ""))
                 if ev.get("type") in ("error", "turn.failed"):
                     err = json.dumps(ev)[:300]
-                    if any(w in err.lower() for w in LIMIT_WORDS):
+                    if LIMIT.search(err):
                         raise UsageLimit(err)
             proc.wait()
             if self._interrupted:

@@ -268,3 +268,17 @@ def test_the_brain_folder_is_made_private(monkeypatch, tmp_path):
     monkeypatch.setattr(config.os, "getuid", lambda: 12345)       # someone else made it first
     with pytest.raises(RuntimeError, match="isn't a folder of yours"):
         config._private(loose)
+
+
+@pytest.mark.parametrize(("said", "limit"), [
+    ("You've hit your weekly limit · resets 11:30pm (Asia/Kolkata)", True),
+    ("You've hit your session limit · resets 4pm", True),
+    ("You've hit your Opus limit", True),
+    ("You've hit your monthly spend limit", True),
+    ("You've reached your Fable 5 limit", True),
+    ("Claude AI usage limit reached", True),
+    ("Failed to authenticate: OAuth session expired and could not be refreshed", False),
+    ("the request hit a time limit", False),
+])
+def test_what_counts_as_a_usage_limit(said, limit):
+    assert bool(b.LIMIT.search(said)) is limit
