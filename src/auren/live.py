@@ -99,6 +99,8 @@ def describe(tool: str, args: dict | None = None, speech: bool = False) -> tuple
             pass
     if tool == "spotify_play" and args.get("action") in ("now_playing", "status"):
         phrase = "Checking Spotify"                                      # nothing to find: it is asked what's on
+    elif tool == "spotify_play" and args.get("action") == "open":
+        phrase = "Opening it in Spotify"                                 # a link: nothing is searched for
     if tool in ("chat_open", "chat_send"):
         fields["app"] = {"whatsapp": "WhatsApp", "discord": "Discord"}.get(fields.get("app", "").lower(), "chat")
     if fields.get("target", "").removeprefix("e").isdigit():      # "click 7" (an item number from a page read) says nothing

@@ -69,6 +69,7 @@ from .voice import TUNING, VOICES, tuning
 SESSION = "daemon"          # the daemon's tool session (an `auren chat` has its own)
 log = logging.getLogger("auren")
 MIN_HOLD = 0.35          # shorter key taps are ignored
+OVERTAKEN = 0.25         # a `start` this soon after an unmatched `stop` is the same key press, arriving late
 MAX_LISTEN = 120         # seconds; listening stops by itself (the speech service bills per second)
 # When the user stops talking (no new words; see ears.Listening.quiet_seconds). With auto-send off, it reminds
 # them to press the key, then sends by itself; nothing said at all ends the listen the same way.
@@ -118,6 +119,11 @@ class Daemon:
     _quiet_watch: asyncio.Task | None = None   # the current listen's _watch_quiet (kept: the loop holds tasks weakly)
     _voice_task: asyncio.Task | None = None    # _fetch_voice, while the voice is missing (one at a time)
     _voice_wake: asyncio.Event | None = None   # set by voice-load: try the cache now, not after the wait
+
+    # What the running request shows while its brain or tools work (state, detail, extra), else None. A listen can
+    # cover it in state.json, so Stop looks here, and it is shown again when the listen ends.
+    _working: tuple[str, str, dict] | None = None
+    _let_go = float("-inf")                 # when `stop` last found nothing to send
 
     def __init__(self, speak: bool = True):
         self.settings = load_settings()
@@ -351,8 +357,12 @@ class Daemon:
         if cmd in ("listen", "listen-fresh"):
             return await (self.release() if self.listening else self.press(cmd == "listen-fresh", hands_free=True))
         if cmd == "start":
+            if time.monotonic() - self._let_go < OVERTAKEN:      # its release got here first: the mic would stay open
+                return "already released"
             return await self.press(hold=True)
         if cmd == "stop":
+            if not self.listening:
+                self._let_go = time.monotonic()
             if self.listening and not self.listening.hold:
                 return "not holding"                 # a listen the toggle key started isn't the hold key's to send
             return await self.release()
@@ -747,6 +757,13 @@ class Daemon:
                            "tools": [], "brain": self._brain_name()})
 
     async def release(self) -> str:
+        result = await self._release()
+        if self._working and not self.listening:      # that listen covered a request that is still working
+            state, detail, extra = self._working
+            self.set_state(state, detail, **extra)
+        return result
+
+    async def _release(self) -> str:
         session, self.listening = self.listening, None
         if session is None:
             return "not listening"
@@ -793,7 +810,7 @@ class Daemon:
             if hearing:
                 self._close(hearing)            # an answer in progress closes its own turn when it ends
         self.level.set(0)
-        if self.state in ("thinking", "working"):     # an answer in progress: stop the brain and its tools
+        if self.state in ("thinking", "working") or self._working:     # an answer in progress: stop brain and tools
             self.tools.cancel(SESSION)
             if self.voice:
                 self.voice.stop()          # a line being said stops now, not after the brain has
@@ -879,7 +896,8 @@ class Daemon:
             return
         self.set_state("working", "Doing it", transcript=said)
         self._show("Doing it", "auren", always=True)
-        outcomes = await asyncio.to_thread(self.tools.answer, SESSION, True, tokens)
+        outcomes = await self._work(("working", "Doing it", {"transcript": said}),
+                                    self.tools.answer, SESSION, True, tokens)
         if self.tools.cancelled(SESSION):             # stopped meanwhile: what was running finished, nothing more
             self._earlier += ("The user said yes and then stopped you; some of it may have run.",)
             self._history({"at": time.time(), "source": source, "transcript": said, "reply": "(cancelled)",
@@ -904,7 +922,7 @@ class Daemon:
         self.set_state("working", doing, tool=fast.tool, transcript=text)
         if kind := notice_kind(fast.tool):
             self._show(doing, kind, always=True)
-        result = await asyncio.to_thread(self._run_quick, fast)
+        result = await self._work(("working", doing, {"tool": fast.tool, "transcript": text}), self._run_quick, fast)
         if self.tools.cancelled(SESSION):                   # stopped meanwhile: what was running finished, nothing more
             self._earlier += (f"The user said {text!r} and then stopped you; it may have been done.",)
             self._history({"at": time.time(), "source": source, "transcript": text, "reply": "(cancelled)",
@@ -978,7 +996,9 @@ class Daemon:
             # Checked on the loop, where cancel() runs: once stopped, events still in the stream
             # mustn't bring back "working" over idle, or over a new listen.
             if not self.tools.cancelled(SESSION):
-                self.set_state(state, detail, **extra)
+                self._working = (state, detail, extra)
+                if not self.listening:           # the user is talking: that stays shown until they're done
+                    self.set_state(state, detail, **extra)
 
         def run() -> str:
             said = ""
@@ -1004,12 +1024,12 @@ class Daemon:
             finally:
                 if spoken:
                     spoken.done()              # what isn't said yet is dropped; a line being said ends first
-            if spoken and self.tools.cancelled(SESSION):
-                raise Interrupted("cancelled")  # Stop came while a line was playing: the answer is no longer wanted
+                    if self.tools.cancelled(SESSION):     # Stop came while a line was playing: no reply, and no error
+                        raise Interrupted("cancelled")
             return said
 
         try:
-            reply = await asyncio.to_thread(run)
+            reply = await self._work(("thinking", text, {"transcript": text}), run)
         except Interrupted:
             self._earlier = earlier + self._earlier        # the brain never got them
             log.info("cancelled while %s", "working" if tools else "thinking")
@@ -1037,6 +1057,14 @@ class Daemon:
             if turn and turn.origin == "phone" and self.phone:
                 self.phone.reply(turn, "")
             self.idle()
+
+    async def _work(self, showing: tuple[str, str, dict], fn, *args):
+        """A request's slow part, in a thread. `showing` is what the state says for it until it says otherwise."""
+        self._working = showing
+        try:
+            return await asyncio.to_thread(fn, *args)
+        finally:
+            self._working = None
 
     async def _say(self, text: str, turn: Turn | None) -> None:
         """The reply to a turn: a phone's is shown on the phone as text (it may read it out itself), not spoken here."""

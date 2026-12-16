@@ -19,6 +19,7 @@ def test_every_tool_has_its_own_words():
     assert [name for name in TOOLS if name not in live._PHRASES] == []      # else it shows and says "Working"
     assert live.describe("spotify_play", {"action": "play", "query": "x"})[0] == "Finding it on Spotify"
     assert live.describe("spotify_play", {"action": "now_playing"})[0] == "Checking Spotify"
+    assert live.describe("spotify_play", {"action": "open", "query": "spotify:playlist:1"})[0] == "Opening it in Spotify"
 
 
 def test_loudness_scale():

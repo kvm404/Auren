@@ -37,7 +37,7 @@ Paths follow the XDG base directories. These defaults apply unless you override 
 | Path | Stored data |
 |---|---|
 | `~/.config/auren/` | API key file, settings, vocabulary, instructions, routines, and UI preferences |
-| `~/.local/state/auren/history.jsonl` | Transcripts, replies, tool names, timings, and brain used |
+| `~/.local/state/auren/history.jsonl` | Transcripts, replies, tool names, timings, brain used, and the spoken progress lines (which can name a person, app, or website) |
 | `~/.local/state/auren/daemon.log` | Activity, failures, questions, and diagnostic details |
 | `~/.local/state/auren/jobs/` | Shell job output |
 | `~/.local/state/auren/herdr-jobs.json` | Jobs Auren created in herdr |

@@ -10,7 +10,7 @@ import pytest
 from test_answers import SESSION, _Harness
 
 from auren import daemon, live
-from auren.brain import Interrupted
+from auren.brain import BrainError, Interrupted
 from auren.progress import Progress
 
 # --- the lane itself (small times: the real ones are 2 s, 6 s and 3 lines) --------------------------------
@@ -389,3 +389,95 @@ def test_nothing_is_said_over_the_user_talking(tmp_path, monkeypatch):
 
     asyncio.run(go())
     assert events == []
+
+
+def test_a_stop_while_a_line_plays_drops_an_error_reply_too(tmp_path, monkeypatch):
+    brain = _Steps([(0.3, "launch_app", {"app": "Spotify"}), (0.2, "browser_read", {})], fail=BrainError("boom"))
+    d, events = _think(tmp_path, brain, monkeypatch, stop_during_a_line=True)
+    assert events == ["Opening Spotify."] and d.history[-1]["reply"] == "(cancelled)"
+
+
+def test_a_line_that_wasnt_said_doesnt_make_the_one_before_it_new_again():
+    said = []
+    p = Progress(lambda line: line != "Messaging Sam." and (said.append(line) or True), first=0, gap=0.05)
+    for line in ("Opening Spotify.", "Messaging Sam.", "Opening Spotify."):
+        p.note(line)
+        time.sleep(0.1)
+    p.done()
+    assert said == ["Opening Spotify."]
+
+
+# --- a listen over a request that is still working (hold to talk) ------------------------------------------
+
+class _Slow:
+    """A brain that opens an app, reads a page when told to, and works on until it is interrupted."""
+
+    mode, using_backup = "auto", False
+
+    def __init__(self):
+        self.step, self.stopped, self.finish = threading.Event(), threading.Event(), threading.Event()
+
+    def interrupt(self):
+        self.stopped.set()
+        self.finish.set()
+
+    def ask(self, text):
+        yield ("tool", "launch_app", {"app": "Spotify"})
+        self.step.wait(2)
+        yield ("tool", "browser_read", {})
+        self.finish.wait(2)
+        if self.stopped.is_set():
+            raise Interrupted("cancelled")
+        yield ("say", "Done.")
+
+
+def _tap():
+    """A talk key held too briefly to be a request."""
+    async def cancel():
+        pass
+    return SimpleNamespace(hold=True, held_seconds=0.1, cancel=cancel)
+
+
+async def _working(tmp_path, brain):
+    """A request that has made its first tool call and is still working."""
+    d = _Harness(tmp_path)
+    d.busy, d.loop = asyncio.Lock(), asyncio.get_running_loop()
+    d.tools.new_turn(SESSION)
+    d.speak_enabled, d._earlier, d.brain = True, (), brain
+    d.level = SimpleNamespace(set=lambda value: None)
+    request = asyncio.create_task(d._think("send hello to Sam", "voice"))
+    await asyncio.sleep(0.2)
+    return d, request
+
+
+def test_a_listen_over_a_working_request_stays_shown_and_then_gives_way_to_it(tmp_path):
+    async def go():
+        brain = _Slow()
+        d, request = await _working(tmp_path, brain)
+        d.listening = _tap()
+        d.set_state("listening")
+        brain.step.set()                              # a tool call while the key is held...
+        await asyncio.sleep(0.1)
+        assert d.state == "listening"                 # ...doesn't cover the listen
+        assert await d.release() == "too short"
+        assert d.shown[-1][:2] == ("working", "Reading the page")
+        brain.finish.set()
+        await request
+        assert d.said == ["Done."] and d._working is None
+
+    asyncio.run(go())
+
+
+def test_stop_reaches_a_request_that_a_listen_covers(tmp_path):
+    async def go():
+        brain = _Slow()
+        d, request = await _working(tmp_path, brain)
+        d.listening = _tap()
+        d.set_state("listening")
+        brain.step.set()
+        await d.cancel()
+        assert brain.stopped.is_set()
+        await request
+        assert d.history[-1]["reply"] == "(cancelled)" and d.said == []
+
+    asyncio.run(go())

@@ -112,7 +112,7 @@ class Progress:
             if said is False:
                 self._count -= 1                # it wasn't said: it doesn't use up one of the lines...
                 if self._last == line:
-                    self._last = None           # ...and the same words can still be said later
+                    self._last = self.lines[-1] if self.lines else None      # ...and can still be said later
             else:
                 self.lines.append(line)
 

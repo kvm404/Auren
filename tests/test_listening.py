@@ -409,6 +409,19 @@ def test_the_release_of_the_hold_key_doesnt_send_a_listen_the_toggle_key_started
     asyncio.run(go())
 
 
+def test_a_release_that_overtakes_its_press_leaves_no_mic_open(tmp_path):
+    """start and stop are two processes: on a release just as the hold registers, stop can arrive first."""
+    async def go():
+        d = _Harness(tmp_path)
+        await d.command("stop")                        # nothing to send yet
+        assert await d.command("start") == "already released"
+        assert d.pressed == 0 and d.listening is None
+        d._let_go -= 1                                 # a press a moment later is a new one
+        assert await d.command("start") == "listening" and d.pressed == 1
+
+    asyncio.run(go())
+
+
 class _Mic:
     """A Listening whose mic takes a while to start."""
 

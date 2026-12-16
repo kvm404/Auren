@@ -78,7 +78,8 @@ o.bind_hold("CTRL + Control_R", "Auren: talk (hold)", "~/.local/share/auren/bin/
 ```
 
 Listening starts once Right Ctrl has been held on its own for the key repeat delay (`input.repeat_delay`), and
-another key pressed before then cancels it, so Right Ctrl shortcuts still work.
+another key pressed before then cancels it, so Right Ctrl shortcuts still work. Speak once the mascot shows it is
+listening: a release within 0.35 s of that counts as a tap, and nothing is sent.
 
 A key with no other job can do without the three options and start at once. For a Copilot key, unbind
 Omarchy's menu from it (`hl.unbind("SUPER + SHIFT + code:201")`) and bind `SUPER + SHIFT + code:201`.
