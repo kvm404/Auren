@@ -46,6 +46,21 @@ def test_verdicts(fake):
     assert not fake.allows([("user", "broken")], _send("broken"))     # an error result
 
 
+def test_a_tag_needs_the_users_own_word_for_it(fake):
+    action = _send("Sam hi") + f". {judge.TAGS} Sam (shown there as @name), who will be notified"
+    assert not fake.allows([("user", "send hi to the general channel")], action)          # whatever the model reads
+    assert not fake.allows([("user", "send hi to general"), ("auren", "Shall I tag Sam?")], action)
+
+
+@pytest.mark.parametrize("asked, tagged, allowed", [
+    (True, True, True), (None, False, True), (None, True, False), (False, True, False), (False, False, False),
+])
+def test_an_unasked_tag_is_never_let_through(asked, tagged, allowed):
+    answer = {"kind": "chat", "to_said": "Priya", "to_shown": "Priya", "same_text": True, "told_to_send": True,
+              "tags_asked": asked, "verdict": "ALLOW"}
+    assert bool(judge._allowed(answer, tagged=tagged)) == allowed
+
+
 def test_a_yes_to_what_auren_asked_allows_that(fake):
     asked = [("user", "ask me before you send it"), ("auren", "Send 'see you at 6' to the family group?"),
              ("user", "yes")]

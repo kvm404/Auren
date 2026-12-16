@@ -2190,8 +2190,9 @@ def test_the_judge_is_told_the_tags_are_real(world, rt):
     server(world)
     say(rt, "@[mira] and @[sam] dinner?")
     [(_, action)] = rt.judge.calls
-    assert "@Mira and @Sam dinner?" in action
-    assert action.endswith("Its @names are real tags: Mira and Sam will be notified")
+    assert "“Mira and Sam dinner?”" in action
+    assert action.endswith("It tags Mira and Sam: that name in the text is the tag, which notifies them, "
+                           "and isn't a word of the message")
 
 
 def refused(world, page, out, *words):

@@ -1208,6 +1208,11 @@ class Message:
         return tags.shown(self.parts)
 
     @property
+    def plain(self) -> str:
+        """With names for tags, for the judge: it is told who is tagged apart."""
+        return "".join(p if isinstance(p, str) else p.name for p in self.parts)
+
+    @property
     def tagged(self) -> str:
         """Who it tags, for the user: "Sam and Mira"."""
         people = list(dict.fromkeys((t.name, t.username) for t in self.parts[1::2]))

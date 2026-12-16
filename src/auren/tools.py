@@ -42,7 +42,7 @@ from pathlib import Path
 from typing import Any
 
 from . import integrations, safety
-from .brain.judge import Judge, mentions_self
+from .brain.judge import TAGS, Judge, mentions_self
 from .hands import abu, chat, desktop, excalidraw, herdr, screen, shell, spotify, web
 from .integrations import active, hidden_tools
 from .profile import Profile
@@ -1101,9 +1101,10 @@ def chat_send(app: str, to: str, text: str, server: str = "", replace_draft: boo
     # Another chat is never given that wording: if its name could pass for it ("yourself"), the user is asked.
     box, how = (("Message yourself", "by pressing Enter, in the user's own chat with themselves") if c.own
                 else (c.box, "by pressing Enter"))
-    message = "" if not c.own and mentions_self(c.name) else _message(msg.shown, box, {"title": c.page.title, "url": c.url}, how)
+    message = "" if not c.own and mentions_self(c.name) else _message(msg.plain, box, {"title": c.page.title, "url": c.url}, how)
     if message and msg.tagged:
-        message += f". Its @names are real tags: {msg.tagged} will be notified"
+        message += (f". {TAGS} {msg.tagged}: that name in the text is the tag, which notifies them, "
+                    "and isn't a word of the message")
 
     def run() -> str:
         out = chat.send(c, msg, replace_draft, checked.pop() if checked else None, not_stopped)
