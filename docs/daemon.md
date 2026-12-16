@@ -68,14 +68,20 @@ auren-ctl yes                       # answer what it is asking (no: drop it)
 
 Super+A toggles. For a key you would rather hold, bind its press to `auren-ctl start` and its release to
 `auren-ctl stop`. Omarchy's `o.bind_hold` does both halves (and still sends the release when other keys were
-pressed during the hold). In `~/.config/hypr/bindings.lua`, for a Copilot key (it sends Super+Shift+XF86Assistant,
-keycode 201, which Omarchy's menu uses until it is unbound):
+pressed during the hold). Right Ctrl suits this: most keyboards have it and Omarchy leaves it unbound. In
+`~/.config/hypr/bindings.lua`:
 
 ```lua
-hl.unbind("SUPER + SHIFT + code:201")
-o.bind_hold("SUPER + SHIFT + code:201", "Auren: talk (hold)", "~/.local/share/auren/bin/auren-ctl start",
-            "Auren: send (release)", "~/.local/share/auren/bin/auren-ctl stop")
+o.bind_hold("CTRL + Control_R", "Auren: talk (hold)", "~/.local/share/auren/bin/auren-ctl start",
+            "Auren: send (release)", "~/.local/share/auren/bin/auren-ctl stop",
+            { long_press = true, non_consuming = true, ignore_mods = true })
 ```
+
+Listening starts once Right Ctrl has been held on its own for the key repeat delay (`input.repeat_delay`), and
+another key pressed before then cancels it, so Right Ctrl shortcuts still work.
+
+A key with no other job can do without the three options and start at once. For a Copilot key, unbind
+Omarchy's menu from it (`hl.unbind("SUPER + SHIFT + code:201")`) and bind `SUPER + SHIFT + code:201`.
 
 The other keys (Super+A, Super+Shift+A) keep working as before.
 
