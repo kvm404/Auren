@@ -481,3 +481,48 @@ def test_stop_reaches_a_request_that_a_listen_covers(tmp_path):
         assert d.history[-1]["reply"] == "(cancelled)" and d.said == []
 
     asyncio.run(go())
+
+
+def test_stop_drops_a_reply_that_is_waiting_for_the_talk_key(tmp_path):
+    async def go():
+        d = _Harness(tmp_path)
+        d.level = SimpleNamespace(set=lambda value: None)
+        d.voice, d.listening = None, _tap()
+        d.set_state("listening")
+        reply = asyncio.create_task(d._say("Done.", None))
+        await asyncio.sleep(0.05)
+        await d.cancel()
+        await reply
+        assert d.said == []
+
+    asyncio.run(go())
+
+
+class _Sending:
+    """A listen whose key was let go: its final transcript comes when `arrived` is set."""
+
+    hold, held_seconds, error = True, 1.0, None
+
+    def __init__(self):
+        self.arrived = asyncio.Event()
+
+    async def finish(self):
+        await self.arrived.wait()
+        return "open youtube"
+
+
+def test_a_stop_while_a_release_is_sending_doesnt_show_the_work_again(tmp_path):
+    async def go():
+        brain = _Slow()
+        d, request = await _working(tmp_path, brain)
+        sending = d.listening = _Sending()
+        release = asyncio.create_task(d.release())
+        await asyncio.sleep(0.05)
+        await d.cancel()
+        sending.arrived.set()
+        assert await release == "cancelled"           # the request is still winding down
+        assert d.shown[-1][:2] == ("idle", "cancelled")
+        brain.step.set()
+        await request
+
+    asyncio.run(go())

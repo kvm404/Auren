@@ -416,8 +416,11 @@ def test_a_release_that_overtakes_its_press_leaves_no_mic_open(tmp_path):
         await d.command("stop")                        # nothing to send yet
         assert await d.command("start") == "already released"
         assert d.pressed == 0 and d.listening is None
-        d._let_go -= 1                                 # a press a moment later is a new one
-        assert await d.command("start") == "listening" and d.pressed == 1
+        assert await d.command("start") == "listening" and d.pressed == 1      # held again at once: a new one
+        d.listening = None
+        await d.command("stop")
+        d._let_go -= 1                                 # and an old `stop` holds nothing back
+        assert await d.command("start") == "listening" and d.pressed == 2
 
     asyncio.run(go())
 

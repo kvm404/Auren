@@ -124,6 +124,7 @@ class Daemon:
     # cover it in state.json, so Stop looks here, and it is shown again when the listen ends.
     _working: tuple[str, str, dict] | None = None
     _let_go = float("-inf")                 # when `stop` last found nothing to send
+    _stops = 0                              # Stops so far: one drops a reply that is waiting for the talk key
 
     def __init__(self, speak: bool = True):
         self.settings = load_settings()
@@ -358,6 +359,7 @@ class Daemon:
             return await (self.release() if self.listening else self.press(cmd == "listen-fresh", hands_free=True))
         if cmd == "start":
             if time.monotonic() - self._let_go < OVERTAKEN:      # its release got here first: the mic would stay open
+                self._let_go = float("-inf")                     # only that one: a new hold may follow at once
                 return "already released"
             return await self.press(hold=True)
         if cmd == "stop":
@@ -801,6 +803,7 @@ class Daemon:
         return "heard: " + text
 
     async def cancel(self) -> None:
+        self._stops += 1
         if self.listening or self._finishing:
             # The turn is the one heard now: a newer press while this awaits isn't this Stop's to close.
             session, hearing = self.listening, self._hearing
@@ -812,6 +815,7 @@ class Daemon:
         self.level.set(0)
         if self.state in ("thinking", "working") or self._working:     # an answer in progress: stop brain and tools
             self.tools.cancel(SESSION)
+            self._working = None           # stopped: a listen that ends now mustn't show it again
             if self.voice:
                 self.voice.stop()          # a line being said stops now, not after the brain has
             await asyncio.to_thread(self.brain.interrupt)
@@ -1073,9 +1077,11 @@ class Daemon:
                 self.phone.reply(turn, text)
             self.idle()
             return
+        stops = self._stops
         while self.listening and self.listening.hold:     # a hold started while Auren worked: the reply never plays into its mic
             await asyncio.sleep(0.1)
-        await self.say(text)
+        if stops == self._stops:
+            await self.say(text)
 
     async def say(self, text: str) -> None:
         if not self.voice_on:
