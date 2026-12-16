@@ -10,7 +10,7 @@ import "../common"
 //   working     paws tapping, tail wagging fast
 //   speaking    mouth opens with the voice, little hops
 //   yes/no      head tilt, one ear folded, "?"
-//   error       ears flat, dizzy eyes
+//   error       a quiet sorry: ears drooping, worried eyes, a small frown
 //   asleep      ears drooping, eyes ‿ ‿, tail wrapped down, z's
 //
 // The stage is 16 x 12 units; the body sits on its bottom edge. Clock, moods and blinking come from
@@ -45,7 +45,7 @@ MascotBase {
   // ears: degrees of outward droop (negative = perked up)
   property real twitchL: 0
   property real twitchR: 0
-  readonly property real earBase: wSleep * 15 + wError * 40 + (drowsy && !hovered ? 8 : 0)
+  readonly property real earBase: wSleep * 15 + wError * 24 + (drowsy && !hovered ? 8 : 0)
                                   - wListen * (5 + lv * 10) - (happy ? 6 : 0) + wSpeak * lv * 5 * osc(1.6)
   readonly property real earL: earBase + twitchL + wSway * 5 * osc(0.45)
   readonly property real earR: earBase + twitchR - wSway * 5 * osc(0.45) + wAsk * 38
@@ -128,7 +128,7 @@ MascotBase {
       height: parent.height
       transform: [
         Rotation { origin.x: 8 * c.u; origin.y: 11.2 * c.u; angle: c.lean },
-        Translate { x: c.shakeA * c.u; y: -c.hop * c.u }
+        Translate { y: -c.hop * c.u }
       ]
 
       // the tail, behind the body: a thick curve with a cream tip, swinging from its base
@@ -277,7 +277,7 @@ MascotBase {
           antialiasing: true
         }
         Shape {        // mouth: a little "w"
-          visible: c.mouthOpen < 0.08
+          visible: c.mouthOpen < 0.08 && c.mood !== "error"
           x: 7 * c.u
           y: 8.5 * c.u
           width: 2 * c.u
@@ -291,6 +291,22 @@ MascotBase {
             startX: 0.25 * c.u; startY: 0.05 * c.u
             PathQuad { x: 1.0 * c.u; y: 0.1 * c.u; controlX: 0.62 * c.u; controlY: 0.6 * c.u }
             PathQuad { x: 1.75 * c.u; y: 0.05 * c.u; controlX: 1.38 * c.u; controlY: 0.6 * c.u }
+          }
+        }
+        Shape {        // an error: a small frown
+          visible: c.mouthOpen < 0.08 && c.mood === "error"
+          x: 7 * c.u
+          y: 8.5 * c.u
+          width: 2 * c.u
+          height: 1 * c.u
+          preferredRendererType: Shape.CurveRenderer
+          ShapePath {
+            fillColor: "transparent"
+            strokeColor: "#6B3A5E"
+            strokeWidth: 0.2 * c.u
+            capStyle: ShapePath.RoundCap
+            startX: 0.55 * c.u; startY: 0.45 * c.u
+            PathQuad { x: 1.45 * c.u; y: 0.45 * c.u; controlX: c.u; controlY: 0.0 }
           }
         }
         Rectangle {    // speaking: an open mouth that follows the voice

@@ -10,6 +10,7 @@ Item {
 
   MascotBase { id: base; hovered: true }
   MascotBase { id: watcher; watching: true }
+  MascotBase { id: broken }
 
   TestCase {
     name: "MascotEyes"
@@ -38,6 +39,15 @@ Item {
       base.pointerX = 10.5      // far down-right, diagonally
       base.pointerY = 10.5
       tryVerify(() => Math.abs(base.lookX - Math.SQRT1_2) < 0.001 && Math.abs(base.lookY - Math.SQRT1_2) < 0.001)
+    }
+    function test_an_error_has_no_smile_on_it() {
+      broken.cheer()
+      verify(broken.happy)
+      broken.mood = "error"
+      verify(!broken.happy)
+      compare(broken.eyeShape, "sad")
+      broken.poke()                     // a click still makes it hop, not smile
+      verify(!broken.happy)
     }
     function test_watching_follows_only_when_idle_or_speaking() {
       watcher.pointerX = -5     // far left

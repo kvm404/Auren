@@ -1,8 +1,8 @@
 import QtQuick
 
 // The mascot at bar size, in pixels (one unit = 1 px on a 16 px canvas): Auren or Veyra.
-// Bar colour when idle, the mascot's own colour while auren works, red on errors, dim with shut eyes
-// when off. Bobs while active, quicker while listening.
+// Bar colour when idle, the mascot's own colour while auren works, amber and still on errors, dim with
+// shut eyes when off. Bobs while active, quicker while listening.
 Item {
   id: m
 
@@ -13,7 +13,7 @@ Item {
   readonly property bool lit: active || mood === "awaiting"
   readonly property bool off: mood === "off"
   readonly property color brand: kind === "veyra" ? "#A08BF7" : "#6F92D8"
-  readonly property color skin: off ? Qt.darker(foreground, 1.9) : mood === "error" ? "#e05d5d" : lit ? brand : foreground
+  readonly property color skin: off ? Qt.darker(foreground, 1.9) : mood === "error" ? "#FFA45C" : lit ? brand : foreground
   readonly property real u: Math.max(1, Math.floor(width / 16))
 
   // [x, y, w, h, role]. Roles: s skin, e eye, v visor, l LED (Auren's eyes), g gold (antenna), t tail tip, h thruster
@@ -51,7 +51,7 @@ Item {
 
   property real bob: 0
   SequentialAnimation on bob {
-    running: m.active
+    running: m.active && m.mood !== "error"
     loops: Animation.Infinite
     NumberAnimation { to: -1; duration: m.mood === "listening" ? 180 : 320; easing.type: Easing.OutQuad }
     NumberAnimation { to: 0; duration: m.mood === "listening" ? 180 : 320; easing.type: Easing.InQuad }

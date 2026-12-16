@@ -43,7 +43,7 @@ Both characters show every state (their poses are in the table above); the bubbl
 | working | typing; holds a clicking pointer when it uses the mouse | what it's doing ("Opening WhatsApp", "Clicking Allow button") |
 | speaking | moves with the voice's loudness | the sentence being spoken (captions) |
 | waiting for a yes/no | head tilt, "?" | the question(s), a **Yes** and a **No** button (the only part of the bubble that takes clicks), and "Or Super+A, then say yes or no" |
-| error | X eyes | the error |
+| error | a quiet sorry: worried eyes, a small frown, drooping antenna or ears | what went wrong and what to do |
 | off (daemon not running) | grey, asleep | on hover: "click to start" |
 
 After a reply it smiles (^ ^).
@@ -156,7 +156,7 @@ A mascot is a folder under `mascot/mascots/<name>/` with `<Name>.qml`, whose roo
   input mask), bubbleAnchorY, accent;
 - **functions:** `poke()`, `cheer()`;
 - **for drawing:** the clock `t`, `osc(hz, phase)`, `pulse()`, `mix()`, mood weights (`wListen`, `wSway`,
-  `wWork`, `wSpeak`, `wAsk`, `wSleep`, `wError`…), `lv` (smoothed loudness), `hopA`/`squashA`/`shakeA`,
+  `wWork`, `wSpeak`, `wAsk`, `wSleep`, `wError`…), `lv` (smoothed loudness), `hopA`/`squashA`,
   `happy`, `blink`, `lookX/Y`, `eyeShape`, `breath`. Shared pieces: `Zzz`, `Pointer`, `Sparkle`.
 
 Then add it to `kind` and the components in `shell.qml`, `mascots` in the bar panel, and pixels in

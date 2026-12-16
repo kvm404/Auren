@@ -10,7 +10,7 @@ import "../common"
 //   working     types on a hologram keyboard (or holds a mouse pointer), eyes narrow to a scan
 //   speaking    the mouth is a little equalizer bouncing with the voice, hands gesture
 //   yes/no      head tilt, scratching his head, "?"
-//   error       red visor, dizzy eyes, sparks from the antenna
+//   error       a quiet sorry: worried eyes, a small frown, antenna drooping, hands down, amber lights
 //   asleep      sinks to the ground, thruster off, eyes dim lines, z's
 //
 // The stage is 16 x 13 units. Clock, moods and blinking come from ../common/MascotBase.qml.
@@ -23,8 +23,9 @@ MascotBase {
   readonly property color edge: off ? "#50545c" : "#1E2F55"
   readonly property color glass: "#0C1222"
   readonly property color gold: off ? "#9a9488" : "#F5B83D"
-  readonly property color led: wError > 0.5 ? "#FF5D5D" : off ? "#5a5f6a" : "#FFD15C"
+  readonly property color led: wError > 0.5 ? amber : off ? "#5a5f6a" : "#FFD15C"
   readonly property color holo: "#7FDBFF"
+  readonly property color amber: "#FFA45C"    // something went wrong: not an alarm
 
   accent: "#F5B83D"
   padX: 4
@@ -40,13 +41,13 @@ MascotBase {
 
   // ---- the pose ----------------------------------------------------------------------------
   // how high he floats (units): a slow hover, hops, sinking to the ground asleep
-  readonly property real hover: hopA + wSpeak * lv * 0.7 + wTall * 0.4 + (1 - wSleep) * 0.3 * osc(0.42) - wSleep * 1.0
+  readonly property real hover: hopA + wSpeak * lv * 0.7 + wTall * 0.4 + (1 - wSleep) * 0.3 * osc(0.42) - wSleep * 1.0 - wError * 0.35
   readonly property real stretchY: 1 + 0.025 * breath * wBreath + 0.05 * wTall + 0.06 * lv * wSpeak
                                    - 0.15 * squashA - 0.03 * wSleep
   readonly property real stretchX: 1 - 0.02 * wTall - 0.03 * lv * wSpeak + 0.15 * squashA + 0.02 * wSleep
-  readonly property real lean: wSway * 4 * osc(0.45) + wAsk * 7 + wSpeak * lv * 2.5 * osc(0.8)
+  readonly property real lean: wSway * 4 * osc(0.45) + wAsk * 7 + wError * 5 + wSpeak * lv * 2.5 * osc(0.8)
   readonly property real antennaAngle: wSway * 6 * osc(0.9) + wSpeak * lv * 8 * osc(1.7) + wSleep * 28
-                                       - squashA * 12 + wError * 12 * osc(6)
+                                       - squashA * 12 + wError * 24
   readonly property real mouthOpen: wSpeak * lv
   readonly property real flame: off ? 0 : (1 - wSleep) * (0.75 + 0.25 * pulse(7))
 
@@ -65,7 +66,7 @@ MascotBase {
     x += side * wSpeak * lv * 0.4
     y -= wSpeak * lv * 1.6 * pulse(1.1, r ? 0.5 : 0)
     if (r) { x = mix(x, 12.4, wAsk); y = mix(y, 1.9 + 0.2 * osc(2.5), wAsk) }
-    x = mix(x, r ? 15.4 : 0.6, wError); y = mix(y, 6.2 + 0.8 * osc(5, r ? 0.5 : 0), wError)
+    x = mix(x, r ? 14.4 : 1.6, wError); y = mix(y, 9.2, wError)
     x = mix(x, r ? 15.2 : 0.8, wHappy); y = mix(y, 4.6 + 0.3 * osc(3, r ? 0.5 : 0), wHappy)
     return Qt.point(x, y)
   }
@@ -99,7 +100,7 @@ MascotBase {
       height: parent.height
       transform: [
         Rotation { origin.x: 8 * c.u; origin.y: 9.8 * c.u; angle: c.lean },
-        Translate { x: c.shakeA * c.u; y: -c.hover * c.u }
+        Translate { y: -c.hover * c.u }
       ]
 
       // thruster glow under the body: a soft wide halo with a bright core
@@ -170,13 +171,13 @@ MascotBase {
           }
           Rectangle {      // glow around the tip
             readonly property real g: c.off ? 0 : 0.12 + c.wListen * (0.3 + 0.6 * c.lv) + c.wSpeak * 0.6 * c.lv
-                                      + c.wSway * 0.5 * c.pulse(1.6) + c.wWork * 0.3 * c.pulse(3) + c.wError * 0.5
+                                      + c.wSway * 0.5 * c.pulse(1.6) + c.wWork * 0.3 * c.pulse(3) + c.wError * 0.25
             width: (2.4 + 0.8 * c.lv) * c.u
             height: width
             radius: width / 2
             x: -width / 2
             y: -2.45 * c.u - height / 2
-            color: c.wError > 0.5 ? "#FF5D5D" : c.gold
+            color: c.wError > 0.5 ? c.amber : c.gold
             opacity: Math.min(0.8, g)
             antialiasing: true
           }
@@ -186,7 +187,7 @@ MascotBase {
             radius: width / 2
             x: -width / 2
             y: -2.45 * c.u - height / 2
-            color: c.wError > 0.5 ? "#FF5D5D" : c.gold
+            color: c.wError > 0.5 ? c.amber : c.gold
             border.color: Qt.darker(color, 1.4)
             border.width: Math.max(1, 0.12 * c.u)
             antialiasing: true
@@ -205,22 +206,6 @@ MascotBase {
               y: -2.45 * c.u + Math.sin(a) * 0.65 * c.u - height / 2
               color: c.gold
               opacity: c.wSway * (0.55 + 0.45 * Math.sin(a))
-              antialiasing: true
-            }
-          }
-          // error: sparks flickering around the tip
-          Repeater {
-            model: [[-1.4, -3.4, -35], [1.5, -3.2, 40], [0.2, -4.2, 0]]
-            Rectangle {
-              required property var modelData
-              required property int index
-              visible: c.wError > 0.01 && c.osc(9, index * 0.3) > 0
-              width: 0.25 * c.u
-              height: 0.8 * c.u
-              x: modelData[0] * c.u
-              y: modelData[1] * c.u
-              rotation: modelData[2]
-              color: "#FFE27A"
               antialiasing: true
             }
           }
@@ -280,12 +265,6 @@ MascotBase {
           border.color: c.edge
           border.width: Math.max(1, 0.18 * c.u)
           antialiasing: true
-          Rectangle {  // red tint on errors
-            anchors.fill: parent
-            radius: parent.radius
-            color: "#FF3B3B"
-            opacity: 0.22 * c.wError
-          }
           Rectangle {  // glass reflection
             x: 0.6 * c.u
             y: 0.45 * c.u
@@ -298,12 +277,12 @@ MascotBase {
           }
         }
 
-        AurenEye { u: c.u; led: c.led; x: 6.45 * c.u; y: 5.75 * c.u; shape: c.eyeShape; blink: c.blink; lookX: c.lookX; lookY: c.lookY }
-        AurenEye { u: c.u; led: c.led; x: 9.55 * c.u; y: 5.75 * c.u; shape: c.eyeShape; blink: c.blink; lookX: c.lookX; lookY: c.lookY }
+        AurenEye { u: c.u; led: c.led; side: -1; x: 6.45 * c.u; y: 5.75 * c.u; shape: c.eyeShape; blink: c.blink; lookX: c.lookX; lookY: c.lookY }
+        AurenEye { u: c.u; led: c.led; side: 1; x: 9.55 * c.u; y: 5.75 * c.u; shape: c.eyeShape; blink: c.blink; lookX: c.lookX; lookY: c.lookY }
 
-        // the LED mouth: a dim line, a smile when happy, an equalizer while speaking
+        // the LED mouth: a dim line, a smile when happy, a small frown on an error, an equalizer while speaking
         Rectangle {
-          visible: c.wSpeak < 0.05 && !c.happy
+          visible: c.wSpeak < 0.05 && !c.happy && c.mood !== "error"
           width: 1.3 * c.u
           height: 0.22 * c.u
           radius: height / 2
@@ -327,6 +306,22 @@ MascotBase {
             capStyle: ShapePath.RoundCap
             startX: 0.15 * c.u; startY: 0.35 * c.u
             PathQuad { x: 1.85 * c.u; y: 0.35 * c.u; controlX: c.u; controlY: 1.3 * c.u }
+          }
+        }
+        Shape {
+          visible: c.mood === "error" && c.wSpeak < 0.05
+          x: 7 * c.u
+          y: 6.9 * c.u
+          width: 2 * c.u
+          height: 1.2 * c.u
+          preferredRendererType: Shape.CurveRenderer
+          ShapePath {
+            fillColor: "transparent"
+            strokeColor: c.led
+            strokeWidth: 0.22 * c.u
+            capStyle: ShapePath.RoundCap
+            startX: 0.45 * c.u; startY: 0.75 * c.u
+            PathQuad { x: 1.55 * c.u; y: 0.75 * c.u; controlX: c.u; controlY: 0.25 * c.u }
           }
         }
         Row {

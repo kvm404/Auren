@@ -3,7 +3,8 @@ import QtQuick.Shapes
 
 // One of Veyra's eyes, drawn around its centre (this item has no size): a glossy oval with two
 // shines and a lash flicking outward.
-// Shapes: normal, wide (sparkly), focused, sleepy (half shut), closed (‿), happy (^), x (dizzy).
+// Shapes: normal, wide (sparkly), focused, sleepy (half shut), closed (‿), happy (^), sad (a raised inner
+// brow, on an error).
 Item {
   id: eye
 
@@ -16,9 +17,9 @@ Item {
   property int side: -1           // -1 the left eye, 1 the right one (the lash flicks outward)
 
   readonly property bool arcUp: shape === "happy"
-  readonly property bool open: shape === "normal" || shape === "wide" || shape === "focused" || shape === "sleepy"
+  readonly property bool open: shape === "normal" || shape === "wide" || shape === "focused" || shape === "sleepy" || shape === "sad"
   readonly property real w: (shape === "wide" ? 1.75 : 1.5) * u
-  readonly property real h: (shape === "wide" ? 2.3 : shape === "focused" ? 1.35 : shape === "sleepy" ? 0.85 : 2.0)
+  readonly property real h: (shape === "wide" ? 2.3 : shape === "focused" ? 1.35 : shape === "sleepy" ? 0.85 : shape === "sad" ? 1.6 : 2.0)
                              * u * (1 - blink * 0.88)
   readonly property real dx: lookX * u * 0.35
   readonly property real dy: lookY * u * 0.3 + (shape === "sleepy" ? u * 0.45 : 0)
@@ -60,7 +61,7 @@ Item {
 
   // the lash
   Rectangle {
-    visible: eye.open && eye.blink < 0.6 && eye.shape !== "sleepy"
+    visible: eye.open && eye.blink < 0.6 && eye.shape !== "sleepy" && eye.shape !== "sad"
     width: eye.u * 0.8
     height: eye.u * 0.26
     radius: height / 2
@@ -69,6 +70,18 @@ Item {
     x: eye.side < 0 ? ball.x - width * 0.62 : ball.x + ball.width - width * 0.38
     y: ball.y + ball.height * 0.1
     rotation: eye.side < 0 ? 32 : -32
+  }
+
+  Rectangle {      // sad: the brow, its inner end raised
+    visible: eye.shape === "sad"
+    width: eye.u * 1.4
+    height: eye.u * 0.26
+    radius: height / 2
+    color: eye.ink
+    antialiasing: true
+    x: -width / 2 + eye.dx
+    y: -eye.u * 1.5 + eye.dy
+    rotation: eye.side * 20
   }
 
   // ‿ closed, ^ happy
@@ -86,22 +99,6 @@ Item {
       capStyle: ShapePath.RoundCap
       startX: 0.2 * eye.u; startY: (eye.arcUp ? 1.3 : 1.0) * eye.u
       PathQuad { x: 1.8 * eye.u; y: (eye.arcUp ? 1.3 : 1.0) * eye.u; controlX: eye.u; controlY: (eye.arcUp ? 0.2 : 1.8) * eye.u }
-    }
-  }
-
-  // x : dizzy (an error)
-  Repeater {
-    model: eye.shape === "x" ? [45, -45] : []
-    Rectangle {
-      required property var modelData
-      color: eye.ink
-      width: eye.u * 1.5
-      height: eye.u * 0.36
-      radius: height / 2
-      antialiasing: true
-      x: -width / 2
-      y: -height / 2
-      rotation: modelData
     }
   }
 }

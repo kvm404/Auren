@@ -31,6 +31,7 @@ object Au {
     val Core = Color(0xFFFFF6D6)
     val Holo = Color(0xFF7FDBFF)
     val Red = Color(0xFFFF5D5D)
+    val Amber = Color(0xFFFFA45C)       // his lights when something went wrong
     val Ink = Color(0xFF1D1310)            // text on gold
     val Text = Color(0xFFE6EAF4)
     val Dim = Color(0xFF8792AD)

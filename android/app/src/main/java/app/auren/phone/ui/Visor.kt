@@ -23,6 +23,7 @@ import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.rotate
 import androidx.compose.ui.graphics.drawscope.translate
 import kotlinx.coroutines.delay
 import kotlin.math.PI
@@ -48,8 +49,8 @@ fun moodOf(state: String, awaiting: Boolean, connected: Boolean): Mood = when {
 /**
  * Auren's head, as on the desktop: a cobalt hover-bot, dark glass visor, gold LED eyes, an antenna with a
  * glowing tip. Listening sends rings out of the antenna (as loud as you are), thinking orbits two sparks,
- * working narrows the eyes to a scanning slit, speaking bounces a little equalizer, an error turns the eyes
- * into red x's, and off dims everything and lets him sink.
+ * working narrows the eyes to a scanning slit, speaking bounces a little equalizer, an error gives him a sorry
+ * look (worried amber eyes, a drooping antenna), and off dims everything and lets him sink.
  */
 @Composable
 fun Visor(mood: Mood, level: Float, modifier: Modifier = Modifier) {
@@ -64,9 +65,9 @@ fun Visor(mood: Mood, level: Float, modifier: Modifier = Modifier) {
     }
     val off = mood == Mood.OFF
     val eyeW by animateFloatAsState(
-        when (mood) { Mood.LISTENING -> 1.35f; Mood.WORKING -> 1.6f; Mood.OFF -> 1.5f; else -> 1.1f }, tween(160), label = "w")
+        when (mood) { Mood.LISTENING -> 1.35f; Mood.WORKING -> 1.6f; Mood.OFF -> 1.5f; Mood.ERROR -> 1.45f; else -> 1.1f }, tween(160), label = "w")
     val eyeH by animateFloatAsState(
-        when (mood) { Mood.LISTENING -> 2.1f; Mood.WORKING -> 0.6f; Mood.OFF -> 0.22f; else -> 1.75f }, tween(160), label = "h")
+        when (mood) { Mood.LISTENING -> 2.1f; Mood.WORKING -> 0.6f; Mood.OFF -> 0.22f; Mood.ERROR -> 0.9f; else -> 1.75f }, tween(160), label = "h")
     val heard by animateFloatAsState(level, tween(90), label = "level")
     val sink by animateFloatAsState(if (off) 1f else 0f, tween(600), label = "sink")
 
@@ -98,9 +99,13 @@ private fun DrawScope.thruster(u: Float, mood: Mood, t: Float, on: Float) {
 
 private fun DrawScope.antenna(u: Float, mood: Mood, t: Float, level: Float, off: Boolean) {
     val base = Offset(8 * u, 3.1f * u)
+    rotate(if (mood == Mood.ERROR) 24f else 0f, base) { antennaUp(u, mood, t, level, off, base) }
+}
+
+private fun DrawScope.antennaUp(u: Float, mood: Mood, t: Float, level: Float, off: Boolean, base: Offset) {
     val tip = Offset(8 * u, 0.7f * u)
     drawLine(Au.CobaltDark.dim(off), base, tip, strokeWidth = 0.32f * u, cap = StrokeCap.Round)
-    val glow = if (off) Au.Faint else if (mood == Mood.ERROR) Au.Red else Au.Gold
+    val glow = if (off) Au.Faint else if (mood == Mood.ERROR) Au.Amber else Au.Gold
     if (!off) drawCircle(glow.copy(alpha = 0.25f), 1.1f * u, tip)
     drawCircle(glow, 0.5f * u, tip)
     drawCircle(Au.Core.copy(alpha = if (off) 0.2f else 0.8f), 0.2f * u, tip)
@@ -138,21 +143,15 @@ private fun DrawScope.head(u: Float, off: Boolean) {
 }
 
 private fun DrawScope.eyes(u: Float, mood: Mood, t: Float, w: Float, h: Float, blink: Float, off: Boolean) {
-    val led = when { mood == Mood.ERROR -> Au.Red; off -> Color(0xFF5A5F6A); else -> Au.Led }
+    val led = when { mood == Mood.ERROR -> Au.Amber; off -> Color(0xFF5A5F6A); else -> Au.Led }
     val look = when (mood) {
         Mood.THINKING -> Offset(0.5f * u, -0.45f * u)
         Mood.WORKING -> Offset(sin(t * 2 * PI).toFloat() * 1.1f * u, 0f)
-        Mood.OFF -> Offset(0f, 0.4f * u)
+        Mood.OFF, Mood.ERROR -> Offset(0f, 0.4f * u)
         else -> Offset.Zero
     }
     for (cx in floatArrayOf(5.7f, 10.3f)) {
         val c = Offset(cx * u, 7.65f * u) + look
-        if (mood == Mood.ERROR) {
-            val r = 0.7f * u
-            drawLine(led, c + Offset(-r, -r), c + Offset(r, r), 0.36f * u, StrokeCap.Round)
-            drawLine(led, c + Offset(-r, r), c + Offset(r, -r), 0.36f * u, StrokeCap.Round)
-            continue
-        }
         if (mood == Mood.SPEAKING) {                               // ^ happy, as he talks
             val p = Path().apply {
                 moveTo(c.x - 0.75f * u, c.y + 0.4f * u); lineTo(c.x, c.y - 0.4f * u); lineTo(c.x + 0.75f * u, c.y + 0.4f * u)
@@ -163,11 +162,15 @@ private fun DrawScope.eyes(u: Float, mood: Mood, t: Float, w: Float, h: Float, b
         val ew = w * u
         val eh = maxOf(0.2f * u, h * u * (1 - blink * 0.85f))
         val bright = if (off) 0.5f else 1f
-        drawRoundRect(led.copy(alpha = 0.25f * bright), Offset(c.x - (ew + 0.9f * u) / 2, c.y - (eh + 0.9f * u) / 2),
-            Size(ew + 0.9f * u, eh + 0.9f * u), CornerRadius((minOf(ew, eh) + 0.9f * u) / 2))
-        drawRoundRect(led.copy(alpha = bright), Offset(c.x - ew / 2, c.y - eh / 2), Size(ew, eh), CornerRadius(minOf(ew, eh) / 2))
-        if (!off) drawRoundRect(Au.Core.copy(alpha = 0.75f), Offset(c.x - ew * 0.225f, c.y - eh * 0.275f),
-            Size(ew * 0.45f, eh * 0.55f), CornerRadius(minOf(ew * 0.45f, eh * 0.55f) / 2))
+        val tilt = if (mood != Mood.ERROR) 0f else if (cx < 8f) -16f else 16f      // worried: inner ends raised
+        rotate(tilt, c) {
+            drawRoundRect(led.copy(alpha = 0.25f * bright), Offset(c.x - (ew + 0.9f * u) / 2, c.y - (eh + 0.9f * u) / 2),
+                Size(ew + 0.9f * u, eh + 0.9f * u), CornerRadius((minOf(ew, eh) + 0.9f * u) / 2))
+            drawRoundRect(led.copy(alpha = bright), Offset(c.x - ew / 2, c.y - eh / 2), Size(ew, eh),
+                CornerRadius(minOf(ew, eh) / 2))
+            if (!off) drawRoundRect(Au.Core.copy(alpha = 0.75f), Offset(c.x - ew * 0.225f, c.y - eh * 0.275f),
+                Size(ew * 0.45f, eh * 0.55f), CornerRadius(minOf(ew * 0.45f, eh * 0.55f) / 2))
+        }
     }
 }
 

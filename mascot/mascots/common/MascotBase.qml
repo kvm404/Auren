@@ -1,7 +1,7 @@
 import QtQuick
 
 // What every mascot shares: the contract with shell.qml and the bar plugin, the clock, mood weights,
-// one-off moves (poke, shake, cheer), blinking, glancing and where the eyes look. A mascot is a
+// one-off moves (poke, cheer), blinking, glancing and where the eyes look. A mascot is a
 // MascotBase plus its own drawing (see auren/, veyra/).
 //
 // The contract (shell.qml and the bar plugin rely on it):
@@ -38,7 +38,7 @@ Item {
   property bool extraLively: false  // a mascot's own one-off animation is running: keep the clock smooth
 
   // ---- mood weights (0..1, eased) ----------------------------------------------------
-  property real wBreath: off ? 0 : (mood === "idle" || mood === "speaking" || mood === "starting") ? 1 : 0.4
+  property real wBreath: off ? 0 : (mood === "idle" || mood === "speaking" || mood === "starting" || mood === "error") ? 1 : 0.4
   property real wTall: mood === "listening" ? 1 : 0
   property real wListen: mood === "listening" ? 1 : 0
   property real wSway: mood === "thinking" ? 1 : 0
@@ -55,7 +55,7 @@ Item {
   Behavior on wSpeak { NumberAnimation { duration: 250 } }
   Behavior on wAsk { NumberAnimation { duration: 400; easing.type: Easing.OutBack } }
   Behavior on wSleep { NumberAnimation { duration: 900 } }
-  Behavior on wError { NumberAnimation { duration: 250 } }
+  Behavior on wError { NumberAnimation { duration: 500; easing.type: Easing.InOutQuad } }
 
   // Smoothed loudness: quick to rise, slower to fall, like a VU meter.
   property real lv: 0
@@ -66,7 +66,7 @@ Item {
   // mascot keeps breathing while faded and asleep). With it off: stepped at 10 fps for idle breathing,
   // stopped once faded or asleep, so a quiet mascot costs almost nothing.
   property real t: 0
-  readonly property bool lively: !off && (mood !== "idle" || pokeAnim.running || shakeAnim.running || extraLively
+  readonly property bool lively: !off && (mood !== "idle" || pokeAnim.running || extraLively
                                  || wTall > 0.01 || wSway > 0.01 || wWork > 0.01 || wSpeak > 0.01 || wError > 0.01
                                  || wAsk > 0.01 && wAsk < 0.99)
   function tick(dt) {
@@ -87,13 +87,12 @@ Item {
   // ---- one-off moves -----------------------------------------------------------------------
   property real hopA: 0        // in u
   property real squashA: 0     // + = squashed
-  property real shakeA: 0      // in u
   property bool happy: false
 
   function poke() {
     if (off) return
     pokeAnim.restart()
-    happyTimer.restart()
+    if (mood !== "error") happyTimer.restart()      // no smile on top of the sorry face
   }
   function cheer() { happyTimer.interval = 1100; happyTimer.restart() }
 
@@ -114,21 +113,13 @@ Item {
     NumberAnimation { target: c; property: "squashA"; to: 0; duration: 260; easing.type: Easing.OutBack }
   }
 
-  SequentialAnimation {
-    id: shakeAnim
-    loops: 3
-    NumberAnimation { target: c; property: "shakeA"; to: 0.8; duration: 45 }
-    NumberAnimation { target: c; property: "shakeA"; to: -0.8; duration: 90 }
-    NumberAnimation { target: c; property: "shakeA"; to: 0; duration: 45 }
-  }
-
-  // A little hop when a reply starts, a happy face when it ends, a shake on errors.
+  // A little hop when a reply starts, a happy face when it ends. An error moves nothing: it's a quiet pose.
   property string lastMood: mood
   onMoodChanged: {
     if (mood === "speaking" && lastMood !== "speaking") pokeAnim.restart()
     if (lastMood === "speaking" && mood === "idle") cheer()
     if (lastMood === "starting" && mood === "idle") poke()
-    if (mood === "error") shakeAnim.restart()
+    if (mood === "error") happyTimer.stop()
     lastMood = mood
   }
 
@@ -141,7 +132,7 @@ Item {
     NumberAnimation { target: c; property: "blink"; to: 0; duration: 90 }
   }
   Timer {
-    running: !c.off && c.mood !== "error"
+    running: !c.off
     interval: 3200
     repeat: true
     onTriggered: {
@@ -180,19 +171,19 @@ Item {
   readonly property real lookXTarget: followPointer ? pointerDX / pointerReach
                                     : mood === "thinking" ? (osc(0.22) > 0 ? 0.8 : -0.8)
                                     : mood === "working" ? osc(0.35) * 0.6
-                                    : mood === "listening" ? 0 : glanceX
+                                    : mood === "listening" || mood === "error" ? 0 : glanceX
   readonly property real lookYTarget: followPointer ? pointerDY / pointerReach
                                     : mood === "thinking" ? -0.9
                                     : mood === "working" ? 0.7
-                                    : mood === "listening" ? -0.35 : glanceY
+                                    : mood === "listening" ? -0.35 : mood === "error" ? 0.5 : glanceY
   property real lookX: lookXTarget
   property real lookY: lookYTarget
   Behavior on lookX { NumberAnimation { duration: 140; easing.type: Easing.OutCubic } }
   Behavior on lookY { NumberAnimation { duration: 140; easing.type: Easing.OutCubic } }
 
-  // normal, wide, focused, sleepy, closed, happy (^), x (dizzy)
+  // normal, wide, focused, sleepy, closed, happy (^), sad (an error)
   readonly property string eyeShape: off ? "closed"
-                                   : mood === "error" ? "x"
+                                   : mood === "error" ? "sad"
                                    : happy ? "happy"
                                    : asleep ? "closed"
                                    : mood === "listening" ? "wide"
