@@ -1,5 +1,22 @@
 # Changelog
 
+## Unreleased
+
+### Changed
+
+- **Calmer when something goes wrong.** Auren and Veyra no longer shake, flail or show X eyes on a red face:
+  they look sorry, in amber, and hold still. The phone app matches.
+
+### Fixed
+
+- Errors say what happened and what to do next, instead of showing the raw error: a key or account the speech
+  service rejects, too many requests, no internet, a lost connection or a stopped microphone.
+- A listen that fails ends at once. A request whose end was lost is no longer sent half-finished.
+- A brain that can't answer says so in plain words (sign in again, when the limit resets, check the connection)
+  instead of reading the raw error aloud.
+- Claude's weekly and session limits now hand over to Codex, like the other usage limits.
+- A voice or brain that fails to start is shown, and a reply that can't be played is shown as text.
+
 ## 0.1.13
 
 ### Added

@@ -226,7 +226,7 @@ private fun StateLine(st: AurenState, connected: Boolean, talking: Boolean) {
             }
         }
         if (detail.isNotBlank()) {
-            Text(detail, color = Au.Dim, fontSize = 14.sp, textAlign = TextAlign.Center, maxLines = 3,
+            Text(detail, color = Au.Dim, fontSize = 14.sp, textAlign = TextAlign.Center, maxLines = if (st.state == "error") 5 else 3,
                 overflow = TextOverflow.Ellipsis, fontStyle = if (st.state == "listening") FontStyle.Italic else FontStyle.Normal,
                 modifier = Modifier.padding(top = 6.dp, start = 12.dp, end = 12.dp))
         }

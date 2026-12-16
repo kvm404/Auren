@@ -11,7 +11,7 @@ The chosen mascot in pixels (Auren 16x12, Veyra 16x11, one pixel per unit):
 - **idle:** bar colour;
 - **active** (listening, thinking, working, speaking, waiting for a yes/no): the mascot's colour, bobbing
   (Auren's eyes and antenna light up gold, his thruster cyan); Auren's hand up while listening;
-- **error:** red;
+- **error:** amber, not bobbing;
 - **off:** dim, eyes shut.
 
 Hover shows the status. **Click** opens the panel; **right-click** starts a fresh conversation. A dot in

@@ -499,7 +499,7 @@ object Remote {
             else if (deskTookOver(before, s)) endConversation("Auren is busy at the desk")
             else if (s.state == "error" && before.state != "error" &&
                 (_talk.value != null || voiceTurn != null || _lines.value.any { it.waiting })) {
-                endConversation(s.detail.ifBlank { "Auren hit an error" }.take(80))
+                endConversation(s.detail.ifBlank { "Auren hit an error" }.take(200))      // the what-to-do comes last
             }
         }
         val talk = _talk.value ?: return
