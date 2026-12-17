@@ -33,30 +33,33 @@ class ProtocolTest {
     }
 
     @Test
-    fun `tailnet is 100 64 0 0 slash 10 and the lan is rfc 1918`() {
-        assertTrue(isTailnet("100.64.0.1"))
-        assertTrue(isTailnet("100.127.255.254"))
-        assertFalse(isTailnet("100.128.0.1"))
-        assertFalse(isTailnet("100.63.255.255"))
-        assertFalse(isTailnet("10.0.0.1"))
-        assertFalse(isTailnet("100.64.0"))
-        assertFalse(isTailnet("100.64.0.300"))
+    fun `overlay is 100 64 0 0 slash 10 and the lan is rfc 1918`() {
+        assertTrue(isOverlay("100.64.0.1"))
+        assertTrue(isOverlay("100.127.255.254"))
+        assertFalse(isOverlay("100.128.0.1"))
+        assertFalse(isOverlay("100.63.255.255"))
+        assertFalse(isOverlay("10.0.0.1"))
+        assertFalse(isOverlay("100.64.0"))
+        assertFalse(isOverlay("100.64.0.300"))
         assertTrue(isPrivateLan("10.1.2.3") && isPrivateLan("172.16.0.1") && isPrivateLan("172.31.9.9") && isPrivateLan("192.168.0.5"))
         assertFalse(isPrivateLan("172.32.0.1") || isPrivateLan("192.169.0.1") || isPrivateLan("8.8.8.8") || isPrivateLan("127.0.0.1"))
         assertFalse(isPrivateLan("192.168.01.5"))
-        assertEquals("Tailscale", pathOf("100.92.209.55"))
-        assertEquals("Wi-Fi", pathOf("192.168.0.105"))
+        assertEquals("VPN", pathOf("100.92.209.55"))
+        assertEquals("Tailscale", pathOf("100.92.209.55", "tailscale"))
+        assertEquals("NetBird", pathOf("100.83.4.5", "netbird"))
+        assertEquals("VPN", pathOf("100.83.4.5", "wireguard"))
+        assertEquals("Wi-Fi", pathOf("192.168.0.105", "lan"))
     }
 
     @Test
-    fun `the pc's address on this wi-fi goes first, then tailscale, then the rest`() {
-        val hosts = listOf("100.92.209.55", "10.9.0.4", "192.168.0.105", "192.168.0.100")
+    fun `the pc's address on this wi-fi goes first, then vpns, then the rest`() {
+        val hosts = listOf("100.92.209.55", "100.83.4.5", "10.9.0.4", "192.168.0.105", "192.168.0.100")
         val home = listOf("192.168.0.42" to 24)
-        assertEquals(listOf("192.168.0.105", "192.168.0.100", "100.92.209.55", "10.9.0.4"), tryOrder(hosts, home, null))
+        assertEquals(listOf("192.168.0.105", "192.168.0.100", "100.92.209.55", "100.83.4.5", "10.9.0.4"), tryOrder(hosts, home, null))
         // What worked last goes first in its group, not ahead of the direct path.
-        assertEquals(listOf("192.168.0.100", "192.168.0.105", "100.92.209.55", "10.9.0.4"), tryOrder(hosts, home, "192.168.0.100"))
-        assertEquals(listOf("192.168.0.105", "192.168.0.100", "100.92.209.55", "10.9.0.4"), tryOrder(hosts, home, "100.92.209.55"))
-        // Away (mobile data, or another Wi-Fi): Tailscale first.
+        assertEquals(listOf("192.168.0.100", "192.168.0.105", "100.92.209.55", "100.83.4.5", "10.9.0.4"), tryOrder(hosts, home, "192.168.0.100"))
+        assertEquals(listOf("192.168.0.105", "192.168.0.100", "100.92.209.55", "100.83.4.5", "10.9.0.4"), tryOrder(hosts, home, "100.92.209.55"))
+        // Away (mobile data, or another Wi-Fi): a VPN path first.
         assertEquals("100.92.209.55", tryOrder(hosts, emptyList(), "192.168.0.105").first())
         assertEquals("100.92.209.55", tryOrder(hosts, listOf("192.168.1.7" to 24), null).first())
         assertTrue(onSubnet("10.9.0.4", "10.1.1.1", 8) && !onSubnet("10.9.0.4", "10.1.1.1", 16))
@@ -64,30 +67,39 @@ class ProtocolTest {
     }
 
     @Test
-    fun `a hello updates the addresses but never drops the tailscale route it didn't mention`() {
+    fun `a hello updates the addresses but never drops the vpn route it didn't mention`() {
         val saved = listOf("100.92.209.55", "192.168.0.105")
         // The PC moved on the LAN (DHCP): the new address replaces the old one.
         assertEquals(listOf("100.92.209.55", "192.168.0.120"), mergeHosts(saved, listOf("100.92.209.55", "192.168.0.120"), "100.92.209.55"))
-        // A hello over Wi-Fi while the PC's Tailscale is down keeps the saved tailnet address.
+        // A hello over Wi-Fi while the PC's VPN is down keeps the saved VPN address.
         assertEquals(listOf("192.168.0.105", "100.92.209.55"), mergeHosts(saved, listOf("192.168.0.105"), "192.168.0.105"))
-        // A new tailnet address replaces the old one; no list keeps what's saved.
+        // A new VPN address replaces the old one; no list keeps what's saved.
         assertEquals(listOf("100.64.1.2", "192.168.0.105"), mergeHosts(saved, listOf("100.64.1.2"), "192.168.0.105"))
         assertEquals(saved, mergeHosts(saved, emptyList(), "192.168.0.105"))
+        // Tailscale and NetBird addresses are both kept when the PC advertises both.
+        assertEquals(listOf("100.92.209.55", "100.83.4.5", "192.168.0.105"),
+            mergeHosts(saved, listOf("100.92.209.55", "100.83.4.5", "192.168.0.105"), "100.83.4.5"))
     }
 
     @Test
-    fun `hello carries the device, the inbox cursor and the state`() {
+    fun `hello carries the device, the inbox cursor, the state and provider labels`() {
         val m = Incoming.parse(
             """{"type":"hello","api":1,"pc":"omarchy","device":{"id":"a1b2c3","name":"Pixel"},"inboxLast":7,
-               "addrs":[{"ip":"100.92.209.55","via":"tailscale"},{"ip":"192.168.0.111","via":"lan"},{"ip":"1.2.3.4"}],
+               "addrs":[{"ip":"100.92.209.55","via":"tailscale"},{"ip":"100.83.4.5","via":"netbird"},
+                        {"ip":"192.168.0.111","via":"lan"},{"ip":"1.2.3.4"}],
                "state":{"state":"thinking","detail":"…","origin":"phone","transcript":"what time is it"}}"""
         ) as Incoming.Hello
-        assertEquals(listOf("100.92.209.55", "192.168.0.111"), m.addrs)       // a changed LAN IP is learned here
+        assertEquals(listOf("100.92.209.55", "100.83.4.5", "192.168.0.111"), m.addrs)  // a changed LAN IP is learned here
+        assertEquals(mapOf("100.92.209.55" to "tailscale", "100.83.4.5" to "netbird", "192.168.0.111" to "lan"), m.via)
         assertEquals(Device("a1b2c3", "Pixel"), m.device)
         assertEquals(7L, m.inboxLast)
         assertEquals("thinking", m.state.state)
         assertEquals("phone", m.state.origin)
         assertTrue(m.state.active)
+        // An older PC that omits via still advertises addresses; the app falls back to the generic VPN label.
+        val old = Incoming.parse("""{"type":"hello","api":1,"pc":"p","addrs":[{"ip":"100.92.209.55"}]}""") as Incoming.Hello
+        assertEquals(listOf("100.92.209.55"), old.addrs)
+        assertTrue(old.via.isEmpty())
     }
 
     @Test

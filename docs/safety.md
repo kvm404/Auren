@@ -132,7 +132,8 @@ The system profile masks secrets (see [system-profile.md](system-profile.md)). T
 The phone remote ([phone.md](phone.md)) adds no new way in: a phone request runs at the desk's level and
 asks the same questions, which can be answered from the phone or the desk. Only paired phones get in: a
 one-time code (5 minutes, 5 tries) is traded for a random device token, and the PC keeps only its SHA-256
-hash. `auren phone revoke` cuts a phone off at once. The server listens on the Tailscale address and the
+hash. `auren phone revoke` cuts a phone off at once. The server listens on the Tailscale and NetBird
+addresses (100.64.0.0/10, reported by each provider) and the
 PC's private LAN addresses (never `0.0.0.0` or a public address; `phone.lan = false` keeps it off the
 LAN), over TLS the app pins to the PC's own certificate, so nobody else on the Wi-Fi can read or fake it.
 Pairing is refused unless `auren phone pair` is open, is rate limited, and refused tries are logged. A

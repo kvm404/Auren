@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import re
 import subprocess
+from concurrent.futures import ThreadPoolExecutor
 
 __all__ = ["lan_addresses"]
 
@@ -81,8 +82,12 @@ def pick_lan(links: list[dict], hardware: set[str] | None = None) -> list[str]:
 
 
 def lan_addresses() -> tuple[list[str], str]:
-    """The Mac's private IPv4 addresses on real Wi-Fi or Ethernet, or ([], why none)."""
-    text = _run([IFCONFIG])
+    """The Mac's private IPv4 addresses on real Wi-Fi or Ethernet, or ([], why none). Both commands run at
+    once: a slow networksetup doesn't add its timeout to ifconfig's."""
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        ifconfig = pool.submit(_run, [IFCONFIG])
+        ports = pool.submit(_run, [NETWORKSETUP, "-listallhardwareports"])
+        text, hardware = ifconfig.result(), ports.result()
     if text is None:
         return [], "couldn't list the network interfaces (ifconfig didn't answer)"
-    return pick_lan(parse_ifconfig(text), hardware_ports(_run([NETWORKSETUP, "-listallhardwareports"]))), ""
+    return pick_lan(parse_ifconfig(text), hardware_ports(hardware)), ""

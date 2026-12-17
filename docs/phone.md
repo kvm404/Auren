@@ -9,25 +9,28 @@ window instead of the bar panel, and the firewall is macOS's own: see [On macOS]
 
 ## Setting it up
 
-1. Put the phone on the PC's Wi-Fi, or install Tailscale on both (signed in to the same tailnet) to reach
-   the PC from anywhere. The PC's server listens on its Tailscale address (`tailscale ip -4`) and on its
-   private LAN addresses (10/8, 172.16/12, 192.168/16, on interfaces with a network card behind them, or a
-   bridge over one), never on `0.0.0.0`, a public address, or Docker/VM/VPN interfaces. Either path is enough; with both, the app uses Wi-Fi at
-   home and Tailscale away. It listens only while a phone is paired or a pairing is open: until you run
-   `auren phone pair`, nothing on the network can reach it.
+1. Put the phone on the PC's Wi-Fi, or install Tailscale or NetBird on both (signed in to the same network)
+   to reach the PC from anywhere. The PC's server listens on its active Tailscale and NetBird addresses
+   (in 100.64.0.0/10, as reported by each provider's CLI) and on its private LAN addresses (10/8, 172.16/12,
+   192.168/16, on interfaces with a network card behind them, or a bridge over one), never on `0.0.0.0`, a
+   public address, or Docker/VM/VPN interfaces. Either path is enough; with Wi-Fi and a VPN, the app uses
+   Wi-Fi at home and the VPN away. It listens only while a phone is paired or a pairing is open: until you
+   run `auren phone pair`, nothing on the network can reach it.
 2. Check the firewall. Omarchy turns on `ufw`, which drops incoming connections, so if nothing lets port
    8735 in, the app can't reach the PC. Often something already does: Tailscale lets its own traffic past
    ufw, and a rule that allows everything from your LAN covers the port too. Pairing checks this and says
    so when ufw keeps phones out; the bar panel then shows that step before the QR code, with **Let phones
-   in** (or **Show the code anyway**, for a phone on Tailscale), which runs
+   in** (or **Show the code anyway**, for a phone on a VPN), which runs
    `auren phone allow`: it opens just this port on just the blocked path, through `pkexec`, so Omarchy's
    password prompt asks first. `auren doctor`'s **Phone** section says the same. The rules are for your
-   Wi-Fi's own subnet (its interface's prefix) and the tailnet's addresses, and look like this if you'd
-   rather add them yourself (the second only when Tailscale's own firewall rules are off):
+   Wi-Fi's own subnet (its interface's prefix) and each VPN's verified interface and subnet, and look like
+   this if you'd rather add them yourself (the Tailscale rule only when Tailscale's own firewall rules are
+   off; NetBird's interface is `wt0` by default, its subnet usually a /16):
 
    ```sh
    sudo ufw allow from 192.168.1.0/24 to any port 8735 proto tcp comment 'auren phone'
    sudo ufw allow in on tailscale0 from 100.64.0.0/10 to any port 8735 proto tcp comment 'auren phone'
+   sudo ufw allow in on wt0 from 100.101.0.0/16 to any port 8735 proto tcp comment 'auren phone'
    ```
 
    The check reads ufw's rules in order, as ufw does: a deny rule for the port that comes first wins, and
@@ -44,16 +47,17 @@ window instead of the bar panel, and the firewall is macOS's own: see [On macOS]
    release one: uninstall that first), with `android/native/build-phonon.sh` first for the phone's own voice.
 4. On the PC, open the bar panel's **Phone** page and click **Pair a phone** (or run `auren phone pair` in a
    terminal). It shows a QR code; the terminal also prints the same thing as text (`auren://pair?...`), and
-   waits. Scan the QR with the app, or paste the text. You don't need to pair again when Tailscale comes or
-   goes: the PC remembers its Tailscale address from whenever Tailscale was last up, and the code (and each
-   hello) carries it even while Tailscale is off. On a PC whose Tailscale has never been up, the phone picks
-   the address up the first time it connects after Tailscale is on. The code works once, for 5 minutes, and 5 wrong
+   waits. Scan the QR with the app, or paste the text. You don't need to pair again when a VPN comes or
+   goes: the PC remembers each VPN's address from whenever that VPN was last up, and the code (and each
+   hello) carries it even while the VPN is off. On a PC whose VPN has never been up, the phone picks the
+   address up the first time it connects after the VPN is on. The code works once, for 5 minutes, and 5 wrong
    codes cancel it. The QR also carries every address the server listens on and the fingerprint of the
    PC's certificate, which is what the app trusts from then on.
 5. The panel's Phone page also shows where the server listens, which phone is connected and over which
-   path, and unpairs a phone. `auren doctor` has a **Phone** section: Tailscale and Wi-Fi/LAN (each a warning when missing, never a
-   failure while the other works), every address the server listens on or why it can't, the firewall, and
-   the certificate.
+   path, and unpairs a phone. `auren doctor` has a **Phone** section: Tailscale and NetBird (each a
+   warning when missing or off, never a failure while another path works), Wi-Fi/LAN, every address the
+   server listens on or why it can't, the firewall, and the certificate. Only one optional VPN hint is
+   shown when neither is installed or active.
 
 | Command | Does |
 |---|---|
@@ -67,13 +71,13 @@ window instead of the bar panel, and the firewall is macOS's own: see [On macOS]
 
 ```toml
 [phone]
-enabled = "auto"   # auto or true: serve on Tailscale and the LAN, whichever is there; false: never
+enabled = "auto"   # auto or true: serve on VPNs (Tailscale, NetBird) and the LAN, whichever is there; false: never
 port = 8735
-lan = true         # false: Tailscale only, nothing on the Wi-Fi
+lan = true         # false: VPNs only, nothing on the Wi-Fi
 ```
 
-The server checks its addresses every 5 s and moves with them (a new Wi-Fi, Tailscale coming up); with
-none it stays off. `auren config set` for any of these takes effect on the next reload: the server
+The server checks its addresses every 5 s and moves with them (a new Wi-Fi, Tailscale or NetBird coming up);
+with none it stays off. `auren config set` for any of these takes effect on the next reload: the server
 starts, stops, or moves to the new port, and phones connected to the old one are dropped. `send_to_phone` and its prompt rule are offered to the brain only while at least one phone is
 paired (pairing or revoking the last phone starts a fresh conversation so the brain's tools match).
 
@@ -110,6 +114,9 @@ app: update Auren on the PC as usual (`auren update`, or your package manager).
   finds its command in your PATH, in Homebrew's folders, or inside Tailscale.app, so the standalone app
   needs no CLI installed (it's run with `TAILSCALE_BE_CLI=1`, which that binary needs to act as the
   CLI). Turn Tailscale on from its menu bar icon.
+- **NetBird**: the NetBird desktop app or CLI (`netbird`), found in your PATH or Homebrew's folders,
+  run with `netbird status --json` to find its address; turn it on from its app or `netbird up`. Its
+  tunnel interface is excluded from LAN discovery like Tailscale's.
 - **The firewall**: macOS's Application Firewall (System Settings → Network → Firewall) is off unless
   you turned it on. When it's on, the first time Auren listens for a phone (when you pair one) macOS
   asks whether **python3.x** (or **Auren**) may "accept incoming network connections". Click **Allow**.
@@ -220,10 +227,11 @@ Share text, a link or an image from any Android app to Auren, then pick:
 Base URL `https://<address>:<port>`, any address from the QR code or the last hello. HTTPS and WSS only:
 the PC makes a self-signed certificate (EC P-256, ten years) on first start, and the app trusts that one
 certificate by its SHA-256 fingerprint (`fp`, of the DER bytes) and nothing else: no CA, no hostname
-check. So the same pin protects the LAN, where nothing else encrypts the link, and Tailscale. The app tries
-the PC's address on its current Wi-Fi subnet first, then Tailscale, then any other LAN address, the one
-that worked last first in each, and shows which path it is on. A LAN address goes out over the Wi-Fi it is
-on, even when Android's default network is mobile data (a Wi-Fi without internet).
+check. So the same pin protects the LAN, where nothing else encrypts the link, and the VPNs (Tailscale,
+NetBird). The app tries the PC's address on its current Wi-Fi subnet first, then overlay addresses, then
+any other LAN address, the one that worked last first in each, and shows which path it is on. A LAN address
+goes out over the Wi-Fi it is on, even when Android's default network is mobile data (a Wi-Fi without
+internet).
 
 Every call except `GET /v1/hello` (without a token) and `POST /v1/pair` needs
 `Authorization: Bearer <device token>`; a missing, wrong or revoked token gets 401 (on the WebSocket, the
@@ -236,7 +244,7 @@ address they came from.
 
 | Call | Body / query | Answer |
 |---|---|---|
-| `GET /v1/hello` | | `{app, api, pc, addrs: [{ip, via: tailscale\|lan, later?}], fp}`, plus `device` with a valid token. `later: true` marks the PC's Tailscale address from before, given while Tailscale is off |
+| `GET /v1/hello` | | `{app, api, pc, addrs: [{ip, via: tailscale\|netbird\|lan, later?}], fp}`, plus `device` with a valid token. `via` is descriptive provider metadata; `later: true` marks a VPN's remembered address given while that VPN is off |
 | `POST /v1/pair` | `{code, name}` | `{token, device, pc, api, addrs, fp}`; 403 `{error}` for a wrong, used or expired code |
 | `GET /v1/inbox` | `after`, `limit` (≤ 200) | `{items, next, last}` |
 | `GET /v1/inbox/{id}/file` | | the image or file (404 if gone) |
@@ -248,11 +256,15 @@ An inbox item: `{id, kind, title, at, text?, url?, file?: {name, size, mime}}`.
 **WebSocket.** Text frames are JSON objects; binary frames are PCM audio (16 kHz, mono, s16le) for the
 listen this phone started (frames from any other phone are dropped). On connect the PC sends
 `{"type":"hello", api, pc, addrs, fp, device, inboxLast, state}`; the app takes its address list from
-`addrs`, so a PC whose LAN address changed is found again the next time it says hello (over Tailscale, if
-the old LAN address no longer answers; with Wi-Fi alone, pair again). While the PC's Tailscale is off, its
-`addrs` (and the pairing code) still list its Tailscale address from when it was last up, marked `later`, so
-a phone that connected only on the Wi-Fi still finds the PC from away once Tailscale is on. A hello without
-any Tailscale address keeps the saved one.
+`addrs`, so a PC whose LAN address changed is found again the next time it says hello (over a VPN, if
+the old LAN address no longer answers; with Wi-Fi alone, pair again). While a VPN is off, `addrs` (and the
+pairing code) still list its remembered address from when it was last up, marked `later`, so a phone that
+connected only on the Wi-Fi still finds the PC from away once that VPN is on. Clients should tolerate
+unknown `via` values and accept any address in 100.64.0.0/10; apps that predate NetBird support label it
+Tailscale. This app labels each `via` (`Tailscale`, `NetBird`, `Wi-Fi`) and shows `VPN` for an overlay
+address without provider metadata (an older PC). When both VPNs are up, both distinct addresses are advertised and bound (Tailscale first); an
+identical address from both is deduplicated and reported by `auren doctor`. Auren does not change system
+routes or VPN configuration; overlapping VPN routes can still keep a path from working.
 
 Phone to PC:
 
@@ -313,6 +325,7 @@ close code 4401), `error`. When the server stops or moves, open connections are 
 | `inbox.jsonl`, `files/` (600) | What Auren sent to the phone |
 | `cert.pem`, `key.pem` (600) | The server's self-signed certificate and its private key, made once |
 | `tailscale.json` (600) | This PC's Tailscale address from when Tailscale was last up, for while it's off |
+| `netbird.json` (600) | This PC's NetBird address from when NetBird was last up, for while it's off |
 | `$XDG_RUNTIME_DIR/auren/phone.json` | The server: `on`, `idle`, `port`, `addrs` (`[{ip, via, ok, why}]`), `fp`, `why`, `missing`, `connected` (`[{id, name, via}]`) |
 
 On the phone, the PC's addresses, its certificate fingerprint and the device token are kept in the app's

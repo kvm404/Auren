@@ -46,7 +46,7 @@ import javax.net.ssl.SSLException
 /** Where the link to the PC stands, and what the user can do about it. */
 enum class LinkKind { UNPAIRED, CONNECTING, CONNECTED, UNREACHABLE, SERVER_OFF, REVOKED }
 
-/** [via] is the live path while connected: "Wi-Fi" or "Tailscale". */
+/** [via] is the live path while connected: "Wi-Fi", "Tailscale", "NetBird" or "VPN". */
 data class Link(val kind: LinkKind, val why: String = "", val via: String = "")
 
 enum class Who { YOU, AUREN, NOTE }
@@ -58,8 +58,8 @@ data class Talk(val id: String, val handsFree: Boolean, val heard: Boolean = fal
 
 /**
  * The one connection to the PC, for every screen, the share sheet and the tile. It keeps a WebSocket open
- * while any screen is showing, over the PC's address on this Wi-Fi when there is one and over Tailscale
- * otherwise, always TLS pinned to the PC's certificate. It reconnects with backoff, resends asks the PC
+ * while any screen is showing, over the PC's address on this Wi-Fi when there is one and over its VPN
+ * addresses otherwise, always TLS pinned to the PC's certificate. It reconnects with backoff, resends asks the PC
  * hasn't acked (their ids make a resend that already ran harmless) and, after a reconnect, asks for the
  * replies it missed. A Yes/No is never resent: it answers only the question it was tapped on.
  */
@@ -244,7 +244,7 @@ object Remote {
             val order = tryOrder(pc.hosts, lans.map { it.ip to it.prefix }, pc.last)
             var outcome = Link(LinkKind.UNREACHABLE)
             var greeted = false
-            for (h in order) {                  // Wi-Fi first when the PC is on it, then Tailscale
+            for (h in order) {                  // Wi-Fi first when the PC is on it, then VPNs
                 if (g != gen) break             // paired again while looking: never open a socket to the old PC
                 val (o, hello) = connectOnce(pc, h, g, netOf(h, lans))
                 if (o.kind != LinkKind.UNREACHABLE || outcome.kind == LinkKind.UNREACHABLE) outcome = o
@@ -347,7 +347,7 @@ object Remote {
     private fun greet(m: Incoming.Hello, pc: Pc, to: String) {
         connected = true
         host = to
-        _link.value = Link(LinkKind.CONNECTED, via = pathOf(to))
+        _link.value = Link(LinkKind.CONNECTED, via = pathOf(to, m.via[to].orEmpty()))
         val hosts = mergeHosts(pc.hosts, m.addrs, to)     // a new LAN IP, say
         if (hosts != pc.hosts || pc.last != to) store.pc = pc.copy(hosts = hosts, last = to)
         _pendingVoice.value = null          // a pick sent on the old link: the PC's state says what took
@@ -771,9 +771,7 @@ object Remote {
                     val o = runCatching { JSONObject(r.body?.string().orEmpty()) }.getOrElse { JSONObject() }
                     if (!r.isSuccessful) return@withContext o.optString("error").ifBlank { "The PC said ${r.code}" }
                     val dev = o.optJSONObject("device") ?: JSONObject()
-                    val addrs = o.optJSONArray("addrs")?.let { a ->
-                        Pairing.hosts((0 until a.length()).mapNotNull { a.optJSONObject(it)?.optString("ip") })
-                    }.orEmpty()
+                    val (addrs, _) = pcAddrs(o.optJSONArray("addrs"))
                     val pc = Pc((addrs + h).distinct(), p.port, o.getString("token"), dev.optString("id"),
                         o.optString("pc", p.pc), p.fp, last = h)
                     withContext(Dispatchers.Main) {
@@ -793,7 +791,7 @@ object Remote {
         when {
             wrongPc != null -> "Something at $wrongPc answered, but it isn't ${p.pc}: its certificate doesn't match the code."
             refused -> "Auren isn't serving on ${p.pc}. Is the daemon running? Try auren doctor."
-            else -> "Can't reach ${p.pc}. Is this phone on the same Wi-Fi, or on Tailscale?"
+            else -> "Can't reach ${p.pc}. Is this phone on the same Wi-Fi, or on a VPN (Tailscale or NetBird)?"
         }
     }
 

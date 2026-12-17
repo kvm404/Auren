@@ -682,7 +682,7 @@ Window {
           Timer { interval: 1000; repeat: true; running: phone.pairStage === "showing"; onTriggered: phonePage.now = Date.now() / 1000 }
           readonly property int secsLeft: Math.max(0, Math.round(phone.pairExpires - now))
 
-          Caption { text: "Talk to Auren from the Auren app on your Android phone: on this Wi-Fi, or anywhere over Tailscale." }
+          Caption { text: "Talk to Auren from the Auren app on your Android phone: on this Wi-Fi, or anywhere over Tailscale or NetBird." }
           Group {
             SettingRow {
               indent: 22

@@ -165,7 +165,7 @@ private fun LinkCard(link: Link, onPairAgain: () -> Unit) {
     val pc = Remote.store.pc?.name ?: "your PC"
     val (title, body) = when (link.kind) {
         LinkKind.UNREACHABLE -> "Can't reach $pc" to
-            "Is it awake? At home, join its Wi-Fi. Away, turn on Tailscale on this phone and the PC."
+            "Is it awake? At home, join its Wi-Fi. Away, turn on Tailscale or NetBird on this phone and the PC."
         LinkKind.SERVER_OFF -> "$pc is up, Auren isn't" to "Start Auren on the PC. If it is running, auren doctor says why the phone server is off."
         LinkKind.REVOKED -> "This phone was unpaired" to "Its key was revoked on the PC. Pair again with auren phone pair."
         else -> "" to ""
@@ -178,11 +178,14 @@ private fun LinkCard(link: Link, onPairAgain: () -> Unit) {
         Text(body, color = Au.Dim, fontSize = 13.sp, modifier = Modifier.padding(top = 3.dp))
         Row(Modifier.padding(top = 10.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             when (link.kind) {
-                LinkKind.UNREACHABLE -> GoldButton("Open Tailscale") {
-                    val i = ctx.packageManager.getLaunchIntentForPackage("com.tailscale.ipn")
-                        ?: android.content.Intent(android.content.Intent.ACTION_VIEW,
-                            android.net.Uri.parse("https://play.google.com/store/apps/details?id=com.tailscale.ipn"))
-                    ctx.startActivity(i)
+                LinkKind.UNREACHABLE -> GoldButton("VPN settings") {
+                    runCatching {
+                        ctx.startActivity(android.content.Intent(android.provider.Settings.ACTION_VPN_SETTINGS))
+                    }.onFailure {
+                        runCatching {
+                            ctx.startActivity(android.content.Intent(android.provider.Settings.ACTION_SETTINGS))
+                        }
+                    }
                 }
                 LinkKind.REVOKED -> GoldButton("Pair again", onClick = onPairAgain)
                 else -> Unit

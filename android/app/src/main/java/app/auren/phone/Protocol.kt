@@ -1,5 +1,6 @@
 package app.auren.phone
 
+import org.json.JSONArray
 import org.json.JSONObject
 import java.net.URLDecoder
 
@@ -16,11 +17,14 @@ private fun octets(host: String): List<Int>? {
     return n
 }
 
-/** Tailscale hands out 100.64.0.0/10. */
-fun isTailnet(host: String): Boolean {
+/** Mesh VPNs hand out 100.64.0.0/10 (Tailscale and NetBird included). */
+fun isOverlay(host: String): Boolean {
     val n = octets(host) ?: return false
     return n[0] == 100 && n[1] in 64..127
 }
+
+/** Provider labels for the PC's `via` field; a newer PC or provider falls back to "VPN". */
+val VPN_LABELS = mapOf("tailscale" to "Tailscale", "netbird" to "NetBird")
 
 /** A private LAN address (RFC 1918): what the PC listens on for the phone's Wi-Fi. */
 fun isPrivateLan(host: String): Boolean {
@@ -29,10 +33,26 @@ fun isPrivateLan(host: String): Boolean {
 }
 
 /** The app only ever talks to an address like these, and only over TLS pinned to the PC's certificate. */
-fun isPcAddress(host: String) = isTailnet(host) || isPrivateLan(host)
+fun isPcAddress(host: String) = isOverlay(host) || isPrivateLan(host)
 
-/** How the phone reaches an address, as the app shows it. */
-fun pathOf(host: String) = if (isTailnet(host)) "Tailscale" else "Wi-Fi"
+/** How the phone reaches an address, as the app shows it. [via] is the PC's metadata: "tailscale", "netbird" or "lan". */
+fun pathOf(host: String, via: String = "") = VPN_LABELS[via] ?: if (isOverlay(host)) "VPN" else "Wi-Fi"
+
+/** The PC's advertised [addrs] objects: accepted addresses and their provider from `via`. */
+fun pcAddrs(array: JSONArray?): Pair<List<String>, Map<String, String>> {
+    val hosts = mutableListOf<String>()
+    val via = mutableMapOf<String, String>()
+    if (array == null) return hosts to via
+    for (i in 0 until array.length()) {
+        val o = array.optJSONObject(i) ?: continue
+        val ip = o.optString("ip").trim()
+        if (!isPcAddress(ip)) continue
+        if (ip !in hosts) hosts += ip
+        val v = o.optString("via").trim()
+        if (v.isNotEmpty()) via[ip] = v
+    }
+    return hosts to via
+}
 
 /** Whether [host] is on the network [net]/[prefix] (the phone's own Wi-Fi address and its prefix length). */
 fun onSubnet(host: String, net: String, prefix: Int): Boolean {
@@ -52,21 +72,21 @@ fun onSubnet(host: String, net: String, prefix: Int): Boolean {
  */
 fun tryOrder(hosts: List<String>, wifi: List<Pair<String, Int>>, last: String?): List<String> {
     val local = hosts.filter { h -> isPrivateLan(h) && wifi.any { (ip, n) -> onSubnet(h, ip, n) } }
-    val tail = hosts.filter(::isTailnet)
+    val vpns = hosts.filter(::isOverlay)
     val other = hosts.filter { isPrivateLan(it) && it !in local }
     fun lastFirst(l: List<String>) = l.sortedByDescending { it == last }
-    return (lastFirst(local) + lastFirst(tail) + lastFirst(other)).distinct()
+    return (lastFirst(local) + lastFirst(vpns) + lastFirst(other)).distinct()
 }
 
 /**
  * The PC's addresses after a hello on [to] that listed [said]: what the PC listens on now, plus the address that
- * worked. A hello that lists no Tailscale address (the PC's Tailscale is down for a moment) keeps the saved one,
+ * worked. A hello that lists no VPN address (the PC's VPN is down for a moment) keeps the saved ones,
  * so a LAN hello can't erase the only way back from away.
  */
 fun mergeHosts(saved: List<String>, said: List<String>, to: String): List<String> {
     if (said.isEmpty()) return saved
-    val tail = if (said.any(::isTailnet)) emptyList() else saved.filter(::isTailnet)
-    return (said + to + tail).filter(::isPcAddress).distinct()
+    val vpns = if (said.any(::isOverlay)) emptyList() else saved.filter(::isOverlay)
+    return (said + to + vpns).filter(::isPcAddress).distinct()
 }
 
 private val FINGERPRINT = Regex("[0-9a-f]{64}")
@@ -98,7 +118,7 @@ data class Pairing(val hosts: List<String>, val port: Int, val code: String, val
             return Pairing(hosts, port, code, fp, q["pc"].orEmpty().ifBlank { "PC" })
         }
 
-        /** The addresses the app will use: Tailscale or private LAN ones, nothing else. */
+        /** The addresses the app will use: VPN or private LAN ones, nothing else. */
         fun hosts(raw: List<String>) = raw.map(String::trim).filter(::isPcAddress).distinct()
     }
 }
@@ -213,7 +233,7 @@ data class Device(val id: String, val name: String)
 sealed interface Incoming {
     data class Hello(
         val api: Int, val pc: String, val device: Device?, val inboxLast: Long, val state: AurenState,
-        val addrs: List<String> = emptyList(),
+        val addrs: List<String> = emptyList(), val via: Map<String, String> = emptyMap(),
     ) : Incoming
     data class State(val state: AurenState) : Incoming
     data class Reply(val id: String, val text: String, val at: Double) : Incoming
@@ -237,14 +257,15 @@ sealed interface Incoming {
         fun parse(text: String): Incoming? {
             val o = try { JSONObject(text) } catch (_: Exception) { return null }
             return when (o.optString("type")) {
-                "hello" -> Hello(
-                    o.optInt("api"), o.optString("pc"),
-                    o.optJSONObject("device")?.let { Device(it.optString("id"), it.optString("name")) },
-                    o.optLong("inboxLast"), AurenState.from(o.optJSONObject("state") ?: JSONObject()),
-                    o.optJSONArray("addrs")?.let { a ->
-                        Pairing.hosts((0 until a.length()).mapNotNull { a.optJSONObject(it)?.optString("ip") })
-                    }.orEmpty(),
-                )
+                "hello" -> {
+                    val (addrs, via) = pcAddrs(o.optJSONArray("addrs"))
+                    Hello(
+                        o.optInt("api"), o.optString("pc"),
+                        o.optJSONObject("device")?.let { Device(it.optString("id"), it.optString("name")) },
+                        o.optLong("inboxLast"), AurenState.from(o.optJSONObject("state") ?: JSONObject()),
+                        addrs, via,
+                    )
+                }
                 "state" -> State(AurenState.from(o))
                 "reply" -> Reply(o.optString("id"), o.optString("text"), o.optDouble("at", 0.0))
                 "inbox" -> o.optJSONObject("item")?.let(InboxItem::from)?.let(::Inbox)

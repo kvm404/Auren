@@ -18,7 +18,6 @@
     <uses-feature android:name="android.hardware.microphone" android:required="false" />
 
     <queries>
-        <package android:name="com.tailscale.ipn" />
         <intent>
             <action android:name="android.intent.action.TTS_SERVICE" />
         </intent>

@@ -3,6 +3,7 @@ turn at a time across the desk and the phone."""
 
 import asyncio
 import contextlib
+import ipaddress
 import json
 import os
 import stat
@@ -19,8 +20,12 @@ from auren.daemon import Turn
 
 REAL_LAN_NETWORKS = phone.lan_networks
 REAL_TAILSCALE_IP = phone.tailscale_ip         # before the fixture stubs it (tests never ask this machine's)
+REAL_NETBIRD_IP = phone.netbird_ip
+REAL_VPN_LINKS = phone.vpn_links
 REAL_INSTALLED = integrations._installed       # before conftest replaces it with "everything is installed"
 SESSION = daemon.SESSION
+TAILSCALE_VPN = [{"via": "tailscale", "iface": "tailscale0", "net": "100.64.0.0/10"}]
+NETBIRD_VPN = [{"via": "netbird", "iface": "wt0", "net": "100.101.0.0/16"}]
 
 
 @pytest.fixture(autouse=True)
@@ -30,10 +35,25 @@ def phone_dir(tmp_path, monkeypatch):
                         "INBOX": d / "inbox.jsonl", "FILES": d / "files", "STATUS": tmp_path / "phone.json",
                         "CERT": d / "cert.pem", "KEY": d / "key.pem", "PAIR_QR": tmp_path / "phone-pair.png",
                         "APP_QR": tmp_path / "phone-app.png",
-                        "TAILSCALE_SEEN": d / "tailscale.json"}.items():
+                        "TAILSCALE_SEEN": d / "tailscale.json", "NETBIRD_SEEN": d / "netbird.json"}.items():
         monkeypatch.setattr(phone, name, value)
     monkeypatch.setattr(phone_server, "STATE_FILE", tmp_path / "state.json")
     monkeypatch.setattr(phone, "tailscale_ip", lambda: (None, "Tailscale is off"))     # never this machine's
+    monkeypatch.setattr(phone, "netbird_ip", lambda: (None, "NetBird is off"))         # nor this machine's
+    def vpn_links(bound):
+        out = []
+        for item in bound:
+            via = item.get("via")
+            if via == "tailscale":
+                out.append({"via": "tailscale", "iface": "tailscale0", "net": phone.OVERLAY})
+            elif via == "netbird" and phone.is_overlay(str(item.get("ip", ""))):
+                try:
+                    net = ipaddress.ip_network(f"{item['ip']}/16", strict=False)
+                except ValueError:
+                    net = phone.OVERLAY
+                out.append({"via": "netbird", "iface": "wt0", "net": net})
+        return out
+    monkeypatch.setattr(phone, "vpn_links", vpn_links)                                   # nor its interfaces
     from auren import doctor
     monkeypatch.setattr(doctor, "UFW_RULES", tmp_path / "no-ufw.rules")               # nor its firewall
     monkeypatch.setattr(phone, "lan_networks", lambda ips: sorted(f"{ip.rsplit('.', 1)[0]}.0/24" for ip in ips))
@@ -164,8 +184,10 @@ def test_the_lan_addresses_are_private_and_on_real_interfaces(tmp_path, monkeypa
 def test_the_server_listens_on_tailscale_and_the_lan(monkeypatch):
     monkeypatch.setattr(phone, "tailscale_ip", lambda: ("100.92.1.2", ""))
     monkeypatch.setattr(phone, "lan_addresses", lambda: (["192.168.0.100"], ""))
-    assert phone.addresses() == ([("100.92.1.2", "tailscale"), ("192.168.0.100", "lan")], {})
-    assert phone.addresses(lan=False) == ([("100.92.1.2", "tailscale")], {"lan": "off (phone.lan = false)"})
+    assert phone.addresses() == ([("100.92.1.2", "tailscale"), ("192.168.0.100", "lan")],
+                                 {"netbird": "NetBird is off"})
+    assert phone.addresses(lan=False) == ([("100.92.1.2", "tailscale")],
+                                          {"netbird": "NetBird is off", "lan": "off (phone.lan = false)"})
     monkeypatch.setattr(phone, "tailscale_ip", lambda: (None, "Tailscale is off"))
     monkeypatch.setattr(phone, "lan_addresses", lambda: ([], ""))
     addrs, why = phone.addresses()
@@ -193,13 +215,13 @@ def test_doctor_says_how_to_open_the_port_when_ufw_blocks_it(monkeypatch, tmp_pa
     rules.write_text("-A ufw-user-input -p tcp --dport 53317 -j ACCEPT\n")
     monkeypatch.setattr(doctor, "UFW_RULES", rules)
     monkeypatch.setattr(doctor, "_run", lambda cmd: (0, "active"))
-    blocked = doctor.firewall_check(8735, ["192.168.0.0/24"], tailscale=True)
+    blocked = doctor.firewall_check(8735, ["192.168.0.0/24"], TAILSCALE_VPN)
     assert blocked.status == doctor.WARN
     assert "from 192.168.0.0/24 to any port 8735" in blocked.fix and "in on tailscale0" in blocked.fix
     rules.write_text("-A ufw-user-input -p tcp --dport 8735 -s 192.168.0.0/16 -j ACCEPT\n")
-    assert doctor.firewall_check(8735, ["192.168.0.0/24"], tailscale=False).status == doctor.OK
+    assert doctor.firewall_check(8735, ["192.168.0.0/24"], []).status == doctor.OK
     monkeypatch.setattr(doctor, "_run", lambda cmd: (3, "inactive"))
-    assert doctor.firewall_check(8735, ["192.168.0.0/24"], tailscale=True) is None       # no ufw: nothing to say
+    assert doctor.firewall_check(8735, ["192.168.0.0/24"], TAILSCALE_VPN) is None       # no ufw: nothing to say
 
 
 # --- the inbox -----------------------------------------------------------------------------------
@@ -1811,13 +1833,13 @@ def test_doctor_checks_each_path_through_the_firewall(monkeypatch, tmp_path):
     monkeypatch.setattr(doctor, "UFW_RULES", rules)
     monkeypatch.setattr(doctor, "_run", lambda cmd: (0, "active"))
     rules.write_text("-A ufw-user-input -i tailscale0 -p tcp --dport 8735 -j ACCEPT\n")
-    lan = doctor.firewall_check(8735, ["192.168.0.0/24"], tailscale=True)
+    lan = doctor.firewall_check(8735, ["192.168.0.0/24"], TAILSCALE_VPN)
     assert lan.status == doctor.WARN and "Wi-Fi/LAN" in lan.detail
     assert "from 192.168.0.0/24" in lan.fix and "tailscale0" not in lan.fix
     rules.write_text("-A ufw-user-input -p tcp --dport 8735 -s 10.0.0.0/8 -j ACCEPT\n")     # another subnet
-    assert doctor.firewall_check(8735, ["192.168.0.0/24"], tailscale=False).status == doctor.WARN
+    assert doctor.firewall_check(8735, ["192.168.0.0/24"], []).status == doctor.WARN
     rules.write_text("-A ufw-user-input -p tcp --dport 8735 -j ACCEPT\n")                    # from anywhere
-    assert doctor.firewall_check(8735, ["192.168.0.0/24"], tailscale=True).status == doctor.OK
+    assert doctor.firewall_check(8735, ["192.168.0.0/24"], TAILSCALE_VPN).status == doctor.OK
 
 
 def test_phone_pair_refuses_a_dead_daemons_status(monkeypatch, capsys):
@@ -1895,17 +1917,17 @@ def test_doctor_sees_a_rule_for_every_port_and_tailscales_own(monkeypatch, tmp_p
     prefs = {"NetfilterMode": 2}
     monkeypatch.setattr(doctor, "_run", lambda cmd: (0, json.dumps(prefs)) if cmd[1:] == ["debug", "prefs"] else (0, "active"))
     rules.write_text("-A ufw-user-input -s 192.168.31.0/24 -j ACCEPT\n")
-    assert doctor.firewall_check(8735, ["192.168.31.0/24"], tailscale=True).status == doctor.OK
+    assert doctor.firewall_check(8735, ["192.168.31.0/24"], TAILSCALE_VPN).status == doctor.OK
     for other in ("-A ufw-user-input -p udp -s 192.168.31.0/24 -j ACCEPT",           # UDP only
                   "-A ufw-user-input -p tcp --dport 22 -s 192.168.31.0/24 -j ACCEPT",  # another port
                   "-A ufw-user-input -p udp -d 172.17.0.1 --dport 53 -s 192.168.0.0/16 -j ACCEPT"):
         rules.write_text(other + "\n")
-        assert doctor.firewall_check(8735, ["192.168.31.0/24"], tailscale=True).status == doctor.WARN
+        assert doctor.firewall_check(8735, ["192.168.31.0/24"], TAILSCALE_VPN).status == doctor.WARN
     rules.write_text("-A ufw-user-input -p tcp -m multiport --dports 8000,8735 -j ACCEPT\n")
-    assert doctor.firewall_check(8735, ["192.168.31.0/24"], tailscale=True).status == doctor.OK
+    assert doctor.firewall_check(8735, ["192.168.31.0/24"], TAILSCALE_VPN).status == doctor.OK
     prefs["NetfilterMode"] = 1                                       # nodivert: ufw decides for tailscale0 too
     rules.write_text("-A ufw-user-input -s 192.168.31.0/24 -j ACCEPT\n")
-    ts = doctor.firewall_check(8735, ["192.168.31.0/24"], tailscale=True)
+    ts = doctor.firewall_check(8735, ["192.168.31.0/24"], TAILSCALE_VPN)
     assert ts.status == doctor.WARN and "Tailscale" in ts.detail and "tailscale0" in ts.fix
 
 
@@ -2059,7 +2081,7 @@ def test_the_firewall_check_counts_only_rules_that_let_the_phone_in(monkeypatch,
                      ("-A ufw-user-input -p tcp --sport 22 -j ACCEPT", False),  # only from a source port
                      ("-A ufw-user-input -p tcp -d 10.0.0.5 -j ACCEPT", False)]:
         rules.write_text(line + "\n")
-        assert (doctor.firewall_check(8735, lan, tailscale=False).status == doctor.OK) is ok, line
+        assert (doctor.firewall_check(8735, lan, []).status == doctor.OK) is ok, line
 
 
 def test_the_firewalls_list_of_apps_is_read_defensively():
@@ -2208,9 +2230,9 @@ def test_the_firewall_check_follows_ufws_first_match(monkeypatch, tmp_path):
     from auren import doctor
     rules = _ufw(monkeypatch, tmp_path, "-A ufw-user-input -p tcp --dport 8735 -j DROP\n"
                  "-A ufw-user-input -p tcp --dport 8735 -s 192.168.1.0/24 -j ACCEPT\n")
-    gaps = doctor.ufw_gaps(8735, ["192.168.1.0/24"], tailscale=False)
+    gaps = doctor.ufw_gaps(8735, ["192.168.1.0/24"], [])
     assert gaps == {"blocked": ["Wi-Fi/LAN"], "denied": ["Wi-Fi/LAN"], "cmds": []}
-    check = doctor.firewall_check(8735, ["192.168.1.0/24"], tailscale=False)
+    check = doctor.firewall_check(8735, ["192.168.1.0/24"], [])
     assert check.status == doctor.WARN and "ufw status numbered" in check.fix and "auren phone allow" not in check.fix
     fw = phone.firewall(8735, LAN)
     assert fw["cmds"] == [] and "deny rule" in fw["why"]
@@ -2219,7 +2241,7 @@ def test_the_firewall_check_follows_ufws_first_match(monkeypatch, tmp_path):
     assert phone.firewall(8735, LAN) == {}
     rules.write_text("-A ufw-user-input -p tcp --dport 8735 -s 192.168.1.66 -j REJECT\n"      # one phone's address
                      "-A ufw-user-input -p tcp --dport 8735 -j ACCEPT\n")
-    assert doctor.ufw_gaps(8735, ["192.168.1.0/24"], tailscale=False)["denied"] == ["Wi-Fi/LAN"]
+    assert doctor.ufw_gaps(8735, ["192.168.1.0/24"], [])["denied"] == ["Wi-Fi/LAN"]
 
 
 @pytest.mark.parametrize("rule, covered", [
@@ -2233,14 +2255,14 @@ def test_the_firewall_check_follows_ufws_first_match(monkeypatch, tmp_path):
 def test_the_firewall_check_counts_a_rule_only_for_all_of_the_subnet(monkeypatch, tmp_path, rule, covered):
     from auren import doctor
     _ufw(monkeypatch, tmp_path, rule + "\n")
-    assert (doctor.ufw_gaps(8735, ["192.168.1.0/24"], tailscale=False)["blocked"] == []) is covered
+    assert (doctor.ufw_gaps(8735, ["192.168.1.0/24"], [])["blocked"] == []) is covered
 
 
 def test_the_firewall_check_takes_each_lan_and_tailscale_separately(monkeypatch, tmp_path):
     from auren import doctor
     _ufw(monkeypatch, tmp_path, "-A ufw-user-input -s 192.168.1.0/24 -j ACCEPT\n"
          "-A ufw-user-input -i tailscale0 -p tcp --dport 8735 -s 100.101.102.103 -j ACCEPT\n", netfilter=1)
-    gaps = doctor.ufw_gaps(8735, ["10.0.0.0/24", "192.168.1.0/24"], tailscale=True)
+    gaps = doctor.ufw_gaps(8735, ["10.0.0.0/24", "192.168.1.0/24"], TAILSCALE_VPN)
     assert gaps["blocked"] == ["Wi-Fi/LAN", "Tailscale"]                    # one tailnet address isn't the tailnet
     assert [c[c.index("from") + 1] for c in gaps["cmds"]] == ["10.0.0.0/24", "100.64.0.0/10"]
     assert gaps["cmds"][1][:7] == ["ufw", "allow", "in", "on", "tailscale0", "from", "100.64.0.0/10"]
@@ -2252,15 +2274,15 @@ def test_a_firewall_it_cant_read_isnt_called_open(monkeypatch, tmp_path, capsys)
     rules = _ufw(monkeypatch, tmp_path, OMARCHY_DEFAULT)
     monkeypatch.setattr(type(rules), "read_text", lambda self, *a, **k: (_ for _ in ()).throw(PermissionError(13, "Permission denied")))
     with pytest.raises(OSError):
-        doctor.ufw_gaps(8735, ["192.168.1.0/24"], tailscale=False)
-    assert doctor.firewall_check(8735, ["192.168.1.0/24"], tailscale=False).status == doctor.WARN
+        doctor.ufw_gaps(8735, ["192.168.1.0/24"], [])
+    assert doctor.firewall_check(8735, ["192.168.1.0/24"], []).status == doctor.WARN
     assert "couldn't be read" in phone.firewall(8735, LAN)["unknown"]
     monkeypatch.setattr(phone, "addresses", lambda lan=True: ([("192.168.1.20", "lan")], {}))
     monkeypatch.setattr(phone, "allow", lambda cmds: pytest.fail("nothing to run"))
     assert phone.main(["allow", "--json"]) == 1
     assert "couldn't be read" in json.loads(capsys.readouterr().out)["error"]
     monkeypatch.setattr(doctor, "_run", lambda cmd: (3, "inactive"))           # unreadable, ufw off: no firewall
-    assert doctor.ufw_gaps(8735, ["192.168.1.0/24"], tailscale=False) is None
+    assert doctor.ufw_gaps(8735, ["192.168.1.0/24"], []) is None
 
 
 def test_lan_networks_use_the_interfaces_prefix(monkeypatch):
@@ -2270,3 +2292,287 @@ def test_lan_networks_use_the_interfaces_prefix(monkeypatch):
     monkeypatch.setattr(phone.subprocess, "run", lambda *a, **k: subprocess.CompletedProcess(a, 0, out, ""))
     assert REAL_LAN_NETWORKS(["192.168.31.214", "10.1.2.3", "172.16.5.9"]) == [
         "10.1.0.0/16", "172.16.5.0/24", "192.168.31.0/24"]                   # unknown: a /24
+
+
+# --- NetBird and the mesh-VPN abstraction --------------------------------------------------------
+
+
+def _netbird_run(monkeypatch, status=None, stdout=None, rc=0, stderr="", timeout=False):
+    import subprocess
+    monkeypatch.setattr(phone.shutil, "which", lambda name: "/usr/bin/netbird" if name == "netbird" else None)
+
+    def run(cmd, **kw):
+        assert cmd == ["/usr/bin/netbird", "status", "--json"]
+        if timeout:
+            raise subprocess.TimeoutExpired(cmd, kw.get("timeout", 5))
+        return subprocess.CompletedProcess(cmd, rc, stdout if stdout is not None else json.dumps(status), stderr)
+    monkeypatch.setattr(phone.subprocess, "run", run)
+
+
+def test_netbird_reads_current_and_legacy_status_and_remembers_its_address(monkeypatch):
+    _netbird_run(monkeypatch, {"netbirdIp": "100.101.226.147/16", "daemonStatus": "Connected",
+                              "management": {"connected": True}})
+    assert REAL_NETBIRD_IP() == ("100.101.226.147", "")
+    assert phone.known_netbird() == "100.101.226.147"
+    assert stat.S_IMODE(os.stat(phone.NETBIRD_SEEN).st_mode) == 0o600
+    assert phone.NETBIRD_SEEN.read_text() != "" and "100.101.226.147" in phone.NETBIRD_SEEN.read_text()
+    _netbird_run(monkeypatch, {"localPeerState": {"ip": "100.83.4.5/16"}})
+    assert REAL_NETBIRD_IP() == ("100.83.4.5", "")
+    assert phone.known_netbird() == "100.83.4.5"
+
+
+def test_netbird_unavailable_states_and_bad_output(monkeypatch):
+    _netbird_run(monkeypatch, {"netbirdIp": "100.83.4.5/16", "daemonStatus": "Disconnected"})
+    assert REAL_NETBIRD_IP() == (None, "NetBird is off: netbird up")
+    assert phone.known_netbird() == "100.83.4.5"                         # remembered while off
+    _netbird_run(monkeypatch, {"netbirdIp": "100.83.4.5/16", "management": {"connected": False}})
+    assert REAL_NETBIRD_IP() == (None, "NetBird is off: netbird up")
+    _netbird_run(monkeypatch, {"netbirdIp": "100.83.4.5/16", "daemonStatus": "NeedsLogin"})
+    assert REAL_NETBIRD_IP() == (None, "NetBird is logged out: netbird up")
+    _netbird_run(monkeypatch, {"netbirdIp": "192.168.1.5/24", "daemonStatus": "Connected"})
+    assert REAL_NETBIRD_IP()[1].startswith("NetBird's address is outside")
+    _netbird_run(monkeypatch, stdout="not json")
+    assert "didn't say how it is" in REAL_NETBIRD_IP()[1]
+    _netbird_run(monkeypatch, timeout=True)
+    assert REAL_NETBIRD_IP() == (None, "netbird didn't answer (TimeoutExpired)")
+    monkeypatch.setattr(phone.shutil, "which", lambda name: None)
+    assert REAL_NETBIRD_IP() == (None, "NetBird isn't installed")
+
+
+def test_addresses_advertise_tailscale_then_netbird_then_lan_and_dedupe(monkeypatch):
+    monkeypatch.setattr(phone, "tailscale_ip", lambda: ("100.92.1.2", ""))
+    monkeypatch.setattr(phone, "netbird_ip", lambda: ("100.83.4.5", ""))
+    monkeypatch.setattr(phone, "lan_addresses", lambda: (["192.168.0.100"], ""))
+    assert phone.addresses() == ([("100.92.1.2", "tailscale"), ("100.83.4.5", "netbird"), ("192.168.0.100", "lan")], {})
+    monkeypatch.setattr(phone, "netbird_ip", lambda: ("100.92.1.2", ""))
+    addrs, why = phone.addresses()
+    assert addrs == [("100.92.1.2", "tailscale"), ("192.168.0.100", "lan")]
+    assert why["netbird"] == "the same address as Tailscale"
+
+
+def test_reach_keeps_each_vpns_remembered_address_while_another_is_up():
+    phone.remember_tailscale("100.92.1.2")
+    phone.remember_netbird("100.83.4.5")
+    lan = [{"ip": "192.168.1.20", "via": "lan"}]
+    both = [{"ip": "100.92.1.2", "via": "tailscale", "later": True},
+            {"ip": "100.83.4.5", "via": "netbird", "later": True}]
+    assert phone.reach(lan) == lan + both
+    nb = [{"ip": "100.83.4.5", "via": "netbird"}]
+    ts = [{"ip": "100.92.1.2", "via": "tailscale"}]
+    assert phone.reach(nb + lan) == nb + lan + [{"ip": "100.92.1.2", "via": "tailscale", "later": True}]
+    assert phone.reach(ts + lan) == ts + lan + [{"ip": "100.83.4.5", "via": "netbird", "later": True}]
+    assert phone.reach(nb + ts + lan) == nb + ts + lan                    # nothing remembered when both up
+    phone.NETBIRD_SEEN.write_text('{"ip": "8.8.8.8"}')                    # never a non-overlay address
+    assert phone.known_netbird() is None and phone.reach(lan) == lan + both[:1]
+    phone.NETBIRD_SEEN.write_text("not json")
+    assert phone.known_netbird() is None
+
+
+def test_note_vpns_remembers_both_providers(monkeypatch):
+    monkeypatch.setattr(phone, "tailscale_ip", lambda: ("100.92.1.2", ""))
+    monkeypatch.setattr(phone, "netbird_ip", lambda: ("100.83.4.5", ""))
+    phone.note_vpns()
+    assert phone.known_tailscale() == "100.92.1.2" and phone.known_netbird() == "100.83.4.5"
+
+
+def test_vpn_links_use_the_verified_interface_and_subnet(monkeypatch):
+    import subprocess
+    links = [
+        {"ifname": "wt0", "addr_info": [{"family": "inet", "local": "100.101.226.147", "prefixlen": 16}]},
+        {"ifname": "tailscale0", "addr_info": [{"family": "inet", "local": "100.92.1.2", "prefixlen": 32}]},
+        {"ifname": "bad name", "addr_info": [{"family": "inet", "local": "100.83.4.5", "prefixlen": 16}]},
+    ]
+    monkeypatch.setattr(phone.shutil, "which", lambda name: "/usr/bin/ip" if name == "ip" else None)
+    monkeypatch.setattr(phone.subprocess, "run", lambda *a, **k: subprocess.CompletedProcess(a, 0, json.dumps(links), ""))
+    got = REAL_VPN_LINKS([{"ip": "100.92.1.2", "via": "tailscale"},
+                          {"ip": "100.101.226.147", "via": "netbird"},
+                          {"ip": "100.83.4.5", "via": "netbird"},
+                          {"ip": "192.168.1.20", "via": "lan"},
+                          {"ip": "100.92.1.2", "via": "netbird"}])
+    assert got == [{"via": "tailscale", "iface": "tailscale0", "net": phone.OVERLAY},
+                   {"via": "netbird", "iface": "wt0", "net": ipaddress.ip_network("100.101.0.0/16")}]
+    links2 = [{"ifname": "wt0", "addr_info": [{"family": "inet", "local": "100.83.4.5", "prefixlen": 32}]}]
+    monkeypatch.setattr(phone.subprocess, "run", lambda *a, **k: subprocess.CompletedProcess(a, 0, json.dumps(links2), ""))
+    assert REAL_VPN_LINKS([{"ip": "100.83.4.5", "via": "netbird"}])[0]["net"] == phone.OVERLAY
+    assert REAL_VPN_LINKS([{"ip": "100.99.9.9", "via": "netbird"}]) == [
+        {"via": "netbird", "iface": None, "net": None}]                           # not on a local interface: unresolved
+    for names in (("wt0", "wt1"), ("wt0", "vpn+1")):  # a second interface with a name we wouldn't accept still counts
+        for order in ([0, 1], [1, 0]):
+            dup = [{"ifname": n, "addr_info": [{"family": "inet", "local": "100.83.4.5", "prefixlen": 16}]}
+                   for n in names]
+            dup = [dup[i] for i in order]
+            monkeypatch.setattr(phone.subprocess, "run",
+                                lambda *a, dup=dup, **k: subprocess.CompletedProcess(a, 0, json.dumps(dup), ""))
+            assert REAL_VPN_LINKS([{"ip": "100.83.4.5", "via": "netbird"}]) == [
+                {"via": "netbird", "iface": None, "net": None}]
+    monkeypatch.setattr(phone.shutil, "which", lambda name: None)
+    assert REAL_VPN_LINKS([{"ip": "100.92.1.2", "via": "tailscale"}]) == [
+        {"via": "tailscale", "iface": None, "net": None}]                         # no ip: unresolved, not open
+
+
+def test_unresolved_vpn_paths_are_never_reported_as_firewall_success(monkeypatch, tmp_path):
+    from auren import doctor
+    unresolved = [{"ip": "100.101.226.147", "via": "netbird"}]
+    _ufw(monkeypatch, tmp_path, OMARCHY_DEFAULT)
+    monkeypatch.setattr(phone, "vpn_links", lambda bound: [
+        {"via": b["via"], "iface": None, "net": None} for b in bound if b.get("via") in phone.VPN_NAMES])
+    gaps = doctor.ufw_gaps(8735, [], [{"via": "netbird", "iface": None, "net": None}])
+    assert gaps["blocked"] == ["NetBird"] and gaps["unknown"] == ["NetBird"] and gaps["cmds"] == []
+    check = doctor.firewall_check(8735, [], [{"via": "netbird", "iface": None, "net": None}])
+    assert check.status == doctor.WARN and "couldn't check the firewall" in check.detail and "NetBird" in check.detail
+    fw = phone.firewall(8735, unresolved)
+    assert fw["cmds"] == [] and "Couldn't check the firewall" in fw["why"] and "NetBird" in fw["why"]
+
+
+def test_mixed_blocked_and_unresolved_paths_reported_honestly(monkeypatch, tmp_path, capsys):
+    from auren import doctor
+    _ufw(monkeypatch, tmp_path, OMARCHY_DEFAULT)
+    vpns = [{"via": "netbird", "iface": None, "net": None}]
+    gap = doctor.ufw_gaps(8735, ["192.168.1.0/24"], vpns)
+    assert gap["blocked"] == ["Wi-Fi/LAN", "NetBird"] and gap["unknown"] == ["NetBird"]
+    check = doctor.firewall_check(8735, ["192.168.1.0/24"], vpns)
+    assert check.status == doctor.WARN
+    assert "ufw blocks port 8735 over Wi-Fi/LAN" in check.detail and "over Wi-Fi/LAN and NetBird" not in check.detail
+    assert "couldn't check NetBird" in check.detail
+    monkeypatch.setattr(phone, "addresses", lambda lan=True: ([("192.168.1.20", "lan"),
+                                                              ("100.101.226.147", "netbird")], {}))
+    monkeypatch.setattr(phone, "vpn_links", lambda bound: [
+        {"via": b["via"], "iface": None, "net": None} for b in bound if b.get("via") in phone.VPN_NAMES])
+
+    def ufw_adds_lan(cmds):
+        assert cmds == [["ufw", "allow", "from", "192.168.1.0/24", "to", "any", "port", "8735", "proto", "tcp",
+                         "comment", "auren phone"]]
+        (tmp_path / "user.rules").write_text(OMARCHY_DEFAULT +
+                                             "-A ufw-user-input -s 192.168.1.0/24 -j ACCEPT\n")
+        return ""
+    monkeypatch.setattr(phone, "allow", ufw_adds_lan)
+    assert phone.main(["allow", "--json"]) == 1
+    err = json.loads(capsys.readouterr().out)["error"]
+    assert "Couldn't check the firewall" in err and "NetBird" in err and "still keeps" not in err
+
+
+def test_allow_keeps_full_mixed_diagnostic_with_deny_and_unchecked_vpn(monkeypatch, tmp_path, capsys):
+    from auren import doctor
+    rules = _ufw(monkeypatch, tmp_path, "-A ufw-user-input -i tailscale0 -s 100.64.0.0/10 -p tcp --dport 8735 -j DROP\n",
+                 netfilter=1)
+    monkeypatch.setattr(phone, "addresses", lambda lan=True: ([("192.168.1.20", "lan"), ("100.92.1.2", "tailscale"),
+                                                              ("100.101.226.147", "netbird")], {}))
+
+    def links(bound):
+        out = []
+        for b in bound:
+            if b.get("via") == "tailscale":
+                out.append({"via": "tailscale", "iface": "tailscale0", "net": phone.OVERLAY})
+            elif b.get("via") == "netbird":
+                out.append({"via": "netbird", "iface": None, "net": None})
+        return out
+    monkeypatch.setattr(phone, "vpn_links", links)
+
+    def allow_writes_lan(cmds):
+        assert cmds == [["ufw", "allow", "from", "192.168.1.0/24", "to", "any", "port", "8735", "proto", "tcp",
+                         "comment", "auren phone"]]
+        with rules.open("a") as f:
+            f.write("-A ufw-user-input -s 192.168.1.0/24 -j ACCEPT\n")
+        return ""
+    monkeypatch.setattr(phone, "allow", allow_writes_lan)
+    assert phone.main(["allow", "--json"]) == 1
+    err = json.loads(capsys.readouterr().out)["error"]
+    assert "over Tailscale" in err and "Couldn't check the firewall" in err and "NetBird" in err
+    assert "deny rule" in err and "still keeps" not in err
+    gaps = doctor.ufw_gaps(8735, ["192.168.1.0/24"], [{"via": "netbird", "iface": None, "net": None}])
+    assert gaps["blocked"] == ["NetBird"] and gaps["unknown"] == ["NetBird"]      # LAN rule now present
+
+
+def test_inactive_vpn_interface_deny_does_not_block_lan_remediation(monkeypatch, tmp_path):
+    from auren import doctor
+    lan_cmd = ["ufw", "allow", "from", "192.168.1.0/24", "to", "any", "port", "8735", "proto", "tcp",
+               "comment", "auren phone"]
+    for iface in ("tailscale0", "wt0"):
+        _ufw(monkeypatch, tmp_path, f"-A ufw-user-input -i {iface} -p tcp --dport 8735 -j DROP\n")
+        gaps = doctor.ufw_gaps(8735, ["192.168.1.0/24"], [])
+        assert gaps["denied"] == [] and gaps["blocked"] == ["Wi-Fi/LAN"] and gaps["cmds"] == [lan_cmd]
+
+
+def test_vpn_probes_run_concurrently(monkeypatch):
+    import threading
+    barrier = threading.Barrier(2, timeout=2)
+
+    def probe(ip):
+        def call():
+            barrier.wait()                              # sequential probes would time out here
+            return ip, ""
+        return call
+    monkeypatch.setattr(phone, "tailscale_ip", probe("100.92.1.2"))
+    monkeypatch.setattr(phone, "netbird_ip", probe("100.83.4.5"))
+    monkeypatch.setattr(phone, "lan_addresses", lambda: (["192.168.0.100"], ""))
+    assert phone.addresses() == ([("100.92.1.2", "tailscale"), ("100.83.4.5", "netbird"),
+                                  ("192.168.0.100", "lan")], {})
+    phone.TAILSCALE_SEEN.unlink(missing_ok=True)
+    phone.NETBIRD_SEEN.unlink(missing_ok=True)
+    assert phone._probe_vpns() == [("tailscale", "100.92.1.2", ""), ("netbird", "100.83.4.5", "")]
+
+
+def test_vpn_warning_uses_the_other_active_path_or_lan_disabled(monkeypatch):
+    ts_up = [{"ip": "100.92.1.2", "via": "tailscale", "ok": True}]
+    st = {"missing": {"netbird": "NetBird is off: netbird up"}, "addrs": ts_up}
+    assert phone.vpn_warn(st) == ("NetBird is off on this PC; the phone reaches it over Tailscale for now."
+                                  " Turn NetBird on (netbird up) to use it too.")
+    st = {"missing": {"netbird": "NetBird is off: netbird up"}, "addrs": []}
+    assert "only on this Wi-Fi" in phone.vpn_warn(st)
+    st = {"missing": {"netbird": "NetBird is off: netbird up", "lan": "off (phone.lan = false)"}, "addrs": []}
+    assert "only on this Wi-Fi" not in phone.vpn_warn(st) and "can't reach it from elsewhere until" in phone.vpn_warn(st)
+    st = {"missing": {"netbird": "the same address as Tailscale"}, "addrs": ts_up}
+    assert phone.vpn_warn(st) == "NetBird: the same address as Tailscale."
+
+
+def test_netbird_firewall_rule_and_tailscale_exemption_stays_tailscale_only(monkeypatch, tmp_path):
+    from auren import doctor
+    ts = [{"ip": "100.92.1.2", "via": "tailscale"}]
+    nb = [{"ip": "100.101.226.147", "via": "netbird"}]
+    _ufw(monkeypatch, tmp_path, "-A ufw-user-input -s 192.168.1.0/24 -j ACCEPT\n"
+         "-A ufw-user-input -i tailscale0 -s 100.64.0.0/10 -j ACCEPT\n", netfilter=2)
+    fw = phone.firewall(8735, LAN + ts + nb)
+    assert fw["cmds"] == [["ufw", "allow", "in", "on", "wt0", "from", "100.101.0.0/16", "to", "any", "port", "8735",
+                           "proto", "tcp", "comment", "auren phone"]]
+    assert fw["why"] == "The firewall (ufw) keeps phones out over NetBird."
+    gaps = doctor.ufw_gaps(8735, ["192.168.1.0/24"], TAILSCALE_VPN + NETBIRD_VPN)
+    assert gaps["blocked"] == ["NetBird"] and gaps["denied"] == []
+    assert gaps["cmds"][0][:7] == ["ufw", "allow", "in", "on", "wt0", "from", "100.101.0.0/16"]
+    rules = OMARCHY_DEFAULT
+    _ufw(monkeypatch, tmp_path, rules + "-A ufw-user-input -s 192.168.1.0/24 -j ACCEPT\n"
+         "-A ufw-user-input -i eth0 -p tcp --dport 8735 -s 10.0.0.0/8 -j DROP\n", netfilter=2)
+    gaps = doctor.ufw_gaps(8735, ["192.168.1.0/24"], TAILSCALE_VPN + NETBIRD_VPN)
+    assert gaps["denied"] == [] and "NetBird" in gaps["blocked"]
+    assert any(c[4] == "wt0" and c[6] == "100.101.0.0/16" for c in gaps["cmds"])
+
+
+def test_doctor_reports_netbird_and_hides_the_unneeded_install_hint(monkeypatch):
+    from auren import doctor, settings
+    monkeypatch.setattr(settings, "current", lambda: {"phone.enabled": True, "phone.lan": True})
+    monkeypatch.setattr(doctor, "_run", lambda cmd: (0, "inactive"))
+    monkeypatch.setattr(phone, "addresses", lambda lan=True: ([("100.101.226.147", "netbird"), ("192.168.1.20", "lan")],
+                                                              {"tailscale": "Tailscale isn't installed"}))
+    found = {c.name: c for c in doctor.phone_checks()}
+    assert found["NetBird"].status == doctor.OK and found["NetBird"].detail == "100.101.226.147"
+    assert "Tailscale" not in found                                     # another VPN is active: no install hint
+    monkeypatch.setattr(phone, "addresses", lambda lan=True: ([("192.168.1.20", "lan")],
+                                                              {"netbird": "NetBird is off: netbird up",
+                                                               "tailscale": "Tailscale isn't installed"}))
+    found = {c.name: c for c in doctor.phone_checks()}
+    assert found["NetBird"].status == doctor.WARN and "netbird up" in found["NetBird"].fix
+    assert "Tailscale" not in found
+    monkeypatch.setattr(phone, "addresses", lambda lan=True: ([("192.168.1.20", "lan")],
+                                                              {"tailscale": "Tailscale isn't installed",
+                                                               "netbird": "NetBird isn't installed"}))
+    found = {c.name: c for c in doctor.phone_checks()}
+    assert found["Tailscale"].status == doctor.WARN and "NetBird" not in found
+
+
+def test_conn_reports_the_path_it_came_in_on():
+    class WS:
+        scope = {"server": ("100.83.4.5", 8735)}
+    assert phone_server.Conn(WS(), {"id": "d"}, [{"ip": "100.83.4.5", "via": "netbird"}]).via == "netbird"
+    assert phone_server.Conn(WS(), {"id": "d"}, []).via == "vpn"        # unknown local overlay: not mislabelled
+    class WS2:
+        scope = {"server": ("192.168.1.20", 8735)}
+    assert phone_server.Conn(WS2(), {"id": "d"}, []).via == "lan"

@@ -139,7 +139,8 @@ The Android app works with Auren on a Mac as it does on Omarchy ([Phone remote](
 3. The paired phones are listed below, with **Unpair**.
 
 The phone reaches the Mac on the same Wi-Fi. To use it from anywhere, install
-[Tailscale](https://tailscale.com/download/mac) on both and turn it on from its menu bar icon.
+[Tailscale](https://tailscale.com/download/mac) or [NetBird](https://netbird.io) on both and turn it on
+from its menu bar icon.
 
 **The firewall.** If the macOS firewall is on (System Settings → Network → Firewall), macOS asks once,
 when Auren first listens for a phone, whether **python3.x** (Auren's Python; it may say **Auren**) may

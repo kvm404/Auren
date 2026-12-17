@@ -124,8 +124,8 @@ while Auren thinks or works stops the answer as always; `cancel` stops it at any
 
 ## Phone remote
 
-The phone talks to the daemon over HTTPS and a secure WebSocket on the Tailscale address or a private
-LAN address, pinned to the PC's self-signed certificate, with a device token; the protocol is in
+The phone talks to the daemon over HTTPS and a secure WebSocket on an active VPN address (Tailscale or
+NetBird) or a private LAN address, pinned to the PC's self-signed certificate, with a device token; the protocol is in
 [phone.md](phone.md#protocol-api-v1). A phone sets the PC's voice with `{"type":"voice.set","id":…,"name":"Hugh"}`
 (ack `ok` or `error: …`), the same setting as `voice-name`, and reads it back as `voiceName` in the state.
 

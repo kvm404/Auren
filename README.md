@@ -3,7 +3,7 @@
 <p align="center">
   A voice assistant for Omarchy and macOS.<br>
   Talk to it, and it opens apps, plays music, messages friends and runs coding agents in herdr.<br>
-  Talk to it from your Android phone too, at home or anywhere over Tailscale.
+  Talk to it from your Android phone too, at home or anywhere over Tailscale or NetBird.
 </p>
 
 <p align="center">
@@ -110,8 +110,8 @@ the PC does the work, with the same brain, tools and safety level as at the desk
 3. In the app, tap **Pair** and scan the QR code.
 
 The phone reaches the PC on the same Wi-Fi. To use it away from home, install
-[Tailscale](https://tailscale.com) on both. The app moves between Wi-Fi and Tailscale by itself, and
-you never need to pair again when Tailscale comes or goes.
+[Tailscale](https://tailscale.com) or [NetBird](https://netbird.io) on both. The app moves between Wi-Fi
+and the VPN by itself, and you never need to pair again when the VPN comes or goes.
 
 In the app:
 
@@ -139,7 +139,7 @@ protocol.
 | **Voice** (text to speech) | Gradium's Phonon, running on your own CPU, in four voices. |
 | **Coding agents** | herdr or the Herdr app (optional) |
 | **Browser** | Open Browser Use (optional) |
-| **Phone** | The Auren Android app, over your Wi-Fi or Tailscale, with TLS pinned to your PC's own certificate (optional) |
+| **Phone** | The Auren Android app, over your Wi-Fi, Tailscale or NetBird, with TLS pinned to your PC's own certificate (optional) |
 
 Haiku is quick because Auren's tools do the heavy lifting. A simple answer comes back in about two
 seconds.

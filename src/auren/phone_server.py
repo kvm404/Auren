@@ -1,5 +1,5 @@
-"""The phone remote's server, inside the daemon: HTTPS and a secure WebSocket on the PC's Tailscale address
-and its private Wi-Fi/LAN addresses.
+"""The phone remote's server, inside the daemon: HTTPS and a secure WebSocket on the PC's mesh-VPN addresses
+(Tailscale, NetBird) and its private Wi-Fi/LAN addresses.
 
 API version 1 (docs/phone.md has the whole protocol). Every call but /v1/hello and /v1/pair carries
 `Authorization: Bearer <device token>`; a revoked token is refused at once, and open sockets of a revoked
@@ -13,7 +13,7 @@ phone are closed (code 4401).
     WS   /v1/ws                    the live link: state, replies, the inbox; requests, the microphone, Stop
 
 There is no cleartext: the certificate is self-signed (phone.cert) and the app trusts only its fingerprint,
-which it got from the pairing QR code. The server is never on 0.0.0.0: `supervise` binds it to `tailscale ip -4`
+which it got from the pairing QR code. The server is never on 0.0.0.0: `supervise` binds it to the active VPN
 and to each private address of a real Wi-Fi or Ethernet interface (phone.addresses), follows them when they
 change, says where it listens and why a path is missing in $XDG_RUNTIME_DIR/auren/phone.json (for
 `auren doctor` and `auren phone pair`), and stops when there is nowhere to listen. It listens only while a
@@ -53,7 +53,7 @@ RETRY = 30                  # seconds before a port that was taken is tried agai
 SWEEP = 1.0                 # seconds between checks for revoked phones and new inbox items
 IDLE = 0.5                  # seconds between looks for a pairing, while no phone is paired
 IDLE_WHY = "no phone is paired: auren phone pair starts the server"
-TS_EVERY = 60               # seconds between looks at the Tailscale address while idle (phone.reach needs it)
+VPN_EVERY = 60              # seconds between looks at the VPN addresses while idle (phone.reach needs them)
 MAX_SHARE = 20 * 1024 * 1024
 MAX_PAIR = 4096             # a pairing request is a code and a name
 MAX_TEXT = 4000
@@ -93,10 +93,11 @@ def _bearer(headers) -> str:
 class Conn:
     """One phone's open WebSocket."""
 
-    def __init__(self, ws: WebSocket, device: dict):
+    def __init__(self, ws: WebSocket, device: dict, addrs: list[dict] | None = None):
         self.ws, self.device = ws, device
-        here = ((getattr(ws, "scope", None) or {}).get("server") or ("", 0))[0]    # the PC address it reached: its path
-        self.via = "tailscale" if phone.is_tailnet(str(here)) else "lan"
+        here = str(((getattr(ws, "scope", None) or {}).get("server") or ("", 0))[0])    # the PC address it reached
+        self.via = next((a.get("via") for a in addrs or [] if a.get("ip") == here),
+                        "vpn" if phone.is_overlay(here) else "lan")
         self.out: asyncio.Queue[dict | None] = asyncio.Queue(maxsize=1000)
         self.audio: asyncio.Queue | None = None      # the listen this phone feeds, if any
         self.close_code = 1000
@@ -567,7 +568,7 @@ def app(hub: Hub) -> Starlette:
             await ws.send_denial_response(unauthorized())
             return
         await ws.accept()
-        conn = Conn(ws, dev)
+        conn = Conn(ws, dev, hub.addrs)
         hub.conns.add(conn)
         _set_connected(hub)
         await asyncio.to_thread(phone.seen, dev["id"])
@@ -684,10 +685,8 @@ def _save_status() -> None:
         tmp.replace(phone.STATUS)
 
 
-def _note_tailscale() -> None:
-    ip, _ = phone.tailscale_ip()
-    if ip:
-        phone.remember_tailscale(ip)
+def _note_vpns() -> None:
+    phone.note_vpns()
 
 
 def wanted() -> bool:
@@ -754,8 +753,8 @@ class _Running:
 
 
 async def supervise(daemon) -> None:
-    """Run the server on the Tailscale and private LAN addresses while there are any; follow them when they
-    change. Cancelling it stops the server: the phones' sockets and the listening sockets close."""
+    """Run the server on the VPN (Tailscale, NetBird) and private LAN addresses while there are any; follow
+    them when they change. Cancelling it stops the server: the phones' sockets and the listening sockets close."""
     if getattr(daemon, "phone_requests", None) is None:
         daemon.phone_requests = Requests()
     hub = Hub(daemon, daemon.phone_requests)
@@ -766,7 +765,7 @@ async def supervise(daemon) -> None:
     running: _Running | None = None
     started_for, seen, tried, rows = None, None, 0.0, []
     idle = False
-    noted = -TS_EVERY
+    noted = -VPN_EVERY
     try:
         certfile, keyfile, hub.fp = await asyncio.to_thread(phone.cert)
         while True:
@@ -779,11 +778,11 @@ async def supervise(daemon) -> None:
                 if not idle:
                     hub.addrs, started_for, seen, rows, idle = [], None, None, [], True
                     _write_status(False, port, fp=hub.fp, why=IDLE_WHY, idle=True)
-                # Keep the Tailscale address while nothing listens too, so a pairing opened after Tailscale went
-                # off still carries it (phone.reach). Serving, phone.addresses keeps it.
-                if time.monotonic() - noted >= TS_EVERY:
+                # Keep each VPN's address while nothing listens too, so a pairing opened after a VPN went off
+                # still carries it (phone.reach). Serving, phone.addresses keeps it.
+                if time.monotonic() - noted >= VPN_EVERY:
                     noted = time.monotonic()
-                    await asyncio.to_thread(_note_tailscale)
+                    await asyncio.to_thread(_note_vpns)
                 await asyncio.sleep(IDLE)
                 continue
             idle = False

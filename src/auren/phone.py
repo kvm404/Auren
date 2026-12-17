@@ -9,7 +9,7 @@ Everything lives in STATE_DIR/phone (mode 700): devices.json and pairing.json (m
 hashes of the tokens and of the code, never the secrets themselves. The inbox (inbox.jsonl, files/) is what
 Auren sent to the phone; its item ids only grow, so a phone that was away asks for what came after the last
 one it has (the cursor). The server itself is in phone_server.py and runs inside the daemon, over HTTPS on
-the Tailscale address and the PC's private Wi-Fi/LAN addresses (see docs/phone.md). Its certificate is
+the supported VPN (Tailscale, NetBird) addresses and the PC's private Wi-Fi/LAN addresses (see docs/phone.md). Its certificate is
 self-signed (cert.pem, key.pem mode 600); the pairing code carries its SHA-256 fingerprint and the app trusts
 only that.
 """
@@ -35,6 +35,7 @@ import stat
 import subprocess
 import sys
 import time
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 from .config import CONFIG_DIR, RUNTIME_DIR, STATE_DIR
@@ -55,12 +56,16 @@ PAIR_QR = RUNTIME_DIR / "phone-pair.png"    # auren phone pair --json's QR codes
 APP_QR = RUNTIME_DIR / "phone-app.png"      # auren phone app --json's QR code: where to download the app
 RELEASES = "https://github.com/kvm404/Auren/releases"
 TAILSCALE_SEEN = PHONE_DIR / "tailscale.json"   # this PC's Tailscale address, from when Tailscale was last up
+NETBIRD_SEEN = PHONE_DIR / "netbird.json"       # this PC's NetBird address, from when NetBird was last up
 PAIR_TTL = 300                      # seconds a pairing code works
 PAIR_TRIES = 5                      # wrong codes before the pairing is dropped
 MAX_FILE = 50 * 1024 * 1024         # biggest file send_to_phone sends
 KEEP = 200                          # inbox items kept (older ones and their files go)
 KINDS = ("text", "link", "image", "file")
-TAILNET = ipaddress.ip_network("100.64.0.0/10")    # Tailscale's addresses (CGNAT range)
+OVERLAY = ipaddress.ip_network("100.64.0.0/10")     # mesh-VPN addresses (Tailscale, NetBird): CGNAT range
+TAILNET = OVERLAY
+VPN_NAMES = {"tailscale": "Tailscale", "netbird": "NetBird"}
+VPNS = tuple(VPN_NAMES)
 PRIVATE = tuple(ipaddress.ip_network(n) for n in ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16"))  # RFC 1918
 # Interfaces that aren't the room's Wi-Fi or Ethernet: containers, bridges, VMs and VPN tunnels.
 VIRTUAL = ("docker", "br-", "veth", "virbr", "vmnet", "vboxnet", "lxc", "lxd", "podman", "cni", "flannel",
@@ -350,6 +355,7 @@ TAILSCALE_DOWN = {"Stopped": "Tailscale is off", "NeedsLogin": "Tailscale is log
 # own binary (the App Store and standalone apps), which works as the CLI when run with arguments.
 MAC_TAILSCALE = ("/opt/homebrew/bin/tailscale", "/usr/local/bin/tailscale",
                  "/Applications/Tailscale.app/Contents/MacOS/Tailscale")
+MAC_NETBIRD = ("/opt/homebrew/bin/netbird", "/usr/local/bin/netbird")
 
 
 def tailscale_cli() -> str | None:
@@ -371,6 +377,60 @@ def tailscale_up() -> str:
     return "turn Tailscale on (its menu bar icon, or tailscale up)" if sys.platform == "darwin" else "tailscale up"
 
 
+def netbird_cli() -> str | None:
+    """The netbird command, or None if NetBird isn't installed."""
+    found = shutil.which("netbird")
+    if found or sys.platform != "darwin":
+        return found
+    return next((p for p in MAC_NETBIRD if os.access(p, os.X_OK)), None)
+
+
+def netbird_up() -> str:
+    """How to turn NetBird on here."""
+    return "turn NetBird on (its menu bar icon, or netbird up)" if sys.platform == "darwin" else "netbird up"
+
+
+NETBIRD_DOWN = {"Disconnected": "NetBird is off", "Stopped": "NetBird is off", "NeedsLogin": "NetBird is logged out",
+                "LoggedOut": "NetBird is logged out", "Connecting": "NetBird is connecting"}
+
+
+def netbird_ip() -> tuple[str | None, str]:
+    """This machine's NetBird IPv4 address while NetBird is connected, or (None, why not). Both the current
+    top-level netbirdIp and older localPeerState.ip shapes are read; the address is remembered while NetBird is
+    off ([reach]), as those addresses don't change between down and up."""
+    cli = netbird_cli()
+    if not cli:
+        return None, "NetBird isn't installed"
+    try:
+        out = subprocess.run([cli, "status", "--json"], capture_output=True, text=True, timeout=5)
+    except (OSError, subprocess.TimeoutExpired) as e:
+        return None, f"netbird didn't answer ({type(e).__name__})"
+    try:
+        st = json.loads(out.stdout)
+    except ValueError:
+        st = None
+    if not isinstance(st, dict):
+        why = (out.stderr or out.stdout).strip().splitlines()
+        return None, "netbird didn't say how it is" + (f" ({why[0][:80]})" if why else "") + f": {netbird_up()}"
+    raw = st.get("netbirdIp")
+    if not raw and isinstance(st.get("localPeerState"), dict):
+        raw = st["localPeerState"].get("ip")
+    ip = _overlay_host(raw) if isinstance(raw, str) else None
+    if ip:
+        remember_netbird(ip)
+    state = str(st.get("daemonStatus") or "")
+    if state and state != "Connected":
+        return None, NETBIRD_DOWN.get(state, f"NetBird isn't running ({state})") + f": {netbird_up()}"
+    management = st.get("management") if isinstance(st.get("management"), dict) else {}
+    if management.get("connected") is False:
+        return None, f"NetBird is off: {netbird_up()}"
+    if ip:
+        return ip, ""
+    if raw:
+        return None, f"NetBird's address is outside {OVERLAY}"
+    return None, f"NetBird has no address: {netbird_up()}"
+
+
 def tailscale_ip() -> tuple[str | None, str]:
     """This machine's Tailscale IPv4 address while Tailscale runs, or (None, why not). From `tailscale status
     --json`: `tailscale ip` prints the address even while Tailscale is stopped, when nothing can bind it. A
@@ -390,7 +450,7 @@ def tailscale_ip() -> tuple[str | None, str]:
     if not isinstance(st, dict):
         why = (out.stderr or out.stdout).strip().splitlines()
         return None, "tailscale didn't say how it is" + (f" ({why[0][:80]})" if why else "") + f": {tailscale_up()}"
-    ip = next((a for a in st.get("TailscaleIPs") or [] if isinstance(a, str) and _tailnet4(a)), None)
+    ip = next((a for a in st.get("TailscaleIPs") or [] if isinstance(a, str) and is_overlay(a)), None)
     state = str(st.get("BackendState") or "")
     if ip:
         remember_tailscale(ip)
@@ -399,48 +459,98 @@ def tailscale_ip() -> tuple[str | None, str]:
     return None, TAILSCALE_DOWN.get(state, f"Tailscale isn't running ({state or 'unknown'})") + f": {tailscale_up()}"
 
 
-def _tailnet4(ip: str) -> bool:
+def _overlay_host(value: str) -> str | None:
+    """The IPv4 host of an address (optionally with a prefix) inside the supported overlay range, or None."""
     try:
-        a = ipaddress.ip_address(ip)
+        iface = ipaddress.ip_interface(value.strip())
     except ValueError:
-        return False
-    return a.version == 4 and a in TAILNET
+        return None
+    return str(iface.ip) if iface.version == 4 and iface.ip in OVERLAY else None
 
 
-def remember_tailscale(ip: str) -> None:
-    """Keep this PC's Tailscale address for while Tailscale is off ([reach]). It stays the same across
-    tailscale down/up; only leaving the tailnet changes it, and the next time it's up this catches that."""
-    if known_tailscale() == ip:
-        return
-    try:
-        _write(TAILSCALE_SEEN, json.dumps({"ip": ip, "at": int(time.time())}))
-    except OSError as e:
-        log.warning("phone: couldn't keep the Tailscale address: %s", e)
-
-
-def known_tailscale() -> str | None:
-    """This PC's Tailscale address from when Tailscale was last up, or None if it never was."""
-    ip = _read(TAILSCALE_SEEN, {})
-    ip = ip.get("ip") if isinstance(ip, dict) else None
-    return ip if isinstance(ip, str) and is_tailnet(ip) else None
-
-
-def reach(addrs: list[dict]) -> list[dict]:
-    """The addresses a phone is given (the pairing code, each hello): where the server listens, and while
-    Tailscale is off, this PC's Tailscale address from before, marked "later". So a phone paired on the Wi-Fi
-    with Tailscale off, or that only ever connected then, still finds the PC from elsewhere once Tailscale is
-    on, without pairing again. (The phone keeps a Tailscale address that a later hello doesn't list.)"""
-    if any(a.get("via") == "tailscale" for a in addrs):
-        return addrs
-    ip = known_tailscale()
-    return addrs + [{"ip": ip, "via": "tailscale", "later": True}] if ip else addrs
+def is_overlay(ip: str) -> bool:
+    return _overlay_host(ip) is not None
 
 
 def is_tailnet(ip: str) -> bool:
+    return is_overlay(ip)
+
+
+def _seen_path(via: str) -> Path:
+    return NETBIRD_SEEN if via == "netbird" else TAILSCALE_SEEN
+
+
+def remember_vpn(via: str, ip: str) -> None:
+    """Keep this PC's address for a VPN while it is off ([reach]); each provider has its own file."""
+    if known_vpn(via) == ip:
+        return
     try:
-        return ipaddress.ip_address(ip) in TAILNET
-    except ValueError:
-        return False
+        _write(_seen_path(via), json.dumps({"ip": ip, "at": int(time.time())}))
+    except OSError as e:
+        log.warning("phone: couldn't keep the %s address: %s", VPN_NAMES[via], e)
+
+
+def known_vpn(via: str) -> str | None:
+    """This PC's remembered address for a VPN from when it was last up, or None."""
+    data = _read(_seen_path(via), {})
+    ip = data.get("ip") if isinstance(data, dict) else None
+    return ip if isinstance(ip, str) and is_overlay(ip) else None
+
+
+def remember_tailscale(ip: str) -> None:
+    remember_vpn("tailscale", ip)
+
+
+def known_tailscale() -> str | None:
+    return known_vpn("tailscale")
+
+
+def remember_netbird(ip: str) -> None:
+    remember_vpn("netbird", ip)
+
+
+def known_netbird() -> str | None:
+    return known_vpn("netbird")
+
+
+def _probe_vpns() -> list[tuple[str, str | None, str]]:
+    """Ask each VPN CLI at the same time: one slow or hung CLI doesn't double the wait."""
+    probes = (("tailscale", tailscale_ip), ("netbird", netbird_ip))
+    with ThreadPoolExecutor(max_workers=len(probes)) as pool:
+        futures = [(via, pool.submit(probe)) for via, probe in probes]
+        out = []
+        for via, fut in futures:
+            try:
+                ip, why = fut.result()
+            except Exception as e:  # noqa: BLE001 - one broken probe doesn't hide the other path
+                ip, why = None, f"{via} probe failed ({type(e).__name__})"
+            out.append((via, ip, why))
+    return out
+
+
+def note_vpns() -> None:
+    """Remember each active VPN address (the idle server needs them before a pairing starts)."""
+    for via, ip, _ in _probe_vpns():
+        if ip and is_overlay(ip):
+            remember_vpn(via, ip)
+
+
+def reach(addrs: list[dict]) -> list[dict]:
+    """The addresses a phone is given (the pairing code, each hello): where the server listens, and for each
+    VPN that is off, this PC's remembered address for it, marked "later". So a phone paired while a VPN is off
+    still finds the PC from elsewhere once it is on, without pairing again; the phone keeps a VPN address a
+    later hello doesn't list."""
+    out = list(addrs)
+    live = {a.get("via") for a in addrs}
+    seen = {a.get("ip") for a in addrs}
+    for via in VPNS:
+        if via in live:
+            continue
+        ip = known_vpn(via)
+        if ip and ip not in seen:
+            out.append({"ip": ip, "via": via, "later": True})
+            seen.add(ip)
+    return out
 
 
 def is_lan(ip: str) -> bool:
@@ -494,18 +604,85 @@ def pick_lan(links: list[dict], real=on_hardware) -> list[str]:
     return found
 
 
+def vpn_links(bound: list[dict]) -> list[dict]:
+    """VPN paths for firewall rules from the bound addresses ([{"ip", "via"}]): {"via", "iface", "net"} with
+    the verified interface and its source subnet within the supported overlay range. A path whose interface
+    can't be verified (no `ip`, ambiguity, no match) is returned with `iface` and `net` None so callers never
+    mistake it for allowed or open a broad rule."""
+    items, seen = [], set()
+    for item in bound:
+        via = item.get("via")
+        if via in VPN_NAMES and via not in seen:
+            items.append((via, str(item.get("ip") or "")))
+            seen.add(via)
+    if not items:
+        return []
+    unresolved = [{"via": via, "iface": None, "net": None} for via, _ in items]
+    if not shutil.which("ip"):
+        return unresolved
+    try:
+        out = subprocess.run(["ip", "-j", "-4", "addr", "show", "up"], capture_output=True, text=True, timeout=5)
+        links = json.loads(out.stdout or "[]")
+    except (OSError, subprocess.TimeoutExpired, ValueError):
+        return unresolved
+    index: dict[str, list[tuple[str, int]]] = {}
+    for link in links if isinstance(links, list) else []:
+        name = str(link.get("ifname") or "")
+        for a in link.get("addr_info") or []:
+            if a.get("family", "inet") == "inet":
+                index.setdefault(str(a.get("local", "")), []).append((name, int(a.get("prefixlen") or 32)))
+    out_links = []
+    for via, ip in items:
+        matches = index.get(ip) if is_overlay(ip) else None
+        # Count every matching interface before validating names: an oddly-named second interface still makes
+        # the address ambiguous instead of being filtered out and letting the rule through.
+        if (not matches or len(matches) != 1
+                or not re.fullmatch(r"[A-Za-z0-9_.-]{1,15}", matches[0][0])):
+            out_links.append({"via": via, "iface": None, "net": None})
+            continue
+        name, plen = matches[0]
+        net = OVERLAY if via == "tailscale" or not 0 < plen < 32 else ipaddress.ip_network(f"{ip}/{plen}", strict=False)
+        if not (net.version == 4 and net.subnet_of(OVERLAY)):
+            net = OVERLAY
+        out_links.append({"via": via, "iface": name, "net": net})
+    return out_links
+
+
 def addresses(lan: bool = True) -> tuple[list[tuple[str, str]], dict]:
-    """Where the server listens: [(ip, "tailscale" | "lan")], Tailscale first, and why a path is missing
-    ({"tailscale": why, "lan": why}). Never 0.0.0.0, never a public address."""
+    """Where the server listens: [(ip, "tailscale" | "netbird" | "lan")], VPNs first (Tailscale, NetBird),
+    and why a path is missing ({"tailscale": why, "netbird": why, "lan": why}). Never 0.0.0.0, never a public
+    address."""
     why = {}
-    ts, why_ts = tailscale_ip()
-    out = [(ts, "tailscale")] if ts else []
-    if ts:
-        remember_tailscale(ts)
-    else:
-        why["tailscale"] = why_ts
-    if lan:
-        ips, why_lan = lan_addresses()
+    out: list[tuple[str, str]] = []
+    probes = (("tailscale", tailscale_ip), ("netbird", netbird_ip))
+    with ThreadPoolExecutor(max_workers=len(probes) + 1) as pool:
+        futures = [(via, pool.submit(probe)) for via, probe in probes]
+        lan_fut = pool.submit(lan_addresses) if lan else None
+        results = []
+        for via, fut in futures:
+            try:
+                ip, why_via = fut.result()
+            except Exception as e:  # noqa: BLE001 - one broken probe doesn't hide the other path
+                ip, why_via = None, f"{via} probe failed ({type(e).__name__})"
+            results.append((via, ip, why_via))
+        lan_res = None
+        if lan_fut:
+            try:
+                lan_res = lan_fut.result()
+            except Exception as e:  # noqa: BLE001
+                lan_res = ([], f"couldn't list the network interfaces ({type(e).__name__})")
+    for via, ip, why_via in results:
+        if ip and is_overlay(ip):
+            same = next((other for existing, other in out if existing == ip), None)
+            if same:
+                why[via] = f"the same address as {VPN_NAMES[same]}"
+                continue
+            out.append((ip, via))
+            remember_vpn(via, ip)
+        else:
+            why[via] = why_via
+    if lan_res:
+        ips, why_lan = lan_res
         out += [(ip, "lan") for ip in ips]
         if not ips:
             why["lan"] = why_lan or "no Wi-Fi or Ethernet with a private address"
@@ -622,22 +799,41 @@ def _ago(t: float) -> str:
         f"{int(s // 3600)} h ago" if s < 86400 else time.strftime("%Y-%m-%d", time.localtime(t))
 
 
+def vpn_warn(st: dict) -> str:
+    """What pairing now means for reaching the PC from elsewhere, or "": an installed VPN on this PC is off.
+    The code carries each VPN's remembered address if there is one ([reach]); if not, the phone learns it the
+    first time it connects on this Wi-Fi after the VPN is up. Never "pair again"."""
+    missing = st.get("missing") or {}
+    active = [a.get("via") for a in st.get("addrs") or [] if a.get("ok") and a.get("via") in VPN_NAMES]
+    notes = []
+    for via, name in VPN_NAMES.items():
+        why = missing.get(via, "")
+        if not why or "isn't installed" in why:
+            continue
+        if "same address" in why or "outside" in why or "interface" in why:
+            notes.append(f"{name}: {why}.")
+            continue
+        up = tailscale_up() if via == "tailscale" else netbird_up()
+        if known_vpn(via):
+            notes.append(f"{name} is off on this PC. The code still carries its {name} address, so the phone"
+                         f" reaches the PC from elsewhere once {name} is on again ({up}).")
+        else:
+            others = [VPN_NAMES[o] for o in active if o != via]
+            lan_off = str(missing.get("lan", "")).startswith("off (phone.lan = false)")
+            if others:
+                notes.append(f"{name} is off on this PC; the phone reaches it over {' and '.join(others)} for now."
+                             f" Turn {name} on ({up}) to use it too.")
+            elif lan_off:
+                notes.append(f"{name} is off on this PC, so the phone can't reach it from elsewhere until"
+                             f" {name} is on ({up}).")
+            else:
+                notes.append(f"{name} is off on this PC, so for now the phone works only on this Wi-Fi. To use it"
+                             f" from elsewhere, {up}: the phone picks up the address the next time it connects here.")
+    return " ".join(notes)
+
+
 def tailscale_off(st: dict) -> str:
-    """What pairing now means for reaching the PC from elsewhere, or "": Tailscale is installed here, but not up.
-    The code carries the Tailscale address from before if there is one ([reach]); if not, the phone learns it
-    the first time it connects on this Wi-Fi after Tailscale is up. Never "pair again"."""
-    why = (st.get("missing") or {}).get("tailscale", "")
-    if not why or why.startswith("Tailscale isn't installed"):
-        return ""
-    if known_tailscale():
-        return ("Tailscale is off on this PC. The code still carries its Tailscale address, so the phone reaches"
-                f" the PC from elsewhere once Tailscale is on again ({tailscale_up()}).")
-    if sys.platform == "darwin":
-        turn_on = "turn Tailscale on (its menu bar icon, or tailscale up)"
-    else:
-        turn_on = "turn Tailscale on (tailscale up)"
-    return ("Tailscale is off on this PC, so for now the phone works only on this Wi-Fi. To use it from"
-            f" elsewhere, {turn_on}: the phone picks up the address the next time it connects here.")
+    return vpn_warn(st)
 
 
 def lan_networks(ips: list[str]) -> list[str]:
@@ -661,17 +857,28 @@ def firewall(port: int, bound: list[dict]) -> dict:
         return {}
     from .doctor import ufw_gaps
     lan = [a["ip"] for a in bound if a.get("via") == "lan"]
+    vpns = vpn_links([a for a in bound if a.get("via") in VPN_NAMES])
     try:
-        gaps = ufw_gaps(port, lan_networks(lan) if lan else [], any(a.get("via") == "tailscale" for a in bound))
+        gaps = ufw_gaps(port, lan_networks(lan) if lan else [], vpns)
     except OSError as e:
         return {"unknown": f"ufw is on, but its rules couldn't be read ({e.strerror or e})."}
     if not gaps or not gaps["blocked"]:
         return {}
-    where = " or ".join({"Wi-Fi/LAN": "on this Wi-Fi", "Tailscale": "over Tailscale"}[p] for p in gaps["blocked"])
-    why = f"The firewall (ufw) keeps phones out {where}."
+    unknown = gaps.get("unknown") or []
+    known = [p for p in gaps["blocked"] if p not in unknown]
+    texts = {"Wi-Fi/LAN": "on this Wi-Fi", "Tailscale": "over Tailscale", "NetBird": "over NetBird"}
+    parts = [f"The firewall (ufw) keeps phones out {' or '.join(texts.get(p, f'over {p}') for p in known)}."] \
+        if known else []
+    if unknown:
+        parts.append(f"Couldn't check the firewall (ufw) for {' and '.join(unknown)}: its local interface"
+                     " couldn't be verified.")
+    why = " ".join(parts)
     if gaps["denied"]:
         why += " A ufw deny rule blocks Auren's port: sudo ufw status numbered shows it, to delete."
-    return {"why": why, "cmds": gaps["cmds"]}
+    out = {"why": why, "cmds": gaps["cmds"]}
+    if unknown:
+        out["unverified"] = unknown
+    return out
 
 
 PKEXEC = "/usr/bin/pkexec"
@@ -730,6 +937,8 @@ def _allow(as_json: bool) -> int:
     if why := allow(fw["cmds"]):
         return done(why, False)
     if after := firewall(port, bound):
+        if after.get("unverified"):
+            return done(after["why"], False)             # keep the complete mixed diagnostic
         return done(after.get("unknown") or "ufw ran, but still keeps phones out: auren doctor says why.", False)
     return done(f"Done: ufw lets phones in on port {port}.", True)
 
@@ -853,7 +1062,7 @@ def _pair_json() -> int:
         before = {d["id"] for d in devices()}
         fw = firewall(int(st["port"]), bound)
         out(uri=uri, qr=str(qr), expires=expires,
-            where=[{"ip": x["ip"], "via": x["via"]} for x in bound], warn=tailscale_off(st),
+            where=[{"ip": x["ip"], "via": x["via"]} for x in bound], warn=vpn_warn(st),
             firewall=fw.get("why", ""), can_allow=bool(fw.get("cmds")))
         while time.time() < expires:
             new = [d for d in devices() if d["id"] not in before]
@@ -931,10 +1140,10 @@ def main(argv: list[str] | None = None) -> int:
         print(_qr(uri))
     print("Scan this with the Auren app (Pair), or paste the line below into it:\n")
     print(uri + "\n")
-    where = ", ".join(f"{a['ip']} ({'Tailscale' if a['via'] == 'tailscale' else 'Wi-Fi/LAN'})" for a in bound)
-    print(f"It works once, for {PAIR_TTL // 60} minutes, from a phone on the same Wi-Fi or your tailnet: {where},"
+    where = ", ".join(f"{a['ip']} ({VPN_NAMES.get(a['via'], 'Wi-Fi/LAN')})" for a in bound)
+    print(f"It works once, for {PAIR_TTL // 60} minutes, from a phone on the same Wi-Fi or VPN (Tailscale, NetBird): {where},"
           f" port {st['port']}.")
-    if warn := tailscale_off(st):
+    if warn := vpn_warn(st):
         print(f"\n{warn}")
     if a.no_wait:
         return 0
