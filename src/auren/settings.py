@@ -90,7 +90,7 @@ def _switch(v: Any) -> str | bool:
 
 
 def _browser_use(v: Any) -> str:
-    """obu, or abu (auren-browser-use, being tried by the team; Linux only for now)."""
+    """obu, or abu (auren-browser-use; Linux only)."""
     use = _choice("obu", "abu")(v)
     if use == "abu" and sys.platform != "linux":
         raise ValueError("obu (abu works on Linux only for now)")
@@ -173,7 +173,7 @@ KEYS = [
         "Where new coding agents and commands go when both are installed: auto (the Herdr app when it runs, else herdr when "
         "it runs, else the app), app (the Herdr app) or cli (herdr in a terminal). Agents in either one can still be read and prompted"),
     Key("integrations.browser", "integrations.browser", "auto", _switch,
-        "Browser tools through Open Browser Use: auto (on; when it isn't set up they offer to set it up), true or false"),
+        "Browser tools: auto (on; when it isn't set up they offer to set it up), true or false"),
     Key("integrations.screen", "integrations.screen", "auto", _switch,
         "Mouse control (click, drag, scroll on the screen): auto (if /dev/uinput is writable), true or false"),
     Key("phone.enabled", "phone.enabled", "auto", _switch,
@@ -187,7 +187,7 @@ KEYS = [
     Key("browser.profile", "browser.profile", "auto", _name,
         "Browser profile for the browser tools: auto (a connected one with the extension, preferring the last one used), or its name or folder (Default, Profile 1, ...)"),
     Key("browser.use", "browser.use", "obu", _browser_use,
-        "What the browser tools run on: obu (Open Browser Use) or abu (auren-browser-use, Linux only)", hidden=True),
+        "What the browser tools run on: obu (Open Browser Use) or abu (auren-browser-use, Linux only; what new installs are set up with)", hidden=True),
     Key("browser.sockets", "browser.sockets", {}, _paths_by_name,
         "Extra folders where Open Browser Use hosts listen, by browser (auren finds /tmp/open-browser-use* and the ones your host scripts name by itself)"),
     Key("projects.folders", "projects.folders", [], _folders,

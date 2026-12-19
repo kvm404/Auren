@@ -93,7 +93,7 @@ def test_on_abu_what_s_wrong_is_about_abu_not_open_browser_use(monkeypatch):
     for in_shell, in_services, says in [(False, False, "not installed"), (True, False, "not in the PATH"),
                                         (True, True, "no browser is connected to abu")]:
         line = abu_line(monkeypatch, in_shell, in_services, [])
-        assert line.status == WARN and says in line.detail and "auren browser setup" not in line.fix
+        assert line.status == WARN and says in line.detail and "Open Browser Use" not in line.detail + line.fix
 
 
 def report(monkeypatch, capsys, results, **kw):

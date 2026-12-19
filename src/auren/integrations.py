@@ -72,14 +72,16 @@ def _installed(name: str) -> tuple[bool, str]:
         return (True, "") if herdr.installed_backends() else (False, "neither herdr nor the Herdr app is installed")
     if name == "browser":
         # Files only: this runs for every tool call. Which browser and profile is decided when a tool runs.
-        from .hands import obu, web
+        from .hands import abu_setup, obu, web
         if web.using_abu():
-            return (True, "") if shutil.which("abu") else (False, "abu isn't installed (browser.use is abu)")
+            return (True, "") if abu_setup.cli() else (False, "abu isn't installed (auren browser setup)")
+        if obu.cli() is not None and obu.set_up_somewhere():
+            return True, ""
+        if abu_setup.wanted():
+            return False, "the browser tools aren't set up yet (auren browser setup)"
         if obu.cli() is None:
             return False, "Open Browser Use isn't installed (auren browser setup)"
-        if not obu.set_up_somewhere():
-            return False, "no browser has Open Browser Use and its extension yet (auren browser setup)"
-        return True, ""
+        return False, "no browser has Open Browser Use and its extension yet (auren browser setup)"
     if name == "screen":
         if sys.platform == "darwin":
             from .mac.windows import trusted
@@ -114,7 +116,7 @@ def offered(name: str) -> bool:
 
 
 def _can_set_up(name: str) -> bool:
-    if name == "browser":           # Open Browser Use needs a Chromium browser to be set up in
+    if name == "browser":           # abu and Open Browser Use need a Chromium browser to be set up in
         from .hands import browsers
         return any(browsers.installed(k) and not browsers.flatpak(k) for k in browsers.KINDS)
     return True

@@ -4,7 +4,7 @@
 #   ./install.sh            install into ~/.local/share/auren (a copy: the checkout can move or go)
 #   ./install.sh --dev      the same, but linked to this checkout: code changes need only a restart
 #   ./install.sh --check    only report what's missing (auren doctor, once installed)
-#   --browser / --no-browser   set up the browser tools (Open Browser Use) or turn them off, without asking
+#   --browser / --no-browser   set up the browser tools or turn them off, without asking
 #   --keys=super / --keys=alt / --no-keys   add the talk keys to bindings.lua, or only print them, without asking
 #   --brain=auto|claude|codex  who answers; --yes  ask nothing
 #

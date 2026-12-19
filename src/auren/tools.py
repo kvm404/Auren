@@ -1145,33 +1145,38 @@ def recent_downloads(minutes: int = 30, browser_name: str = "") -> str:
 
 @tool()
 def browser_setup(browser: str = "") -> str:
-    """Set up the browser tools (Open Browser Use) in the user's browser, or in the one named (chrome, brave,
-    helium, ...). It asks the user itself, then downloads Open Browser Use, registers it with the browser and
-    opens the extension's Web Store page there: the user clicks Add, and the browser tools work from then on.
-    Call it when a browser tool says Open Browser Use isn't set up and the task needs the browser, or when the
+    """Set up the browser tools in the user's browser, or in the one named (chrome, brave, helium, ...). It asks
+    the user itself, then downloads what's needed, registers it with the browser and opens the extension's Web
+    Store page there: the user clicks Add, and the browser tools work from then on. Call it when a browser tool
+    says the browser tools (abu or Open Browser Use) aren't set up and the task needs the browser, or when the
     user asks for browser tools. Just call it: don't ask in words first."""
-    from .hands import browsers, obu
-    if web.using_abu():
-        return ("browser.use is abu: set it up from a terminal, not from here. Tell the user to run `abu` (or "
-                "`abu setup <browser>`) and load abu's extension in the profile, then `abu doctor` to check")
+    from .hands import abu_setup, browsers, obu
     try:
         kind = obu.setup_choice(browser or None)
     except browsers.UnknownBrowser as e:
         return f"error: {e}"
     off = integrations.settings()["integrations.browser"] is False
-    conn = next((c for c in obu.connections(fresh=True) if c.kind == kind), None)
+    if abu_setup.wanted():
+        # connected counts once browser.use is abu: until then the tools don't use it, and setup has to write that
+        backend, conn = abu_setup, abu_setup.connected(kind) if web.using_abu() else None
+        label = conn and f"{conn.browser_name}, profile {conn.profile_name}"
+        gets = "" if abu_setup.cli() else f"download abu {abu_setup.VERSION} from GitHub, "
+    else:
+        backend, conn = obu, next((c for c in obu.connections(fresh=True) if c.kind == kind), None)
+        label = conn and conn.label()
+        gets = f"download Open Browser Use {obu.VERSION} from GitHub, "
     if conn and not off:
-        return f"the browser tools are already set up and connected: {conn.label()}"
-    question = (f"Set up browser tools in {kind.name}? I'll download Open Browser Use {obu.VERSION} from GitHub, "
-                f"register it with {kind.name} and open its extension's Web Store page for you to add.")
-    return _gate({safety.SYSTEM}, question, lambda: _browser_setup(kind, off))
+        return f"the browser tools are already set up and connected: {label}"
+    question = (f"Set up browser tools in {kind.name}? I'll {gets}register {'it' if gets else 'abu'} with "
+                f"{kind.name} and open its extension's Web Store page for you to add.")
+    return _gate({safety.SYSTEM}, question, lambda: _browser_setup(backend, kind, off))
 
 
-def _browser_setup(kind, was_off: bool) -> str:
+def _browser_setup(backend, kind, was_off: bool) -> str:
     from . import settings as config
     from .hands import obu
     try:
-        result = obu.setup(kind)
+        result = backend.setup(kind)
     except obu.SetupError as e:
         return f"error: {e}"
     if was_off:

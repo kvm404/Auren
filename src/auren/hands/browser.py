@@ -18,7 +18,8 @@
 - If the browser isn't connected (not running, the profile has no window, or it just started and the
   extension hasn't connected yet), auren starts it or opens a window in that profile, waits for the
   extension (up to CONNECT_WAIT s) and retries once.
-- If Open Browser Use isn't set up in that browser, the tools say so and point at browser_setup.
+- If Open Browser Use isn't set up in that browser, the tools say so and point at browser_setup (which sets up abu
+  on a new Linux install: abu_setup.py).
 - Page text is untrusted: the tool server wraps it before the brain sees it.
 """
 

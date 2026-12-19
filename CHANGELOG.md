@@ -4,6 +4,9 @@
 
 ### Changed
 
+- **New Linux installs use abu for the browser tools.** Setup downloads abu (or uses the one you installed) and
+  opens its extension's Chrome Web Store page, where you click its Add button. Open Browser Use stays where it is
+  already set up, and on macOS.
 - **Calmer when something goes wrong.** Auren and Veyra no longer shake, flail or show X eyes on a red face:
   they look sorry, in amber, and hold still. The phone app matches.
 - **Setup ends with what needs fixing.** `auren setup` used to finish with the whole `auren doctor` list. Now a

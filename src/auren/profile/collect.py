@@ -252,9 +252,13 @@ def obsidian() -> list[str]:
 
 def bookmark_file() -> tuple[str, Path] | None:
     """The browser tools' browser and its Bookmarks file."""
-    from ..hands import browser
+    from ..hands import browser, web
     try:
-        link = browser._browser()           # the same browser and profile the tools would use
+        if web.using_abu():                 # the same browser and profile the tools would use
+            from ..hands import abu
+            link = abu.profile_for_files()
+        else:
+            link = browser._browser()
     except browser.BrowserError:
         return None
     profile = link.profile_path()

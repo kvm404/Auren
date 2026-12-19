@@ -1,4 +1,4 @@
-"""Browser tools through abu (auren-browser-use), for the team's trial: config.toml browser.use = "abu".
+"""Browser tools through abu (auren-browser-use): config.toml browser.use = "abu", what new Linux installs use.
 
 The same functions as browser.py (tools.py reaches them through web.py), on abu's socket protocol
 (abu_client.py, vendored from the auren-browser-use repo):
@@ -37,7 +37,7 @@ from pathlib import Path
 from urllib.parse import urlsplit
 
 from .. import safety
-from . import abu_client, browsers, desktop, screen
+from . import abu_client, abu_setup, browsers, desktop, screen
 from . import browser as obu_browser
 from . import obu as obu_hosts
 from .browser import RISKY_CLICK, BrowserError  # noqa: F401 - same as Open Browser Use's
@@ -120,14 +120,22 @@ def _connected(want_kind: browsers.Kind | None, profile: str) -> list[abu_client
                                         h.profile_dir != _last_used(h)))
 
 
+def _startable() -> browsers.Kind | None:
+    """The browser to start when none is connected and none is named: the default one, unless abu is registered
+    with another and not with it (a Firefox default, or abu set up elsewhere)."""
+    default = browsers.default_kind()
+    ready = [k for k in browsers.KINDS if browsers.installed(k) and abu_setup.registered(k)]
+    return default if default in ready or not ready else ready[0]
+
+
 def _target(name: str | None) -> abu_client.Host | obu_hosts.Target:
     """The connected profile to work in, or which one to start. Bookmarks can be read before starting it."""
     want_kind, profile = _wanted(name)
     if hosts := _connected(want_kind, profile):
         return hosts[0]
-    kind = want_kind or browsers.default_kind()
+    kind = want_kind or _startable()
     if kind is None:
-        raise BrowserError("no browser is connected to abu: open one where abu's extension is loaded (abu doctor)")
+        raise BrowserError("no browser is connected to abu: open one where abu's extension is loaded (auren browser)")
     prof = None
     if profile:
         prof = obu_hosts.find_profile(kind, profile)
@@ -145,8 +153,8 @@ def _choose(name: str | None = None, start: bool = True) -> abu_client.Host:
         return target
     kind, prof = target.kind, target.profile
     if not start or (browsers.running(kind) and prof is None):
-        raise BrowserError(f"{kind.name} isn't connected to abu: load abu's extension in the profile you use "
-                           f"(abu setup {kind.key}), or check with abu doctor")
+        raise BrowserError(f"{kind.name} isn't connected to abu: add abu's extension in the profile you use "
+                           f"(auren browser setup {kind.key}), or check with: auren browser")
     try:
         desktop.moved({"kind": "app", "name": kind.key})
         obu_hosts.open_in(kind, prof)             # a running browser opens a window in that profile
@@ -161,7 +169,7 @@ def _choose(name: str | None = None, start: bool = True) -> abu_client.Host:
             time.sleep(1.5)                      # let a fresh browser finish restoring its windows
             return hosts[0]
     raise BrowserError(f"I opened {kind.name}, but abu didn't connect within {CONNECT_WAIT} seconds. Is abu's "
-                       "extension loaded in that profile? (abu doctor)")
+                       "extension added in that profile? (auren browser)")
 
 
 def _host(key: str) -> abu_client.Host:
@@ -1046,6 +1054,12 @@ def _profile_in_use(browser: str) -> _Where:
     if not browser and _state["key"]:
         return _Where(_host(_state["key"]))
     return _Where(_choose(browser or None, start=False))
+
+
+def profile_for_files() -> _Where | obu_browser.Link:
+    """The profile the tools would use, to read its files: it needn't be started or connected."""
+    target = _target(None)
+    return _Where(target) if isinstance(target, abu_client.Host) else obu_browser.Link(target)
 
 
 def bookmarks(query: str = "", browser: str = "") -> str:

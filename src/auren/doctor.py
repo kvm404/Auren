@@ -232,7 +232,7 @@ def _shared(svc: str | None, mac: bool = False) -> list[Check]:
 
     # --- optional integrations ------------------------------------------------------------------------
     from . import integrations
-    from .hands import obu, web
+    from .hands import abu_setup, obu, web
 
     g = "Optional"
     fixes = {"herdr": "https://herdr.dev, or turn it off: auren config set integrations.herdr false",
@@ -245,15 +245,16 @@ def _shared(svc: str | None, mac: bool = False) -> list[Check]:
         if mac and name == "screen":        # its Accessibility check runs here, in the terminal: the Permissions
             continue                        # section has the daemon's own
         st, why = integrations.state(name)
+        what = "browser tools (abu)" if name == "browser" and abu_setup.wanted() else i.what
         if st == "off":
-            out.append(Check(g, i.what, OK, "turned off"))
+            out.append(Check(g, what, OK, "turned off"))
         elif name == "browser" and web.using_abu():
             out.append(_abu_check(g, svc))
         elif st == "missing":
             wanted = integrations.settings()[i.setting] is True
             left = ("its tools offer to set it up" if i.offer_unset and integrations._can_set_up(name)
                     else "agents start in a terminal window instead" if name == "herdr" else "its tools are left out")
-            out.append(Check(g, i.what, FAIL if wanted else WARN, f"{why}: {left}", fixes[name]))
+            out.append(Check(g, what, FAIL if wanted else WARN, f"{why}: {left}", fixes[name]))
         elif name == "herdr":
             out.append(_herdr_check(g, i.what, mac))
         elif name == "browser":
@@ -281,16 +282,22 @@ def _shared(svc: str | None, mac: bool = False) -> list[Check]:
 
 def _abu_check(g: str, svc: str | None) -> Check:
     """The browser tools when browser.use is abu: Open Browser Use's checks and fixes don't apply."""
-    from .hands import abu_client
-    found = _command(g, "abu", "browser.use is abu", svc, required=False,
-                     fix="install abu (https://github.com/kvm404/auren-browser-use), or: auren config set browser.use obu")
-    if found.status != OK:
-        return found
+    from .hands import abu_client, abu_setup
+    binary = abu_setup.cli()
+    if binary != str(abu_setup.own_binary()):      # Auren's own copy isn't on any PATH, and needn't be
+        found = _command(g, "abu", "browser.use is abu", svc, required=False,
+                         fix="auren browser setup, or: auren config set browser.use obu")
+        if found.status != OK:
+            return found
     what = "browser tools (abu)"
+    version = abu_setup.version_of(binary) if binary else "?"
+    if version != "?" and abu_setup.outdated(version):
+        return Check(g, what, WARN, f"abu {version} is older than {abu_setup.VERSION}",
+                     "auren browser setup" if binary == str(abu_setup.own_binary()) else "update abu (on Arch: yay -S abu-bin)")
     hosts = abu_client.connections()
     if not hosts:
         return Check(g, what, WARN, "no browser is connected to abu right now",
-                     "open your browser, or check abu's extension with: abu doctor")
+                     "open your browser, or check abu's extension with: auren browser")
     return Check(g, what, OK, ", ".join(f"{h.browser_name}, profile {h.profile_name}" for h in hosts) + " (connected)")
 
 

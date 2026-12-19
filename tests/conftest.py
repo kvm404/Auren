@@ -28,6 +28,15 @@ def _every_integration(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def _no_real_abu(tmp_path_factory, monkeypatch):
+    """Tests never run the developer's own abu (its setup writes into their browser) or see Auren's copy of it."""
+    from auren.hands import abu_setup
+    d = tmp_path_factory.mktemp("abu")
+    monkeypatch.setattr(abu_setup, "_data_home", lambda: d)
+    monkeypatch.setattr(abu_setup, "_run", lambda *a, **k: (1, "", "no abu in tests"))
+
+
+@pytest.fixture(autouse=True)
 def _no_herdr_app(monkeypatch):
     """Tests never reach the developer's own Herdr app: it counts as not installed (test_herdr_app fakes it)."""
     from auren.hands import herdr_app

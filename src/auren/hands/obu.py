@@ -593,7 +593,7 @@ def not_set_up(kind: browsers.Kind, profile: Profile | None = None) -> str | Non
     if not browsers.installed(kind):
         return f"{kind.name} isn't installed"
     if cli() is None:
-        return "Open Browser Use isn't installed"
+        return "the browser tools aren't set up yet"      # which backend setup installs: abu_setup.wanted
     if any(matches(c, kind, profile) for c in connections()):
         return None                     # connected proves it, whatever the files say
     if not registered(kind):
@@ -638,7 +638,7 @@ def setup_choice(name: str | None = None) -> browsers.Kind:
         if browsers.installed(kind):
             return kind
     raise browsers.UnknownBrowser("no Chromium browser is installed (Chrome, Chromium, Brave, Helium, Edge or Vivaldi): "
-                                  "Open Browser Use needs one")
+                                  "the browser tools need one")
 
 
 def setup(kind: browsers.Kind, open_store: bool = True, wait: float = 0, on_wait=None) -> SetupResult:

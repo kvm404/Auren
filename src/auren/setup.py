@@ -3,7 +3,7 @@
     auren setup                        ask what's needed, then set everything up (safe to run again)
         --keys=super | --keys=alt      add these talk keys to bindings.lua without asking
         --no-keys                      don't add talk keys: print the lines instead
-        --browser | --no-browser       set up the browser tools (Open Browser Use), or turn them off
+        --browser | --no-browser       set up the browser tools, or turn them off
         --brain=auto|claude|codex      who answers
         --yes                          ask nothing: what isn't given by a flag is left for later
     auren setup --remove [--purge]     undo it: talk keys, bar plugin, services, browser host
@@ -396,10 +396,13 @@ def _key_names(kind: str) -> list[str]:
 def browser_ready() -> bool:
     """They work already, or were turned off: setup leaves them as they are."""
     from .browser_cli import _integration
-    from .hands import browsers, obu
+    from .hands import abu_client, abu_setup, browsers, obu, web
     st, _ = _integration()
     if st == "off":
         return True
+    if web.using_abu():
+        return bool(abu_client.connections()) or any(
+            browsers.installed(k) and not abu_setup.not_set_up(k) for k in browsers.KINDS)
     try:
         target = obu.choose()
     except browsers.UnknownBrowser:
@@ -491,9 +494,11 @@ def ask(a: argparse.Namespace, ui: Ui) -> Plan:
         elif asking:
             where = (f"{kind.name}, your default browser" if is_default else
                      f"{kind.name} (your default browser isn't a Chromium one, which they need)")
+            from .hands import abu_setup
+            gets = "sets up abu (downloading it if needed)" if abu_setup.wanted() else "downloads Open Browser Use"
             ui.step("Browser tools (optional)")
             ui.note(f"  Auren can work in your own logged-in browser: read pages, click through sites, fill forms.\n"
-                    f"  This sets them up in {where}: it downloads Open Browser Use and opens its\n"
+                    f"  This sets them up in {where}: it {gets} and opens its\n"
                     "  extension's page there, where you click Add.")
             plan.browser = "yes" if ui.confirm(f"Set up the browser tools in {kind.name}?", True) else "no"
 
@@ -865,13 +870,16 @@ def remove(a: argparse.Namespace) -> int:
         _run(["hyprctl", "reload"])
         ui.ok(f"Talk keys taken out of {bindings_file()} (the old file is {backup.name})")
 
-    from .hands import browsers, obu
+    from .hands import abu_setup, browsers, obu
     for kind in browsers.KINDS:
-        host = obu.host_of(kind)
-        if host is not None and host.is_relative_to(data):
-            obu.manifest_path(kind).unlink(missing_ok=True)
+        for backend in (obu, abu_setup):
+            host = backend.host_of(kind)
+            if host is not None and host.is_relative_to(data):
+                backend.manifest_path(kind).unlink(missing_ok=True)
     _remove(data / "obu")
-    ui.ok("Browser host removed (remove the Open Browser Use extension in your browser if you don't use it)")
+    _remove(data / "abu")
+    ui.ok("Browser host removed (remove the Open Browser Use or Auren Browser Use extension in your browser "
+          "if you don't use it)")
 
     for name in ("bin", "mascot", "bar-plugin", "venv", "install.json", "setup.json"):
         _remove(data / name)

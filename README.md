@@ -138,7 +138,7 @@ protocol.
 | **Ears** (speech to text) | AssemblyAI, only while you're talking. |
 | **Voice** (text to speech) | Gradium's Phonon, running on your own CPU, in four voices. |
 | **Coding agents** | herdr or the Herdr app (optional) |
-| **Browser** | Open Browser Use (optional) |
+| **Browser** | [abu](https://github.com/kvm404/auren-browser-use); Open Browser Use on macOS and where it was already set up (optional) |
 | **Phone** | The Auren Android app, over your Wi-Fi or Tailscale, with TLS pinned to your PC's own certificate (optional) |
 
 Haiku is quick because Auren's tools do the heavy lifting. A simple answer comes back in about two

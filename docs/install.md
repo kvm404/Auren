@@ -87,8 +87,9 @@ recommended answer, so the user can reply "go".
    binding on those keys, and use the alternative.
 3. **Optional extras:** list only the available ones and recommend turning them all on. Skip the
    question if none are available. For the **browser tools**, name the browser they'll use (the
-   default one) and say what it means: Auren downloads Open Browser Use and opens its extension's
-   Web Store page there, and the user clicks Add while the install waits. Skip them if no Chromium
+   default one) and say what it means: Auren sets up abu (Open Browser Use on a Mac, or where it
+   already works), downloading it if needed, and opens its extension's Web Store page there; the user
+   clicks Add while the install waits. Skip them if no Chromium
    browser is installed, or if `auren browser` says they already work.
 
 If neither Claude Code nor Codex is signed in, help the user sign in before you ask. Don't ask
@@ -120,15 +121,19 @@ to do, and three things to say after pressing the talk key.
 
 - **herdr:** install it and open a session for coding-agent tools. Without it, shell jobs run in the
   background with output under `~/.local/state/auren/jobs/`.
-- **Browser:** `auren browser setup` (or `auren setup --browser`) sets up Open Browser Use in your
-  default browser, or in the one you name (`auren browser setup brave`): it downloads Open Browser
-  Use into `~/.local/share/auren/obu/`, registers it with the browser, and opens the extension's
-  Web Store page, where you click Add. You can also just ask Auren to set it up. It works in any
-  Chromium browser (Chrome, Chromium, Brave, Helium, Edge, Vivaldi; not Flatpaks) and any profile
-  with the extension, including an Open Browser Use you set up yourself. `auren browser` shows
-  what's connected and which browser and profile Auren uses; `auren browser use helium School`
-  pins one. Auren works in its own tabs. Browser tools cannot currently claim standalone web-app
-  windows; those use screen control.
+- **Browser:** `auren browser setup` (or `auren setup --browser`) sets up the browser tools in your
+  default browser, or in the one you name (`auren browser setup brave`). On Linux (x86_64) that is
+  [abu](https://github.com/kvm404/auren-browser-use): an `abu` already installed (`yay -S abu-bin`)
+  is used, else Auren downloads it into `~/.local/share/auren/abu/`. It registers abu with the
+  browser and opens the
+  [extension's Web Store page](https://chromewebstore.google.com/detail/bmmgmgfkcpleokihmkckkpmfkipageam),
+  where you click its Add button. On a Mac, on other processors, and where Open Browser Use is
+  already set up, it sets up Open Browser Use instead (in `~/.local/share/auren/obu/`). You can also
+  just ask Auren to set it up. It works in any Chromium browser (Chrome, Chromium, Brave, Helium,
+  Edge, Vivaldi; not Flatpaks) and any profile with the extension. `auren browser` shows what's
+  connected and which browser and profile Auren uses; `auren browser use helium School` pins one.
+  Auren works in its own tabs. With Open Browser Use, the browser tools can't claim standalone
+  web-app windows; those use screen control.
 - **Mouse control:** your user needs write access to `/dev/uinput` through your system's device
   permissions. Check with `test -w /dev/uinput`. Without access, mouse and Excalidraw tools are hidden;
   screenshots and keyboard tools can still be offered. Device access must be configured separately.
@@ -166,8 +171,8 @@ sudo pacman -R auren
 
 `auren setup --remove` stops and turns off the services, removes the bar plugin, takes Auren's lines
 out of `bindings.lua` (after a backup), and removes the browser host Auren set up and the links in
-`~/.local/share/auren`. Remove the Open Browser Use extension in your browser if you don't use it
-otherwise. Your settings, API key, history, logs and voice model stay; `auren setup --remove --purge`
+`~/.local/share/auren`. Remove the browser tools' extension (Auren Browser Use or Open Browser Use)
+in your browser if you don't use it otherwise. Your settings, API key, history, logs and voice model stay; `auren setup --remove --purge`
 deletes them too (see [Privacy](privacy.md#local-storage-and-removal)).
 
 Run it before `pacman -R`: once the package is gone, the `auren` command is too. If you removed the

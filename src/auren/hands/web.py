@@ -1,5 +1,5 @@
 """Which backend the browser tools run on: Open Browser Use (browser.py), or abu (abu.py) when config.toml
-says browser.use = "abu" (the team's trial; the setting is hidden until abu's extension is published).
+says browser.use = "abu" (what setting up a new Linux install writes: abu_setup.py).
 
 tools.py calls web.<name>. Both modules have the same functions and raise browser.BrowserError, so the
 confirmations and the message judge work the same on either. Read on every call: a change to config.toml
