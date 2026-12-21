@@ -70,7 +70,7 @@ def switch_target() -> obu.Target | None:
         target = obu.choose()
     except browsers.UnknownBrowser:
         return None
-    return target if browsers.installed(target.kind) and not browsers.flatpak(target.kind) else None
+    return None if browsers.flatpak(target.kind) or obu.not_set_up(target.kind, target.profile) else target
 
 
 # --- the binary -----------------------------------------------------------------------------------
@@ -197,7 +197,8 @@ def loaded_profiles(kind: browsers.Kind) -> list[str]:
 
 def connected(kind: browsers.Kind, profile: obu.Profile | None = None) -> abu_client.Host | None:
     return next((h for h in abu_client.connections()
-                 if h.browser == kind.key and (profile is None or h.profile_dir == profile.dir)), None)
+                 if h.browser == kind.key and (profile is None or h.default_data_dir and h.profile_dir == profile.dir)),
+                None)
 
 
 def not_set_up(kind: browsers.Kind, profile: obu.Profile | None = None) -> str | None:

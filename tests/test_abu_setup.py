@@ -317,8 +317,9 @@ def on_obu(fresh, monkeypatch):
     there = []
     monkeypatch.setattr(obu, "set_up_somewhere", lambda: True)
     monkeypatch.setattr(obu, "choose", lambda *a, **k: obu.Target(BRAVE, work))
+    monkeypatch.setattr(obu, "not_set_up", lambda *a: None)
     monkeypatch.setattr(abu_client, "connections", lambda *a, **k: [
-        abu_client.Host("k", "brave", "Brave", d, n, "", "/udd", True, 1, "/sock") for d, n in there])
+        abu_client.Host("k", "brave", "Brave", d, n, "", "/udd", n != "Other", 1, "/sock") for d, n in there])
     release(monkeypatch)
     return there
 
@@ -345,12 +346,16 @@ def test_the_switch_is_offered_only_to_people_on_open_browser_use(on_obu, monkey
     monkeypatch.setattr(obu, "set_up_somewhere", lambda: False)
     assert offered() == [{"offer": False, "browser": ""}]
     monkeypatch.setattr(obu, "set_up_somewhere", lambda: True)
+    monkeypatch.setattr(obu, "not_set_up", lambda *a: "no extension")       # set up, but not where they work
+    assert offered() == [{"offer": False, "browser": ""}]
+    monkeypatch.setattr(obu, "not_set_up", lambda *a: None)
     monkeypatch.setattr(abu_setup, "supported", lambda: False)      # a Mac
     assert offered() == [{"offer": False, "browser": ""}]
 
 
 def test_the_old_extension_stays_in_use_until_the_new_one_connects(on_obu, fresh, capsys):
-    on_obu.append(("Default", "Me"))                # abu is connected, but not in the profile Auren works in
+    on_obu.append(("Default", "Me"))                # abu is connected, but not in the profile Auren works in,
+    on_obu.append(("Profile 2", "Other"))           # nor in this one of a browser with its own data folder
     assert browser_cli.main(["switch", "--json", "--wait", "0.01"]) == 1
     said = steps(capsys)
     assert [s["step"] for s in said] == ["getting", "waiting", "timeout"]

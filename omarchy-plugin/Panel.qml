@@ -471,7 +471,8 @@ Panel {
   // Home offers it to people on Open Browser Use. The panel closes when they go to the browser to click Add, so
   // the switch goes on without it (a notification says when it's done), and the card shows where it is.
   property bool switchOffer: false
-  property bool switchChecked: false      // asked once while the shell runs: the answer rarely changes
+  property bool switchChecked: false      // a no is kept while the shell runs; an offer is asked about again
+  property bool switchCancelled: false    // what the cancelled run still says doesn't count
   property string switchStage: ""         // "", "getting", "waiting", "done", "timeout", "error"
   property string switchBrowser: ""
   property string switchUrl: ""
@@ -493,7 +494,7 @@ Panel {
     }
   }
   function checkSwitch() {
-    if (!switchChecked && panelPrefs.offerSwitch && !switchCheck.running) switchCheck.running = true
+    if ((!switchChecked || switchOffer) && !switchProc.running && panelPrefs.offerSwitch && !switchCheck.running) switchCheck.running = true
   }
   Process {
     id: switchProc
@@ -502,6 +503,7 @@ Panel {
       onRead: function(line) {
         var m
         try { m = JSON.parse(line) } catch (e) { return }
+        if (root.switchCancelled && m.step !== "done") return       // done: it was too late to cancel
         if (m.browser) root.switchBrowser = m.browser
         if (m.error) { root.switchStage = "error"; root.switchNote = m.error; return }
         if (m.step === "waiting") { root.switchUrl = m.url; root.switchOpened = m.opened }
@@ -509,7 +511,9 @@ Panel {
         root.switchStage = m.step
       }
     }
-    onExited: Qt.callLater(function() {
+    // A command that can't start ends without onExited; its last lines had their chance first.
+    onRunningChanged: if (!running) Qt.callLater(function() {
+      if (root.switchCancelled) { root.switchChecked = false; root.checkSwitch() }
       if (switchProc.running || (root.switchStage !== "getting" && root.switchStage !== "waiting")) return
       root.switchStage = "error"
       root.switchNote = "The switch stopped. auren browser switch in a terminal says why."
@@ -517,10 +521,10 @@ Panel {
   }
   function startSwitch() {
     if (switchProc.running) return
-    switchNote = ""; switchStage = "getting"
+    switchNote = ""; switchCancelled = false; switchStage = "getting"
     switchProc.running = true
   }
-  function cancelSwitch() { switchStage = ""; if (switchProc.running) switchProc.signal(15) }
+  function cancelSwitch() { switchStage = ""; switchCancelled = true; if (switchProc.running) switchProc.signal(15) }
   function hideSwitch() { switchStage = ""; panelPrefs.offerSwitch = false; panelPrefsFile.writeAdapter() }
   readonly property string switchTitle: ({
     getting: "Getting it ready…",
@@ -547,7 +551,8 @@ Panel {
       case "done": return [{ label: "OK", icon: "󰄬", run: function() { root.switchStage = "" } }]
       case "timeout": case "error": return [{ label: "Try again", icon: "󰑓", run: root.startSwitch }, notNow]
     }
-    return [{ label: "Switch", icon: "󰖟", tip: "Opens the extension's page in " + switchBrowser, run: root.startSwitch }, notNow]
+    return [{ label: "Switch", icon: "󰖟", tip: "Opens the extension's page in " + switchBrowser,
+             enabled: !switchProc.running, run: root.startSwitch }, notNow]
   }
 
   // ---- updates (auren update) -------------------------------------------------------------------
@@ -884,8 +889,10 @@ Panel {
   readonly property int quickRow: awaiting ? 2 : 1       // Home's rows: the mascot, [Yes/No while it asks], quick actions
   readonly property var rows: pageRows.concat([{ n: footerActions.length, act: function(c) { root.runAction(root.footerActions, c) } }])
   readonly property int footerRow: rows.length - 1
-  onRowsChanged: {
-    cursorRow = Math.min(cursorRow, rows.length - 1)
+  property int lastFooter: -1
+  onRowsChanged: {      // a row that comes or goes leaves the cursor on the footer if it was there
+    cursorRow = cursorRow === lastFooter ? rows.length - 1 : Math.min(cursorRow, rows.length - 1)
+    lastFooter = rows.length - 1
     cursorCol = Math.min(cursorCol, rows[cursorRow].n - 1)
   }
   property bool cursorActive: false
