@@ -55,6 +55,12 @@ ShellRoot {
       if (kind === "failed") p.upd = { state: "failed", installed: installed,
         message: "install.sh failed (exit 3): see ~/.local/state/auren/update.log. Auren is back on 54ebe81." }
       var run = Quickshell.env("XDG_RUNTIME_DIR") + "/auren"
+      if (kind === "switchlive") { console.log("LIVE offered", p.switchOffer, p.switchShown, p.switchBrowser); p.runAction(p.switchActions, 0); return }
+      p.switchOffer = kind.indexOf("switch") === 0; p.switchStage = kind.split("_")[1] || ""
+      p.switchBrowser = "Helium"; p.switchOpened = true
+      p.switchUrl = "https://chromewebstore.google.com/detail/bmmgmgfkcpleokihmkckkpmfkipageam"
+      p.switchNote = "/usr/bin/abu is abu 0.1.1, and Auren needs 0.1.3 or newer: update it (on Arch: yay -S abu-bin), then run this again"
+      if (kind === "switchkeys") { p.cursorActive = true; p.inNav = false; p.cursorRow = 2; p.cursorCol = 0 }
       p.pairStage = ""; p.pairing = ({}); p.appShown = false
       if (kind === "app") { p.appLink = { qr: run + "/phone-app.png", version: "0.1.7",
         url: "https://github.com/kvm404/Auren/releases/download/v0.1.7/auren-phone-0.1.7.apk" }; p.appShown = true }

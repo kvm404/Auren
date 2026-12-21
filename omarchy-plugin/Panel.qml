@@ -179,6 +179,7 @@ Panel {
     JsonAdapter {
       id: panelPrefs
       property bool notifyUpdates: true   // a notification when a new version is out (once per version)
+      property bool offerSwitch: true     // Home's card about Auren's own browser extension (Not now: false)
     }
   }
 
@@ -227,6 +228,7 @@ Panel {
   onOpenedChanged: {
     if (!opened) { confirmingUpdate = false; unpairAsk = ""; appShown = false; cancelPairing(); return }
     historyProc.running = false; historyProc.running = true
+    checkSwitch()
     cursorActive = false
     now = Date.now() / 1000
     if (page === 6) checkIfStale()
@@ -464,6 +466,89 @@ Panel {
     vocabRun(["add", w])
   }
   function removeVocab(w) { vocabRun(["remove", w]) }
+
+  // ---- Auren's own browser extension (auren browser switch) ----------------------------------------
+  // Home offers it to people on Open Browser Use. The panel closes when they go to the browser to click Add, so
+  // the switch goes on without it (a notification says when it's done), and the card shows where it is.
+  property bool switchOffer: false
+  property bool switchChecked: false      // asked once while the shell runs: the answer rarely changes
+  property string switchStage: ""         // "", "getting", "waiting", "done", "timeout", "error"
+  property string switchBrowser: ""
+  property string switchUrl: ""
+  property string switchNote: ""
+  property bool switchOpened: false
+  readonly property bool switchShown: switchStage !== "" || (switchOffer && panelPrefs.offerSwitch)
+  Process {
+    id: switchCheck
+    command: [root.aurenBin, "browser", "switch", "--check", "--json"]
+    stdout: StdioCollector {
+      waitForEnd: true
+      onStreamFinished: {
+        var r
+        try { r = JSON.parse(String(text || "").trim()) } catch (e) { return }
+        root.switchChecked = true
+        root.switchOffer = r.offer === true
+        root.switchBrowser = r.browser || ""
+      }
+    }
+  }
+  function checkSwitch() {
+    if (!switchChecked && panelPrefs.offerSwitch && !switchCheck.running) switchCheck.running = true
+  }
+  Process {
+    id: switchProc
+    command: [root.aurenBin, "browser", "switch", "--json", "--notify", "--wait", "900"]
+    stdout: SplitParser {
+      onRead: function(line) {
+        var m
+        try { m = JSON.parse(line) } catch (e) { return }
+        if (m.browser) root.switchBrowser = m.browser
+        if (m.error) { root.switchStage = "error"; root.switchNote = m.error; return }
+        if (m.step === "waiting") { root.switchUrl = m.url; root.switchOpened = m.opened }
+        if (m.step === "done") root.switchOffer = false
+        root.switchStage = m.step
+      }
+    }
+    onExited: Qt.callLater(function() {
+      if (switchProc.running || (root.switchStage !== "getting" && root.switchStage !== "waiting")) return
+      root.switchStage = "error"
+      root.switchNote = "The switch stopped. auren browser switch in a terminal says why."
+    })
+  }
+  function startSwitch() {
+    if (switchProc.running) return
+    switchNote = ""; switchStage = "getting"
+    switchProc.running = true
+  }
+  function cancelSwitch() { switchStage = ""; if (switchProc.running) switchProc.signal(15) }
+  function hideSwitch() { switchStage = ""; panelPrefs.offerSwitch = false; panelPrefsFile.writeAdapter() }
+  readonly property string switchTitle: ({
+    getting: "Getting it ready…",
+    waiting: "Click Add in " + switchBrowser,
+    done: "Auren Browser Use is connected",
+    timeout: "It wasn't added yet",
+    error: "The switch didn't work"
+  })[switchStage] || "Auren has its own browser extension now"
+  readonly property string switchText: ({
+    getting: "Open Browser Use keeps working until the new one is connected.",
+    waiting: switchOpened ? "Its page is open there: click “Add to …”, then “Add extension”. No page? Open this link:"
+                          : "Open this link there, then click “Add to …” and “Add extension”:",
+    done: "You can remove Open Browser Use from " + switchBrowser + " now.",
+    timeout: "Nothing changed: Auren still uses Open Browser Use.",
+    error: switchNote + "\nNothing changed: Auren still uses Open Browser Use."
+  })[switchStage] || "Switch from Open Browser Use to Auren Browser Use. It takes about a minute: you click Add once."
+  readonly property var switchActions: {
+    var notNow = { label: "Not now", icon: "󰅖", tip: "Hides this. Later: auren browser switch", run: root.hideSwitch }
+    var cancel = { label: "Cancel", icon: "󰅖", tip: "Keep Open Browser Use", run: root.cancelSwitch }
+    switch (switchStage) {
+      case "getting": return [cancel]
+      case "waiting": return [{ label: "Copy link", icon: "󰆏", tip: "Copy the extension's link",
+                                run: function() { Quickshell.execDetached(["wl-copy", root.switchUrl]) } }, cancel]
+      case "done": return [{ label: "OK", icon: "󰄬", run: function() { root.switchStage = "" } }]
+      case "timeout": case "error": return [{ label: "Try again", icon: "󰑓", run: root.startSwitch }, notNow]
+    }
+    return [{ label: "Switch", icon: "󰖟", tip: "Opens the extension's page in " + switchBrowser, run: root.startSwitch }, notNow]
+  }
 
   // ---- updates (auren update) -------------------------------------------------------------------
   property var upd: ({})
@@ -794,6 +879,7 @@ Panel {
     return [{ n: 1, act: function() { root.talk() } }]
       .concat(root.awaiting ? [{ n: 2, act: function(c) { root.answer(c === 0) } }] : [])
       .concat([{ n: root.quickActions.length, act: function(c) { root.runAction(root.quickActions, c) } }])
+      .concat(root.switchShown ? [{ n: root.switchActions.length, act: function(c) { root.runAction(root.switchActions, c) } }] : [])
   }
   readonly property int quickRow: awaiting ? 2 : 1       // Home's rows: the mascot, [Yes/No while it asks], quick actions
   readonly property var rows: pageRows.concat([{ n: footerActions.length, act: function(c) { root.runAction(root.footerActions, c) } }])
@@ -1153,6 +1239,44 @@ Panel {
                 wrapMode: Text.Wrap
                 maximumLineCount: 3
                 elide: Text.ElideRight
+              }
+            }
+
+            Card {      // people on Open Browser Use: Auren's own extension
+              visible: root.switchShown
+              implicitHeight: switchBox.implicitHeight + Style.space(24)
+              Column {
+                id: switchBox
+                anchors.left: parent.left
+                anchors.right: parent.right
+                anchors.margins: Style.space(12)
+                anchors.verticalCenter: parent.verticalCenter
+                spacing: Style.space(6)
+                Text {
+                  width: parent.width
+                  text: root.switchTitle
+                  color: root.fg
+                  font.family: root.font
+                  font.pixelSize: Style.font.bodySmall
+                  font.bold: true
+                  wrapMode: Text.Wrap
+                }
+                Caption { text: root.switchText }
+                Caption {
+                  visible: root.switchStage === "waiting"
+                  text: root.switchUrl
+                  color: root.fg
+                  wrapMode: Text.WrapAnywhere
+                }
+                Item { width: 1; height: Style.space(2) }
+                Choice {
+                  width: parent.width
+                  options: root.asOptions(root.switchActions)
+                  foreground: root.fg; fontFamily: root.font
+                  cursorIndex: root.has(root.quickRow + 1) ? root.cursorCol : -1
+                  onPicked: function(v, i) { root.runAction(root.switchActions, i) }
+                  onHoveredIndex: function(i) { root.hover(root.quickRow + 1, i) }
+                }
               }
             }
           }

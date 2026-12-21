@@ -309,6 +309,67 @@ def test_with_several_profiles_setup_says_which_one_to_add_it_in(fresh, monkeypa
     assert "Brave has several profiles" in out
 
 
+@pytest.fixture
+def on_obu(fresh, monkeypatch):
+    """Someone whose browser tools run on Open Browser Use, in Brave's profile Work; `there` is where abu's
+    extension is connected."""
+    work = obu.Profile(BRAVE, "Profile 2", "Work")
+    there = []
+    monkeypatch.setattr(obu, "set_up_somewhere", lambda: True)
+    monkeypatch.setattr(obu, "choose", lambda *a, **k: obu.Target(BRAVE, work))
+    monkeypatch.setattr(abu_client, "connections", lambda *a, **k: [
+        abu_client.Host("k", "brave", "Brave", d, n, "", "/udd", True, 1, "/sock") for d, n in there])
+    release(monkeypatch)
+    return there
+
+
+def browser_use():
+    return settings.current()["browser.use"]
+
+
+def steps(capsys):
+    return [json.loads(line) for line in capsys.readouterr().out.splitlines()]
+
+
+def test_the_switch_is_offered_only_to_people_on_open_browser_use(on_obu, monkeypatch, capsys):
+    def offered():
+        assert browser_cli.main(["switch", "--check", "--json"]) == 0
+        return steps(capsys)
+    assert offered() == [{"offer": True, "browser": "Brave"}]
+    for key, value in (("browser.use", "abu"), ("browser.use", "obu"), ("integrations.browser", False)):
+        before = settings.current()[key]
+        settings.save({key: value})                 # on abu, back on the old one by choice, tools turned off
+        assert offered() == [{"offer": False, "browser": ""}]
+        settings.CONFIG_FILE.unlink()
+        assert settings.current()[key] == before
+    monkeypatch.setattr(obu, "set_up_somewhere", lambda: False)
+    assert offered() == [{"offer": False, "browser": ""}]
+    monkeypatch.setattr(obu, "set_up_somewhere", lambda: True)
+    monkeypatch.setattr(abu_setup, "supported", lambda: False)      # a Mac
+    assert offered() == [{"offer": False, "browser": ""}]
+
+
+def test_the_old_extension_stays_in_use_until_the_new_one_connects(on_obu, fresh, capsys):
+    on_obu.append(("Default", "Me"))                # abu is connected, but not in the profile Auren works in
+    assert browser_cli.main(["switch", "--json", "--wait", "0.01"]) == 1
+    said = steps(capsys)
+    assert [s["step"] for s in said] == ["getting", "waiting", "timeout"]
+    assert said[1]["opened"] and said[1]["url"] == abu_setup.STORE_URL
+    assert fresh["spawned"] == [["brave", "--profile-directory=Profile 2", abu_setup.STORE_URL]]
+    assert browser_use() == "obu" and abu_setup.switch_target()             # nothing changed: on offer again
+
+    on_obu.append(("Profile 2", "Work"))
+    assert browser_cli.main(["switch", "--json", "--wait", "0.01"]) == 0
+    assert [s["step"] for s in steps(capsys)] == ["getting", "done"] and browser_use() == "abu"
+    assert browser_cli.main(["switch"]) == 0 and "in use already" in capsys.readouterr().out
+
+
+def test_a_switch_that_fails_says_why_and_changes_nothing(on_obu, fresh, capsys):
+    fresh["setup_fails"] = "no space"
+    assert browser_cli.main(["switch", "--json"]) == 1
+    assert "no space" in steps(capsys)[-1]["error"] and browser_use() == "obu"
+
+
 def test_the_setup_tool_asks_then_sets_up_abu(fresh, monkeypatch, tmp_path):
     release(monkeypatch)
     rt = tools.Runtime(tmp_path / "t.sock")

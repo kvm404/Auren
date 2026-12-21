@@ -7,6 +7,9 @@
 - **New Linux installs use abu for the browser tools.** Setup downloads abu (or uses the one you installed) and
   opens its extension's Chrome Web Store page, where you click its Add button. Open Browser Use stays where it is
   already set up, and on macOS.
+- **Moving from Open Browser Use to Auren's own extension.** On x86_64 Linux, the panel's Home page offers it once:
+  Switch opens the extension's page in the browser and profile Auren works in, and you click Add. The old extension
+  stays in use until the new one is connected. Not now hides the card; `auren browser switch` does the same later.
 - **Calmer when something goes wrong.** Auren and Veyra no longer shake, flail or show X eyes on a red face:
   they look sorry, in amber, and hold still. The phone app matches.
 - **Setup ends with what needs fixing.** `auren setup` used to finish with the whole `auren doctor` list. Now a

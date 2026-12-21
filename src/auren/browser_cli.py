@@ -5,17 +5,24 @@
         --yes                          don't ask before downloading (for scripts and agents that asked already)
         --no-open                      don't open the extension's Web Store page
         --wait SECONDS                 how long to wait for the extension to connect (default 180; 0: don't)
+    auren browser switch               move from Open Browser Use to Auren's own extension (abu); the old one works
+                                       until the new one is connected (--wait SECONDS, --no-open as above)
+        --json, --check, --notify      for the bar panel: a line per step; only say whether it's on offer; a
+                                       desktop notification at the end
     auren browser use BROWSER [PROFILE]   always use this browser (and profile); `use auto` goes back to choosing
 """
 
 from __future__ import annotations
 
 import argparse
+import json
 import sys
 
-from . import settings
+from . import notice, settings
 from .hands import abu_client, abu_setup, browsers, obu, web
 from .hands.browser import BrowserError
+
+EXTENSION = "Auren Browser Use"         # abu's name in the Web Store
 
 
 def _bold(s: str) -> str:
@@ -85,6 +92,8 @@ def status() -> int:
             return 1
         label, connected = target.label(), bool(target.conn)
     print(_bold("Browser tools use: ") + label + (" (connected)" if connected else " (opened when needed)"))
+    if not on_abu and abu_setup.switch_target():
+        print("Auren has its own browser extension now: auren browser switch")
     return 0
 
 
@@ -172,6 +181,52 @@ def setup(name: str | None, yes: bool, open_store: bool, wait: float) -> int:
     return 1 if wait > 0 else 0
 
 
+def switch(open_store: bool, wait: float, as_json: bool, check: bool, notify: bool) -> int:
+    """From Open Browser Use to abu, in the browser and profile the tools use now."""
+    def say(text: str = "", **fields) -> None:
+        if as_json:
+            print(json.dumps(fields), flush=True)
+        elif text:
+            print(text, flush=True)
+
+    target = abu_setup.switch_target()
+    if check:
+        say(f"on offer in {target.label()}" if target else "nothing to switch", offer=bool(target),
+            browser=target.kind.name if target else "")
+        return 0
+    if target is None:
+        why = ("Auren's own extension is in use already." if web.using_abu() else
+               "There's no Open Browser Use here to switch from: auren browser setup")
+        say(why, error=why)
+        return 0 if web.using_abu() else 1
+    kind, where = target.kind, target.kind.name + (f", profile {target.profile.name}" if target.profile else "")
+    say(f"Switching to {EXTENSION} in {where}. Open Browser Use keeps working until it's connected.",
+        step="getting", browser=kind.name)
+
+    def waiting(opened: bool) -> None:
+        say((f"\nOpening the extension in {where}: click its \"Add to …\" button, then \"Add extension\".\n"
+             f"To add it yourself, open this link in {kind.name}:" if opened else
+             f"\nAdd the extension yourself: open this link in {where}. If it's there already, restart {kind.name}.")
+            + f"\n  {abu_setup.STORE_URL}\nWaiting for it to connect…",
+            step="waiting", opened=opened, browser=kind.name, url=abu_setup.STORE_URL)
+
+    try:
+        result = abu_setup.setup(kind, open_store=open_store, wait=wait, on_wait=waiting, profile=target.profile,
+                                 switching=True)
+    except obu.SetupError as e:
+        say(f"auren browser switch: {e}", error=str(e))
+        return 1
+    if not result.connected:
+        say("The extension wasn't added yet, so nothing changed: Auren still uses Open Browser Use. "
+            "Run this again any time.", step="timeout")
+        return 1
+    say(_bold("Done: ") + f"Auren uses {EXTENSION} in {result.connected.label()}. You can remove the Open Browser Use "
+        f"extension now.\nBack to the old one: auren config set browser.use obu", step="done", browser=kind.name)
+    if notify:                              # the panel closed when they went to the browser
+        notice.notify(f"{EXTENSION} is connected", f"You can remove Open Browser Use from {kind.name} now.", always=True)
+    return 0
+
+
 def use(name: str, profile: str | None) -> int:
     if name.lower() == "auto":
         settings.save({"browser.name": "auto", "browser.profile": "auto"})
@@ -207,6 +262,11 @@ def main(argv: list[str]) -> int:
     s.add_argument("--yes", "-y", action="store_true")
     s.add_argument("--no-open", action="store_true")
     s.add_argument("--wait", type=float, default=180)
+    w = sub.add_parser("switch")
+    w.add_argument("--no-open", action="store_true")
+    w.add_argument("--wait", type=float, default=180)
+    for flag in ("--json", "--check", "--notify"):
+        w.add_argument(flag, action="store_true")
     u = sub.add_parser("use")
     u.add_argument("browser")
     u.add_argument("profile", nargs="?")
@@ -215,4 +275,6 @@ def main(argv: list[str]) -> int:
         return status()
     if a.cmd == "setup":
         return setup(a.browser, a.yes, not a.no_open, max(0.0, a.wait))
+    if a.cmd == "switch":
+        return switch(not a.no_open, max(0.0, a.wait), a.json, a.check, a.notify)
     return use(a.browser, a.profile)

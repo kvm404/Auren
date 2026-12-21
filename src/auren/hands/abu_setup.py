@@ -58,6 +58,21 @@ def wanted() -> bool:
                                and not any(obu.host_of(k) for k in browsers.KINDS) and not obu.set_up_somewhere())
 
 
+def switch_target() -> obu.Target | None:
+    """Someone on Open Browser Use who could move to abu: the browser and profile their tools use now. None if
+    they are on abu, chose Open Browser Use by name, turned the browser tools off, or abu can't work there."""
+    from .. import settings
+    from . import web
+    if (not supported() or web.using_abu() or _chose_obu() or settings.current()["integrations.browser"] is False
+            or not obu.set_up_somewhere()):
+        return None
+    try:
+        target = obu.choose()
+    except browsers.UnknownBrowser:
+        return None
+    return target if browsers.installed(target.kind) and not browsers.flatpak(target.kind) else None
+
+
 # --- the binary -----------------------------------------------------------------------------------
 
 def _data_home() -> Path:
@@ -227,10 +242,18 @@ class SetupResult:
         return "; ".join(parts)
 
 
-def setup(kind: browsers.Kind, open_store: bool = True, wait: float = 0, on_wait=None) -> SetupResult:
-    """Set up abu for one browser: the binary, its host registration, then the extension. browser.use is set to
-    abu once the browser has it registered."""
+def _use_abu() -> None:
     from .. import settings
+    if not settings.save({"browser.use": "abu"}):
+        raise SetupError(f"{settings.CONFIG_FILE} has a mistake in it, so the switch to abu couldn't be saved: "
+                         "fix it and run this again")
+
+
+def setup(kind: browsers.Kind, open_store: bool = True, wait: float = 0, on_wait=None,
+          profile: obu.Profile | None = None, switching: bool = False) -> SetupResult:
+    """Set up abu for one browser (in one profile, if given): the binary, its host registration, then the
+    extension. browser.use is set to abu once the browser has it registered; when switching from Open Browser
+    Use, only once the extension is connected, so the tools work on the old one until then."""
     if not browsers.installed(kind):
         raise SetupError(f"{kind.name} isn't installed")
     if browsers.flatpak(kind):
@@ -248,20 +271,22 @@ def setup(kind: browsers.Kind, open_store: bool = True, wait: float = 0, on_wait
         raise SetupError(f"`abu {' '.join(args)}` failed: {(out + err).strip()}")
     if not registered(kind):                    # abu skips a Snap browser and still succeeds
         raise SetupError(f"abu didn't register itself with {kind.name}: {(out + err).strip()}")
-    if not settings.save({"browser.use": "abu"}):
-        raise SetupError(f"{settings.CONFIG_FILE} has a mistake in it, so the switch to abu couldn't be saved: "
-                         "fix it and run this again")
-    conn = connected(kind)
-    loaded = conn is not None or bool(loaded_profiles(kind))
+    if not switching:
+        _use_abu()
+    conn = connected(kind, profile)
+    names = [] if conn else loaded_profiles(kind)
+    loaded = conn is not None or (profile.name in names if profile else bool(names))
     opened = False
     if not loaded and open_store:
         with contextlib.suppress(OSError):          # it didn't start: the user gets the link
-            obu.open_in(kind, None, STORE_URL)
+            obu.open_in(kind, profile, STORE_URL)
             opened = True
     if conn is None and wait > 0:
         if on_wait:
             on_wait(opened)
         deadline = time.monotonic() + wait
-        while (conn := connected(kind)) is None and time.monotonic() < deadline:
+        while (conn := connected(kind, profile)) is None and time.monotonic() < deadline:
             time.sleep(1)
+    if switching and conn is not None:
+        _use_abu()
     return SetupResult(kind, binary, opened, loaded or conn is not None, conn)

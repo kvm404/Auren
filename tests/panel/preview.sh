@@ -9,6 +9,9 @@
 # awaiting (Auren is asking two yes/no questions: every page of that run shows it), autosend (auto-send is on,
 # after 5 s: every page of that run too), herdr (both the Herdr app and herdr are installed: the Brain page offers
 # the choice; every page of that run too).
+# switch, switchkeys, switch_getting, switch_waiting, switch_done, switch_timeout, switch_error (Home's card for
+# people on Open Browser Use, and where the switch is), switchlive (the card asks a stand-in for auren browser
+# switch, and Switch runs it).
 # PANEL_MAX_HEIGHT=500 caps the panel's height like a short screen does. PANEL_PACKAGED=1 shows an install
 # made with the Arch package.
 #
@@ -63,10 +66,21 @@ uv run --quiet --project "$repo" python -c 'import segno, sys; segno.make(sys.ar
   "$tmp/run/auren/phone-app.png" "https://github.com/kvm404/Auren/releases/download/v0.1.7/auren-phone-0.1.7.apk"
 # A stand-in for `auren vocab` (a few words of the user's own) and `auren phone devices`.
 mkdir -p "$tmp/data/auren/bin"
+live=false
+[[ ,$shots, != *:switchlive,* ]] || live=true
 cat >"$tmp/data/auren/bin/auren" <<SH
 #!/bin/sh
 if [ "\$1 \$2" = "phone devices" ]; then
   echo '[{"id":"a1b2c3","name":"Pixel 9","created":$((now - 86400 * 3)),"lastSeen":$now},{"id":"d4e5f6","name":"Galaxy Tab","created":$((now - 86400 * 20)),"lastSeen":$((now - 7200))}]'
+  exit 0
+fi
+if [ "\$1 \$2" = "browser switch" ]; then
+  case "\$*" in
+    *--check*) echo '{"offer": $live, "browser": "Helium"}' ;;
+    *) echo '{"step": "getting", "browser": "Helium"}'; sleep 0.3
+       echo '{"step": "waiting", "opened": true, "browser": "Helium", "url": "https://chromewebstore.google.com/detail/sample"}'; sleep 0.4
+       echo '{"step": "done", "browser": "Helium"}' ;;
+  esac
   exit 0
 fi
 echo '{"ok": true, "message": "", "limit": 80, "mine": ["Zorblax", "Kaushal", "pull request", "Tensaku"], "defaults": ["herdr", "Codex", "Claude", "OpenCode", "Antigravity", "Grok", "Omarchy", "Hyprland", "systemctl", "subagent", "window", "tab", "browser", "Quickshell", "Auren", "Veyra", "npm", "bun", "PR", "plugin"]}'

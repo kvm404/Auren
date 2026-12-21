@@ -128,7 +128,9 @@ to do, and three things to say after pressing the talk key.
   browser and opens the
   [extension's Web Store page](https://chromewebstore.google.com/detail/bmmgmgfkcpleokihmkckkpmfkipageam),
   where you click its Add button. On a Mac, on other processors, and where Open Browser Use is
-  already set up, it sets up Open Browser Use instead (in `~/.local/share/auren/obu/`). You can also
+  already set up, it sets up Open Browser Use instead (in `~/.local/share/auren/obu/`).
+  On x86_64 Linux, `auren browser switch` (or the card on the panel's Home page) moves from it to abu, and
+  `auren config set browser.use obu` goes back. You can also
   just ask Auren to set it up. It works in any Chromium browser (Chrome, Chromium, Brave, Helium,
   Edge, Vivaldi; not Flatpaks) and any profile with the extension. `auren browser` shows what's
   connected and which browser and profile Auren uses; `auren browser use helium School` pins one.
