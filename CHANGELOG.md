@@ -15,6 +15,8 @@
 
 ### Fixed
 
+- The voice model download shows its progress, speed and time left instead of a spinner that looked frozen on a
+  slow line. It uses four connections, drops one that goes quiet, and goes on where it stopped when it's run again.
 - Errors say what happened and what to do next, instead of showing the raw error: a key or account the speech
   service rejects, too many requests, no internet, a lost connection or a stopped microphone.
 - A listen that fails ends at once. A request whose end was lost is no longer sent half-finished.

@@ -41,7 +41,7 @@ design was agreed on 2026-10-12; release preparation is tracked through pull req
 | Paths and config | `src/auren/config.py` | XDG paths; `~/.config/auren/config.toml` |
 | Ears | `src/auren/ears.py` | AssemblyAI streaming (decision 0002) |
 | Brain | `src/auren/brain/` | Claude Code (Haiku) with Codex as backup (decision 0003) |
-| Voice | `src/auren/voice.py` | Phonon 31m through `ptts` (decision 0001), model in the Hugging Face cache |
+| Voice | `src/auren/voice.py` | Phonon 31m through `ptts` (decision 0001), model in the Hugging Face cache (`voice_download.py` fetches its big file) |
 | Tools | `src/auren/tools.py`, `src/auren/server.py` | Tool runtime (in the daemon) and the MCP adapter |
 | Hands | `src/auren/hands/` | desktop, herdr, browser, screen, shell |
 | Profile | `src/auren/profile/` | What the brain knows about the machine |

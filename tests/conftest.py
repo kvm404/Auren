@@ -20,6 +20,13 @@ def _no_old_voice_model(tmp_path_factory, monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def _no_voice_download(monkeypatch):
+    """Tests never fetch the voice model from the internet (test_voice_download has its own server)."""
+    from auren import voice_download
+    monkeypatch.setattr(voice_download, "fetch", lambda *a, **k: None)
+
+
+@pytest.fixture(autouse=True)
 def _every_integration(monkeypatch):
     """Tool tests don't depend on what's installed here (test_integrations covers that)."""
     from auren import integrations

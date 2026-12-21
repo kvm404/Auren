@@ -12,8 +12,8 @@ capture, `wtype` for typing, and `wl-clipboard` for pasting.
 Install and sign in to Claude Code or Codex. Auren uses your locally installed CLI and its selected
 model. It does not yet have an API-key model backend. Microphone input requires an AssemblyAI key.
 The local voice model (Gradium's Phonon 31m and its four voices) downloads about 100 MB into the
-Hugging Face cache during setup; a failed download leaves Auren able to show text replies. Retry with
-`auren voice-model`.
+Hugging Face cache during setup, showing its progress; a failed download leaves Auren able to show text
+replies. `auren voice-model` goes on from where it stopped.
 
 ## The package and `auren setup`
 

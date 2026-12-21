@@ -36,7 +36,7 @@ from pathlib import Path
 
 import numpy as np
 
-from . import config
+from . import config, voice_download
 from .config import MAC
 from .live import envelope
 
@@ -140,16 +140,19 @@ def missing() -> list[str]:
         return [v for v in VOICES if not _register(tts, v)]
 
 
-def download_model(log: Callable[[str], None] = print) -> str:
+def download_model(log: Callable[[str], None] = print, progress: voice_download.Progress | None = None) -> str:
     """Fetch the model and the four voices into the Hugging Face cache; says what is there."""
     import ptts
 
-    log(f"downloading the voice model ({ptts.DEFAULT_MODEL.split('@')[0]}, about 100 MB) and its voices")
+    log("downloading the voice model (about 100 MB)")
     try:
-        tts = _load(offline=False)
+        voice_download.fetch(hf_cache(), ptts.DEFAULT_MODEL, log, progress)
+        log(f"getting its {len(VOICES)} voices")
+        tts = _load(offline=False)          # the model's small files
         lost = [v for v in VOICES if not _register(tts, v)]
     except Exception as e:  # noqa: BLE001 - offline, the Hub down, a full disk
-        raise VoiceModelMissing(f"couldn't download the voice model: {e}") from e
+        raise VoiceModelMissing(f"couldn't download the voice model: {e}. What came is kept: "
+                                "`auren voice-model` goes on from there") from e
     if lost:
         raise VoiceModelMissing(f"couldn't download the voices {', '.join(lost)}")
     retire_old_model(log)

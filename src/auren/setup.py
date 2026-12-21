@@ -208,13 +208,6 @@ class Ui:
         except EOFError:
             raise Stop from None
 
-    def spin(self, title: str, cmd: list[str]) -> int:
-        """Run a command with a spinner (gum) or with its output (plain)."""
-        if self.gum:
-            return subprocess.run([self.gum, "spin", "--show-error", "--title", title, "--", *cmd]).returncode
-        self.step(title)
-        return subprocess.run(cmd).returncode
-
 
 # --- small parts -----------------------------------------------------------------------------------
 
@@ -643,7 +636,12 @@ def voice_model(ui: Ui) -> None:
         if retire_old_model(lambda line: None):
             ui.ok("Old voice model (Supertonic, about 380 MB) deleted")
         return
-    code = ui.spin("Downloading the voice model (about 100 MB)…", [sys.executable, "-P", "-m", "auren.cli", "voice-model"])
+    ui.step("Voice model")
+    try:
+        code = subprocess.run([sys.executable, "-P", "-m", "auren.cli", "voice-model"]).returncode
+    except KeyboardInterrupt:
+        ui.warn("setup stopped: run auren setup again to go on")
+        raise SystemExit(130) from None
     if code == 0:
         ui.ok("Voice model downloaded")
     else:

@@ -682,7 +682,7 @@ def test_after_an_update_the_daemon_downloads_the_new_voice_itself(monkeypatch):
     import threading
     let_go = threading.Event()               # the download waits until the test has seen the text-only start
 
-    def download_model(log=print):
+    def download_model(log=print, progress=None):
         let_go.wait(5)
         fetched.append(1)
         return "ok"
@@ -821,7 +821,7 @@ def test_the_voice_download_retries_can_be_cancelled(monkeypatch):
 def test_auren_voice_model_tells_a_running_daemon_to_speak(monkeypatch, capsys):
     from auren import cli, ctl, voice
     sent = []
-    monkeypatch.setattr(voice, "download_model", lambda log=print: "Phonon 31m")
+    monkeypatch.setattr(voice, "download_model", lambda log=print, progress=None: "Phonon 31m")
     monkeypatch.setattr(ctl, "send", lambda line, timeout=30: sent.append(line) or "loading the voice")
     monkeypatch.setattr("sys.argv", ["auren", "voice-model"])
     assert cli.main() == 0 and sent == ["voice-load"] and "speaks with it" in capsys.readouterr().out

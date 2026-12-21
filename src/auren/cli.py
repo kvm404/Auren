@@ -230,11 +230,16 @@ def main() -> None:
         return update_main(a.args)
     if a.cmd == "voice-model":
         from .voice import VoiceModelMissing, download_model
+        from .voice_download import ProgressLine
+        line = ProgressLine(lambda text: print(text, end="", flush=True)) if sys.stdout.isatty() else None
         try:
-            print("voice model:", download_model())
+            print("voice model:", download_model(progress=line))
         except VoiceModelMissing as e:
-            print(f"{RED}{e}{END}")
+            print(f"{chr(10) if line and line.seen else ''}{RED}{e}{END}")
             return 1
+        except KeyboardInterrupt:
+            print("\nstopped: `auren voice-model` goes on from there")
+            return 130
         _voice_load()
         return 0
     # This process runs its own tool runtime and session: confirmations and turns are its own.
