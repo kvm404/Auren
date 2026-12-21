@@ -3,6 +3,7 @@
 import hashlib
 import io
 import json
+import subprocess
 import tarfile
 from pathlib import Path
 
@@ -247,13 +248,42 @@ def test_a_browser_that_doesnt_start_leaves_the_link(fresh, monkeypatch, capsys)
     assert abu_setup.STORE_URL in before
 
 
-def test_without_hyprland_the_page_opens_all_the_same(fresh, monkeypatch):
+@pytest.mark.parametrize("error", [desktop.DesktopError("hyprctl failed"), subprocess.TimeoutExpired("hyprctl", 10)])
+def test_without_hyprland_the_page_opens_all_the_same(fresh, monkeypatch, error):
     release(monkeypatch)
 
     def fails():
-        raise desktop.DesktopError("hyprctl failed")
+        raise error
     monkeypatch.setattr(desktop, "hide_scratchpad", fails)
     assert abu_setup.setup(BRAVE).opened_store and fresh["spawned"] == [["brave", abu_setup.STORE_URL]]
+
+
+def test_without_a_wait_setup_still_says_how_to_add_it(fresh, monkeypatch, capsys):
+    release(monkeypatch)
+    assert browser_cli.main(["setup", "brave", "--yes", "--wait", "0"]) == 0
+    out = capsys.readouterr().out
+    assert "Opening the Auren Browser Use extension in Brave" in out and out.count(abu_setup.STORE_URL) == 1
+
+
+@pytest.mark.parametrize("running, says", [(True, "restart Brave"), (False, "open Brave")])
+def test_an_extension_that_isnt_connected_is_told_apart_by_the_browser_running(fresh, monkeypatch, capsys, running, says):
+    release(monkeypatch)
+    monkeypatch.setattr(abu_setup, "loaded_profiles", lambda kind: ["Me"])
+    monkeypatch.setattr(browsers, "running", lambda kind: running)
+    before, after = waiting_text(capsys)
+    assert says in before and says in after and fresh["spawned"] == []
+
+
+def test_open_browser_use_also_leaves_the_link_when_the_browser_doesnt_start(fresh, monkeypatch):
+    monkeypatch.setattr(obu, "install_binary", lambda: Path("/obu"))
+    monkeypatch.setattr(obu, "register", lambda kind, binary: [])
+    monkeypatch.setattr(obu, "connections", lambda *a, **k: [])
+    monkeypatch.setattr(obu, "with_extension", lambda kind: [])
+
+    def fails(args):
+        raise OSError("no such program")
+    monkeypatch.setattr(desktop, "spawn", fails)
+    assert not obu.setup(BRAVE).opened_store
 
 
 def test_a_connected_extension_is_never_called_not_installed(fresh, monkeypatch, capsys):

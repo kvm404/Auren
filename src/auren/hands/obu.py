@@ -653,8 +653,9 @@ def setup(kind: browsers.Kind, open_store: bool = True, wait: float = 0, on_wait
     conn = next((c for c in connections() if c.kind == kind), None)
     opened = False
     if conn is None and not with_extension(kind) and open_store:
-        open_in(kind, None, STORE_URL)
-        opened = True
+        with contextlib.suppress(OSError):          # it didn't start: the user gets the link
+            open_in(kind, None, STORE_URL)
+            opened = True
     if conn is None and wait > 0:
         if on_wait:
             on_wait(opened)
@@ -673,7 +674,7 @@ def open_in(kind: browsers.Kind, profile: Profile | None, url: str | None = None
     if url:
         args.append(url)
     from . import desktop
-    with contextlib.suppress(desktop.DesktopError, OSError, ValueError):    # no Hyprland to ask: open it all the same
+    with contextlib.suppress(desktop.DesktopError, OSError, ValueError, subprocess.TimeoutExpired):   # no Hyprland: open it anyway
         desktop.hide_scratchpad()
     if url is None or not browsers.running(kind):       # else just a tab in the browser's window
         desktop.make_room()

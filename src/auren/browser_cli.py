@@ -124,17 +124,23 @@ def setup(name: str | None, yes: bool, open_store: bool, wait: float) -> int:
     def added() -> bool:
         return bool(abu_setup.loaded_profiles(kind) if on_abu else obu.with_extension(kind))
 
-    def waiting(opened: bool) -> None:
+    def how_to_add(opened: bool) -> None:
         if opened:
             print(f"\nOpening the {tool} extension in {kind.name}: click its \"Add to …\" button, then \"Add extension\".")
             if len(obu.profiles(kind)) > 1:
                 print(f"{kind.name} has several profiles: add it in the one Auren should work in.")
             print(f"To add it yourself, open this link in {kind.name}:\n  {backend.STORE_URL}")
-        elif not added():
-            print(f"\nAdd the {tool} extension yourself: open this link in {kind.name}.\n  {backend.STORE_URL}")
         else:
-            print(f"\nThe extension is already in {kind.name}: restart {kind.name} (or turn the extension off and on) "
-                  "so it connects to the newly registered host.")
+            print(f"\nAdd the {tool} extension yourself: open this link in {kind.name}.\n  {backend.STORE_URL}")
+
+    def to_connect() -> str:
+        return f"restart {kind.name}" if browsers.running(kind) else f"open {kind.name}"
+
+    def waiting(opened: bool) -> None:
+        if opened or not added():
+            how_to_add(opened)
+        else:
+            print(f"\nThe extension is already in {kind.name}: {to_connect()} so it connects.")
         print(f"Waiting up to {wait:.0f} s for the extension to connect…", flush=True)
 
     if on_abu:
@@ -155,10 +161,14 @@ def setup(name: str | None, yes: bool, open_store: bool, wait: float) -> int:
               f"A running Auren offers them from its next fresh conversation ({settings.fresh_key()}).")
         return 0
     if not added():
-        print(f"The extension isn't added yet. Add it in {kind.name}, then run `auren browser` to check:\n"
-              f"  {backend.STORE_URL}")
+        if wait > 0:
+            print(f"The extension isn't added yet. Add it in {kind.name}, then run `auren browser` to check:\n"
+                  f"  {backend.STORE_URL}")
+        else:
+            how_to_add(result.opened_store)
+            print("Then run `auren browser` to check.")
         return 1 if wait > 0 else 0
-    print(f"The extension is installed but hasn't connected: restart {kind.name}, then run `auren browser`.")
+    print(f"The extension is installed but hasn't connected: {to_connect()}, then run `auren browser`.")
     return 1 if wait > 0 else 0
 
 
