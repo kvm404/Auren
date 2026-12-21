@@ -219,6 +219,53 @@ def test_auren_browser_setup_and_status_on_a_new_install(fresh, monkeypatch, cap
     assert "not set up (the abu extension isn't added in Brave)" in out
 
 
+def waiting_text(capsys, *args):
+    """What `auren browser setup` prints up to the wait, and after it."""
+    assert browser_cli.main(["setup", "brave", "--yes", "--wait", "0.01", *args]) == 1
+    before, after = capsys.readouterr().out.split("Waiting up to")
+    return before, after
+
+
+def test_the_link_shows_while_setup_waits_not_only_after(fresh, monkeypatch, capsys):
+    release(monkeypatch)
+    before, after = waiting_text(capsys)
+    assert fresh["spawned"] == [["brave", abu_setup.STORE_URL]]
+    assert "Opening the Auren Browser Use extension in Brave" in before and abu_setup.STORE_URL in before
+    assert "isn't added yet" in after and abu_setup.STORE_URL in after
+    before, _ = waiting_text(capsys, "--no-open")
+    assert len(fresh["spawned"]) == 1 and "Opening" not in before and abu_setup.STORE_URL in before
+
+
+def test_a_browser_that_doesnt_start_leaves_the_link(fresh, monkeypatch, capsys):
+    release(monkeypatch)
+
+    def fails(args):
+        raise OSError("no such program")
+    monkeypatch.setattr(desktop, "spawn", fails)
+    before, _ = waiting_text(capsys)
+    assert "Opening" not in before and "Add the Auren Browser Use extension yourself" in before
+    assert abu_setup.STORE_URL in before
+
+
+def test_without_hyprland_the_page_opens_all_the_same(fresh, monkeypatch):
+    release(monkeypatch)
+
+    def fails():
+        raise desktop.DesktopError("hyprctl failed")
+    monkeypatch.setattr(desktop, "hide_scratchpad", fails)
+    assert abu_setup.setup(BRAVE).opened_store and fresh["spawned"] == [["brave", abu_setup.STORE_URL]]
+
+
+def test_a_connected_extension_is_never_called_not_installed(fresh, monkeypatch, capsys):
+    release(monkeypatch)
+    abu_setup.setup(BRAVE, open_store=False)
+    host = abu_client.Host("k", "brave", "Brave", "Default", "Me", "", "/udd", True, 1, "/sock")
+    monkeypatch.setattr(abu_client, "connections", lambda *a, **k: [host])
+    browser_cli.main([])
+    out = capsys.readouterr().out
+    assert "connected: Me" in out and "not installed" not in out
+
+
 def test_with_several_profiles_setup_says_which_one_to_add_it_in(fresh, monkeypatch, capsys):
     release(monkeypatch)
     assert browser_cli.main(["setup", "brave", "--yes", "--wait", "0.01"]) == 1
@@ -229,7 +276,7 @@ def test_with_several_profiles_setup_says_which_one_to_add_it_in(fresh, monkeypa
         "Default": {"name": "Me"}, "Profile 2": {"name": "Work"}}}}))
     assert browser_cli.main(["setup", "brave", "--yes", "--wait", "0.01"]) == 1
     out = capsys.readouterr().out
-    assert "Brave has several profiles" in out and abu_setup.STORE_URL in out.split("several profiles")[1]
+    assert "Brave has several profiles" in out
 
 
 def test_the_setup_tool_asks_then_sets_up_abu(fresh, monkeypatch, tmp_path):

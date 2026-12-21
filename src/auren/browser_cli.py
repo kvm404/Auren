@@ -55,7 +55,7 @@ def status() -> int:
                 parts.append("extension in " + ", ".join(ext))
             elif not obu.readable(kind):
                 parts.append("its folder can't be read (macOS: Full Disk Access), so the extension can't be seen")
-            else:
+            elif not live:              # a new extension connects before the browser writes it to its profile
                 parts.append("extension not installed")
             if live:
                 parts.append("connected: " + ", ".join(live))
@@ -126,12 +126,13 @@ def setup(name: str | None, yes: bool, open_store: bool, wait: float) -> int:
 
     def waiting(opened: bool) -> None:
         if opened:
-            print(f"\nThe {tool} page is open in {kind.name}: click its Add button "
-                  f"(\"Add to {kind.name.split()[-1]}\"), then confirm.")
+            print(f"\nOpening the {tool} extension in {kind.name}: click its \"Add to …\" button, then \"Add extension\".")
             if len(obu.profiles(kind)) > 1:
-                print(f"{kind.name} has several profiles: add it in the one Auren should work in. If the page opened "
-                      f"in another one, open it there: {backend.STORE_URL}")
-        elif added():
+                print(f"{kind.name} has several profiles: add it in the one Auren should work in.")
+            print(f"To add it yourself, open this link in {kind.name}:\n  {backend.STORE_URL}")
+        elif not added():
+            print(f"\nAdd the {tool} extension yourself: open this link in {kind.name}.\n  {backend.STORE_URL}")
+        else:
             print(f"\nThe extension is already in {kind.name}: restart {kind.name} (or turn the extension off and on) "
                   "so it connects to the newly registered host.")
         print(f"Waiting up to {wait:.0f} s for the extension to connect…", flush=True)
@@ -149,15 +150,13 @@ def setup(name: str | None, yes: bool, open_store: bool, wait: float) -> int:
     if settings.current()["integrations.browser"] is False:
         settings.save({"integrations.browser": "auto"})
         print("Turned the browser tools on (integrations.browser = auto).")
-    print(result.summary())
     if result.connected:
         print(_bold("Done: ") + f"Auren's browser tools work in {result.connected.label()}. "
               f"A running Auren offers them from its next fresh conversation ({settings.fresh_key()}).")
         return 0
     if not added():
-        if not open_store:
-            print(f"Add the extension in {kind.name}: {backend.STORE_URL}")
-        print("The extension isn't added yet. Run `auren browser` to check later.")
+        print(f"The extension isn't added yet. Add it in {kind.name}, then run `auren browser` to check:\n"
+              f"  {backend.STORE_URL}")
         return 1 if wait > 0 else 0
     print(f"The extension is installed but hasn't connected: restart {kind.name}, then run `auren browser`.")
     return 1 if wait > 0 else 0

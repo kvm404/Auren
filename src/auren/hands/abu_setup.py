@@ -255,8 +255,9 @@ def setup(kind: browsers.Kind, open_store: bool = True, wait: float = 0, on_wait
     loaded = conn is not None or bool(loaded_profiles(kind))
     opened = False
     if not loaded and open_store:
-        obu.open_in(kind, None, STORE_URL)
-        opened = True
+        with contextlib.suppress(OSError):          # it didn't start: the user gets the link
+            obu.open_in(kind, None, STORE_URL)
+            opened = True
     if conn is None and wait > 0:
         if on_wait:
             on_wait(opened)

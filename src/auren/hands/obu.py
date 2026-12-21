@@ -673,7 +673,8 @@ def open_in(kind: browsers.Kind, profile: Profile | None, url: str | None = None
     if url:
         args.append(url)
     from . import desktop
-    desktop.hide_scratchpad()
+    with contextlib.suppress(desktop.DesktopError, OSError, ValueError):    # no Hyprland to ask: open it all the same
+        desktop.hide_scratchpad()
     if url is None or not browsers.running(kind):       # else just a tab in the browser's window
         desktop.make_room()
     desktop.spawn(args)
