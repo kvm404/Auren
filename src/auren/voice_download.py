@@ -14,7 +14,6 @@ import http.client
 import os
 import queue
 import re
-import shutil
 import threading
 import time
 import urllib.error
@@ -23,12 +22,16 @@ from collections.abc import Callable
 from pathlib import Path
 
 FILE = "model.safetensors"      # the file ptts loads from the model's repo
-PIECE = 4 * 1024 * 1024
+PIECE = 2 * 1024 * 1024         # small: the last ones, on a slow connection, hold everything up
 CONNECTIONS = 4
 QUIET = 20                      # seconds without a byte before a connection is given up
 TRIES = 4                       # for one piece, in a row
 WAIT = 1                        # seconds before the second try, then twice that, ...
 Progress = Callable[[int, int], None]       # bytes here, bytes in all
+
+
+class _NoParts(OSError):
+    """The server doesn't send parts of a file."""
 
 
 class _NoRedirect(urllib.request.HTTPRedirectHandler):
@@ -37,35 +40,41 @@ class _NoRedirect(urllib.request.HTTPRedirectHandler):
 
 
 def _describe(url: str) -> tuple[int, str] | None:
-    """The file's size and SHA-256, which the Hub's own answer has (the server it redirects to doesn't)."""
+    """The file's size and SHA-256, which the Hub's own answer has (the server it redirects to doesn't), or None."""
     request = urllib.request.Request(url, method="HEAD")
     try:
         with urllib.request.build_opener(_NoRedirect).open(request, timeout=QUIET) as r:
             headers = r.headers
     except urllib.error.HTTPError as e:
-        if e.code not in (301, 302, 303, 307, 308):
-            raise
-        headers = e.headers
+        headers = e.headers         # a redirect; anything else (a token is needed, say) doesn't have them
     size, digest = headers.get("X-Linked-Size", ""), headers.get("X-Linked-Etag", "").strip('"')
     return (int(size), digest) if size.isdigit() and re.fullmatch(r"[0-9a-f]{64}", digest) else None
 
 
 class _Pieces:
-    def __init__(self, url: str, size: int, folder: Path):
-        self.url, self.size, self.folder = url, size, folder
+    """The file as it comes in: `part`, written in place, and next to it one byte for each piece that is there."""
+
+    def __init__(self, url: str, size: int, part: Path):
+        self.url, self.size, self.part, self.done = url, size, part, part.with_suffix(".done")
         self.count = -(-size // PIECE)
         self.todo: queue.SimpleQueue[int] = queue.SimpleQueue()
         self.lock = threading.Lock()
         self.got = 0
         self.error: Exception | None = None
-        for i in range(self.count):
-            if self.path(i).is_file() and self.path(i).stat().st_size == self.length(i):
+        here = self.done.read_bytes() if self.done.exists() and part.exists() else b""
+        if len(here) != self.count:
+            here = bytes(self.count)
+            part.write_bytes(b"")
+            self.done.write_bytes(here)
+        for i, there in enumerate(here):
+            if there:
                 self.got += self.length(i)
             else:
                 self.todo.put(i)
 
-    def path(self, i: int) -> Path:
-        return self.folder / f"{i:04d}"
+    def forget(self) -> None:
+        self.done.unlink(missing_ok=True)
+        self.part.unlink(missing_ok=True)
 
     def length(self, i: int) -> int:
         return min(PIECE, self.size - i * PIECE)
@@ -80,7 +89,7 @@ class _Pieces:
         try:
             with urllib.request.urlopen(request, timeout=QUIET) as r:       # noqa: S310 - the Hub's https URL
                 if r.status != 206:
-                    raise OSError(f"the server sent {r.status} instead of a part of the file")
+                    raise _NoParts(f"the server sent {r.status} instead of a part of the file")
                 while len(data) < want and self.error is None:
                     chunk = r.read1(min(65536, want - len(data)))
                     if not chunk:
@@ -106,20 +115,21 @@ class _Pieces:
             try:
                 data = self._read(i)
                 break
-            except (OSError, http.client.HTTPException):
-                if attempt == TRIES or self.error is not None:
+            except (OSError, http.client.HTTPException) as e:
+                if isinstance(e, _NoParts) or attempt == TRIES or self.error is not None:
                     raise
                 time.sleep(WAIT * attempt)
-        if self.error is None:
-            tmp = self.path(i).with_suffix(".tmp")
-            tmp.write_bytes(data)
-            tmp.replace(self.path(i))
+        if self.error is None:      # a thread that comes late, after a failure, would only write the same bytes
+            for path, content, at in ((self.part, data, i * PIECE), (self.done, b"\x01", i)):
+                with open(path, "r+b") as f:
+                    f.seek(at)
+                    f.write(content)
 
 
 def fetch(cache: Path, model: str, log: Callable[[str], None], progress: Progress | None = None) -> None:
     """Put the model's big file in the cache, unless it's there. `model` is ptts's name for it,
-    "hf://owner/name@revision". Nothing is done when the Hub doesn't say what the file is (a mirror):
-    ptts downloads it then."""
+    "hf://owner/name@revision". Nothing is done when the server doesn't say what the file is, or doesn't send
+    parts of it (a mirror, or one that wants a token): ptts downloads it then."""
     m = re.fullmatch(r"hf://([\w.-]+/[\w.-]+)@([0-9a-f]+)", model)
     if not m or os.environ.get("HF_HUB_OFFLINE") == "1":
         return
@@ -135,7 +145,6 @@ def fetch(cache: Path, model: str, log: Callable[[str], None], progress: Progres
         return
     size, digest = about
     blob = root / "blobs" / digest
-    folder = blob.with_name(f"{digest}.pieces")
     locks = cache / ".locks" / root.name
     locks.mkdir(parents=True, exist_ok=True)
     with open(locks / f"{digest}.auren.lock", "w") as lock:
@@ -145,15 +154,21 @@ def fetch(cache: Path, model: str, log: Callable[[str], None], progress: Progres
             log("another Auren is downloading it: waiting for that")
             fcntl.flock(lock, fcntl.LOCK_EX)
         if not blob.exists():
-            folder.mkdir(parents=True, exist_ok=True)
-            _download(_Pieces(url, size, folder), blob, digest, progress)
-        shutil.rmtree(folder, ignore_errors=True)
+            blob.parent.mkdir(parents=True, exist_ok=True)
+            pieces = _Pieces(url, size, blob.with_name(f"{digest}.part"))
+            try:
+                _download(pieces, digest, progress)
+            except _NoParts:
+                pieces.forget()
+                return
+            pieces.part.replace(blob)
+            pieces.done.unlink()
         link.parent.mkdir(parents=True, exist_ok=True)
         with contextlib.suppress(FileExistsError):
             link.symlink_to(Path("../../blobs") / digest)
 
 
-def _download(pieces: _Pieces, blob: Path, digest: str, progress: Progress | None) -> None:
+def _download(pieces: _Pieces, digest: str, progress: Progress | None) -> None:
     threads = [threading.Thread(target=pieces.work, daemon=True) for _ in range(CONNECTIONS)]
     for t in threads:
         t.start()
@@ -169,17 +184,11 @@ def _download(pieces: _Pieces, blob: Path, digest: str, progress: Progress | Non
         raise pieces.error
     if progress:
         progress(pieces.size, pieces.size)
-    sha, tmp = hashlib.sha256(), blob.with_name(f"{digest}.joined")
-    with open(tmp, "wb") as out:
-        for i in range(pieces.count):
-            data = pieces.path(i).read_bytes()
-            sha.update(data)
-            out.write(data)
-    if sha.hexdigest() != digest:
-        tmp.unlink()
-        shutil.rmtree(pieces.folder, ignore_errors=True)        # one of them is wrong: get them all again
-        raise OSError("the download doesn't match its checksum")
-    tmp.replace(blob)
+    with open(pieces.part, "rb") as f:
+        right = hashlib.file_digest(f, "sha256").hexdigest() == digest
+    if not right:
+        pieces.forget()
+        raise OSError("the file doesn't match its checksum")
 
 
 class ProgressLine:

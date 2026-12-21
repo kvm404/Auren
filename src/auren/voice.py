@@ -85,10 +85,11 @@ REPOS = ("gradium/phonon-31m-en", "gradium/phonon-voices")     # what download_m
 
 
 def hf_cache() -> Path:
-    """The Hugging Face cache ptts downloads into: HF_HUB_CACHE, else HF_HOME/hub, else
+    """The Hugging Face cache ptts downloads into: HF_HUB_CACHE (or its old name), else HF_HOME/hub, else
     $XDG_CACHE_HOME/huggingface/hub."""
-    if os.environ.get("HF_HUB_CACHE"):
-        return Path(os.environ["HF_HUB_CACHE"]).expanduser()
+    for name in ("HF_HUB_CACHE", "HUGGINGFACE_HUB_CACHE"):
+        if os.environ.get(name):
+            return Path(os.environ[name])
     if os.environ.get("HF_HOME"):
         return Path(os.environ["HF_HOME"]).expanduser() / "hub"
     return Path(os.environ.get("XDG_CACHE_HOME") or Path.home() / ".cache").expanduser() / "huggingface/hub"
@@ -151,8 +152,8 @@ def download_model(log: Callable[[str], None] = print, progress: voice_download.
         tts = _load(offline=False)          # the model's small files
         lost = [v for v in VOICES if not _register(tts, v)]
     except Exception as e:  # noqa: BLE001 - offline, the Hub down, a full disk
-        raise VoiceModelMissing(f"couldn't download the voice model: {e}. What came is kept: "
-                                "`auren voice-model` goes on from there") from e
+        raise VoiceModelMissing(f"couldn't download the voice model: {e}. "
+                                "Run `auren voice-model` to try again") from e
     if lost:
         raise VoiceModelMissing(f"couldn't download the voices {', '.join(lost)}")
     retire_old_model(log)

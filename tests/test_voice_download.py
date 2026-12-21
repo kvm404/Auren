@@ -18,7 +18,7 @@ MODEL = "hf://gradium/phonon@abc123"
 
 class Hub:
     def __init__(self):
-        self.data, self.sha, self.describes = DATA, SHA, True
+        self.data, self.sha, self.describes, self.parts = DATA, SHA, True, True
         self.ranges: list[int] = []             # where each request for a piece started
         self.bad = lambda start, nth: None      # "drop", "stall" or a status, for the nth request of a piece
         hub = self
@@ -28,6 +28,8 @@ class Hub:
                 pass
 
             def do_HEAD(self):
+                if hub.describes is None:
+                    return self.send_error(401)
                 self.send_response(302)
                 self.send_header("Location", "/nowhere")
                 if hub.describes:
@@ -43,7 +45,7 @@ class Hub:
                 if isinstance(bad, int):
                     return self.send_error(bad)
                 part = hub.data[start:end + 1]
-                self.send_response(206)
+                self.send_response(206 if hub.parts else 200)
                 self.send_header("Content-Length", str(len(part)))
                 self.end_headers()
                 if bad:
@@ -122,8 +124,33 @@ def test_two_at_once_download_it_once(hub, tmp_path):
     assert model_file(tmp_path).read_bytes() == DATA and len(hub.ranges) == 11
 
 
+def test_a_full_disk_keeps_what_came(hub, tmp_path, monkeypatch):
+    real, full = vd._Pieces._read, [True]
+
+    def read(self, i):
+        if full[0] and i == 9:
+            raise OSError(28, "No space left on device")
+        return real(self, i)
+    monkeypatch.setattr(vd._Pieces, "_read", read)
+    with pytest.raises(OSError, match="No space"):
+        fetch(tmp_path, MODEL, print)
+    blobs = tmp_path / "models--gradium--phonon/blobs"
+    assert sum(p.stat().st_size for p in blobs.iterdir()) <= len(DATA) + 11       # never two copies
+    full[0], hub.ranges = False, []
+    fetch(tmp_path, MODEL, print)
+    assert model_file(tmp_path).read_bytes() == DATA and len(hub.ranges) <= 4
+
+
+def test_a_server_that_sends_only_whole_files_is_left_to_ptts(hub, tmp_path):
+    hub.parts = False
+    fetch(tmp_path, MODEL, print)
+    assert not model_file(tmp_path).exists() and not list((tmp_path / "models--gradium--phonon/blobs").iterdir())
+
+
 def test_what_the_hub_doesnt_describe_is_left_to_ptts(hub, tmp_path, monkeypatch):
     hub.describes = False
+    fetch(tmp_path, MODEL, print)
+    hub.describes = None                        # a token is needed
     fetch(tmp_path, MODEL, print)
     fetch(tmp_path, "/a/local/folder", print)
     monkeypatch.setenv("HF_HUB_OFFLINE", "1")
