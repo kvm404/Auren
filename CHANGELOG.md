@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.1.16
 
 ### Added
 
@@ -8,6 +8,10 @@
   are her hands. She types, clicks, cups an ear, talks with her hands and falls asleep under her bell. Drag her
   and she stretches from where you hold her, then wobbles back. Pick her on the panel's Mascot page (or in
   Settings on the Mac); with "Voice follows mascot" on, she speaks with Everly.
+
+### Fixed
+
+- The mascot no longer does its happy jump right after asking a yes/no question. It waits for your answer.
 
 ## 0.1.15
 

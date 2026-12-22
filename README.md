@@ -25,6 +25,9 @@ mouse and keyboard.
 
 ## What's new
 
+**Meet Neri, a third mascot.** She's a little jellyfish who types on a keyboard of light and stretches when you
+drag her. Pick her on the panel's Mascot page.
+
 **The phone remote works over NetBird too.** Tailscale stays the way to reach your PC from anywhere; if you use
 NetBird, Auren finds it by itself. When the app can't reach the PC, it offers to open Tailscale (or NetBird).
 
