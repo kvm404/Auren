@@ -25,11 +25,14 @@ mouse and keyboard.
 
 ## What's new
 
-**Instant volume, brightness and media.** Say "volume down", "mute" or "next song" and it happens at once,
-with no model in between.
+**Auren talks while it works.** On a longer request you hear what it's doing ("Opening WhatsApp.") instead of
+silence. Hold to talk is there too, for a key of your own.
 
-**Better hearing.** herdr, Claude Code and Hyprland are spelled right, and the words on screen jump around
-less while you talk.
+**Its own browser extension** (Linux). New installs set up Auren Browser Use: you click Add once. If you use Open
+Browser Use, the panel's Home page offers the switch when you want it.
+
+**Easier setup.** The voice download shows its progress and picks up where it stopped, and setup ends with only
+what needs fixing.
 
 **On 0.1.11 or earlier, update before 1 February 2027.** AssemblyAI is retiring the speech model those
 versions use.

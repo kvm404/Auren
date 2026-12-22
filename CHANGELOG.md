@@ -1,11 +1,26 @@
 # Changelog
 
-## Unreleased
+## 0.1.14
+
+### Added
+
+- **Auren says what it's doing while a request takes a while.** After a couple of seconds you hear short lines
+  like "Opening WhatsApp." until the answer is ready. They come from what Auren actually does, never guesses.
+  Turn them off on the panel's Voice page, or with `auren config set voice.progress false`.
+- **Hold to talk.** Bind a key of your own to `auren-ctl start` on press and `auren-ctl stop` on release: nothing
+  sends while it's held, and letting go sends. Right Ctrl suits it; [docs/daemon.md](docs/daemon.md#hold-to-talk)
+  has the binding. Super+A still toggles.
+- **Tag people on Discord** ("tell Sam on Discord, and tag him"), with Auren's own browser extension. Auren tags
+  only when you ask for it.
 
 ### Changed
 
-- **New Linux installs use abu for the browser tools.** Setup downloads abu (or uses the one you installed) and
-  opens its extension's Chrome Web Store page, where you click its Add button. Open Browser Use stays where it is
+- **Auren works where you can see it** (Linux, with Auren's own browser extension). A site you installed as a
+  web app is used in its own window, the page being worked on is brought to the screen and left there, one job
+  keeps to one tab, and on a full workspace a new window opens on an empty one.
+- **New Linux installs use Auren's own browser extension** (Auren Browser Use, or abu) for the browser tools.
+  Setup gets abu (or uses the one you installed) and opens the extension's Chrome Web Store page in your default
+  browser, with its link, where you click its Add button. Open Browser Use stays where it is
   already set up, and on macOS.
 - **Moving from Open Browser Use to Auren's own extension.** On x86_64 Linux, the panel's Home page offers it once:
   Switch opens the extension's page in the browser and profile Auren works in, and you click Add. The old extension
