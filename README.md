@@ -25,6 +25,9 @@ mouse and keyboard.
 
 ## What's new
 
+**The phone remote works over NetBird too.** Tailscale stays the way to reach your PC from anywhere; if you use
+NetBird, Auren finds it by itself. When the app can't reach the PC, it offers to open Tailscale (or NetBird).
+
 **Auren talks while it works.** On a longer request you hear what it's doing ("Opening WhatsApp.") instead of
 silence. Hold to talk is there too, for a key of your own.
 
