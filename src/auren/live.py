@@ -39,6 +39,7 @@ _PHRASES = {
     "media": "Controlling the music",
     "notify": "Sending a notification",
     "set_reminder": "Setting a reminder",
+    "dance": "Dancing",
     "toggle": "Switching {feature}",
     "lock_screen": "Locking the screen",
     "list_agents": "Checking your agents",
@@ -123,7 +124,7 @@ SCREEN_KINDS = {"click_at": "click", "drag_at": "mouse", "scroll_at": "mouse", "
                 "press_keys": "keyboard"}
 NO_NOTICE = {"system_state", "system_lookup", "system_info", "list_agents", "read_agent", "job_status",
              "browser_read", "browser_scroll", "browser_bookmarks", "recent_downloads", "look_at_screen",
-             "screenshot", "volume", "brightness", "notify", "lock_screen"}
+             "screenshot", "volume", "brightness", "notify", "lock_screen", "dance"}
 
 
 # Steps that aren't said aloud while Auren works (progress.py): key names read badly, and a yes says nothing.

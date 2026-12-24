@@ -143,6 +143,7 @@ The tools use the same commands as the user's Omarchy key bindings, so Auren beh
 | `brightness(up/down/set, amount)` | `omarchy-brightness-display` |
 | `media(play_pause/play/pause/next/previous)` | `omarchy-shell media <method>`, Omarchy's MPRIS service (`playerctl` isn't installed). `omarchy-shell media status` gives what's playing; it's also in the live profile |
 | `open_url(url, app_mode)`, `open_path(path)` | `omarchy-launch-browser` or `omarchy-launch-webapp`; `xdg-open` |
+| `dance` (a tool only: `Runtime.dance`, set by the daemon) | the mascot, through `state.json` |
 | `notify`, `reminder(minutes, text)`, `toggle(feature)`, `lock_screen` | `omarchy-notification-send`, `omarchy-reminder`, `omarchy-toggle-*` / `omarchy-bluetooth-power`, `omarchy-system-lock` |
 | `system_info(what)` | battery, memory, time, disk, network, CPU, volume, media, from the live profile or `omarchy-network-status` / `omarchy-system-stats` |
 

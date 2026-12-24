@@ -10,7 +10,8 @@ import QtQuick
 //   out: implicitWidth/Height, padX/padTop (where the stage starts), hitbox (an Item placed in stage
 //        coordinates, for the input mask), bubbleAnchorY, accent (the mascot's colour),
 //        reach (how far it draws beyond its own size when it's pulled around)
-//   fn:  poke(), cheer()
+//        dancing, and dancePlace(): where the dance has taken it (the host moves it there, or it dances on the spot)
+//   fn:  poke(), cheer(), dance() (false when it can't now), stopDance()
 //
 // Every pose is a sum of oscillators (driven by one clock, t) times mood weights that fade in and
 // out, so moods blend into each other instead of jumping.
@@ -74,10 +75,11 @@ Item {
   // mascot keeps breathing while faded and asleep). With it off: stepped at 10 fps for idle breathing,
   // stopped once faded or asleep, so a quiet mascot costs almost nothing.
   property real t: 0
-  readonly property bool lively: !off && (mood !== "idle" || pokeAnim.running || extraLively
+  readonly property bool lively: !off && (mood !== "idle" || pokeAnim.running || extraLively || dancing || dw > 0
                                  || wTall > 0.01 || wSway > 0.01 || wWork > 0.01 || wSpeak > 0.01 || wError > 0.01
                                  || wAsk > 0.01 && wAsk < 0.99)
   function tick(dt) {
+    if (dancing || dw > 0) danceOn(dt)      // before t: what follows t (a mascot's own step) sees this moment of the dance
     t += dt
     lv = Math.max(level, lv - dt * 2.2)
   }
@@ -98,13 +100,13 @@ Item {
   property bool happy: false
 
   function poke() {
-    if (off) return
+    if (off || dancing) return
     pokeAnim.restart()
     if (mood !== "error") happyTimer.restart()      // no smile on top of the sorry face
   }
   function cheer() { happyTimer.interval = 1100; happyTimer.restart() }
   // It has said its piece. After a question it waits for the answer instead (awaiting arrives with the mood).
-  function spoken() { if (mood === "idle" && !awaiting) cheer() }
+  function spoken() { if (mood === "idle" && !awaiting && !dancing) cheer() }
 
   Timer { id: happyTimer; interval: 1300; onRunningChanged: c.happy = running }
 
@@ -131,6 +133,78 @@ Item {
     if (lastMood === "starting" && mood === "idle") poke()
     if (mood === "error") happyTimer.stop()
     lastMood = mood
+  }
+
+  // ---- the dance -----------------------------------------------------------------------------
+  // 40 beats at 120 a minute: a groove at home, a sweep across the screen, a turn over the top, the middle
+  // of the floor, and back home for the last pose. Anything that needs the mascot (a request, a question,
+  // being picked up) ends it at once. By default it hops and leans on the beat; a mascot with moves of its
+  // own sets ownDance and reads beat and dw (how much of the dance there is, so it fades in and out).
+  property bool dancing: false
+  property bool ownDance: false
+  property real danceT: 0
+  property real dw: 0
+  readonly property real beat: danceT * 2
+  readonly property int danceBeats: 40
+  readonly property real danceLean: dw * 9 * Math.sin(Math.PI * beat)     // in degrees, for the ones that hop
+  readonly property bool canDance: mood === "idle" && !awaiting && !off && !dragging
+  onCanDanceChanged: {
+    if (canDance) return
+    stopDance()
+    if (off && dw > 0) dw = hopA = squashA = 0       // no clock to fade it out
+  }
+
+  function dance() {
+    if (!canDance) return false
+    if (dancing) return true
+    pokeAnim.stop()
+    happyTimer.stop()
+    hopA = squashA = 0
+    danceT = 0
+    dancing = true
+    if (!ownDance) happy = true
+    return true
+  }
+  function stopDance() {
+    if (!dancing) return
+    dancing = false
+    if (!ownDance) happy = false
+  }
+  function danceOn(dt) {
+    danceT += dt
+    dw += ((dancing ? 1 : 0) - dw) * (1 - Math.exp(-6 * dt))
+    if (!dancing && dw < 0.01) dw = 0
+    if (!ownDance && !pokeAnim.running) {
+      var up = Math.abs(Math.sin(Math.PI * beat))              // lands on every beat
+      hopA = dw * 2.0 * up
+      squashA = dw * (0.4 - 0.7 * up)
+    }
+    if (dancing && beat >= danceBeats) stopDance()
+  }
+
+  // The way it goes, by the beat: how far from home it is (0: at home, 1: on the dance floor), and where on
+  // the floor: x from the side home is on (0) to the other one (1), y from the top (0) to the bottom (1).
+  readonly property var route: [
+    [0, 0, 0.05, 0.70], [4, 0, 0.05, 0.70], [6, 0.55, 0.20, 0.46], [8, 1, 0.48, 0.62], [10, 1, 0.74, 0.38],
+    [12, 1, 0.95, 0.56], [14, 1, 0.90, 0.50], [16, 1, 0.76, 0.56], [18, 1, 0.80, 0.48], [20, 1, 0.94, 0.60],
+    [22, 1, 0.74, 0.08], [24, 1, 0.50, 0.42], [27, 1, 0.50, 0.36], [30, 1, 0.50, 0.42], [32, 0.5, 0.30, 0.56],
+    [34, 0, 0.05, 0.70], [40, 0, 0.05, 0.70]
+  ]
+  function dancePlace() { return { away: along1(1), x: along1(2), y: along1(3) } }
+  // A smooth line through one column of the route that never swings past a point of it (monotone cubic).
+  function along1(col) {
+    var r = route, n = r.length, i = 0
+    if (beat >= r[n - 1][0]) return r[n - 1][col]
+    while (i < n - 2 && beat >= r[i + 1][0]) i++
+    function slope(k) { return (r[k + 1][col] - r[k][col]) / (r[k + 1][0] - r[k][0]) }
+    function tangent(k) {
+      if (k === 0 || k === n - 1) return 0
+      var a = slope(k - 1), b = slope(k)
+      return a * b <= 0 ? 0 : 2 * a * b / (a + b)
+    }
+    var h = r[i + 1][0] - r[i][0], x = (beat - r[i][0]) / h, x2 = x * x, x3 = x2 * x
+    return (2 * x3 - 3 * x2 + 1) * r[i][col] + (x3 - 2 * x2 + x) * h * tangent(i)
+           + (3 * x2 - 2 * x3) * r[i + 1][col] + (x3 - x2) * h * tangent(i + 1)
   }
 
   // ---- blinking and glancing ---------------------------------------------------------------
@@ -174,7 +248,7 @@ Item {
   // asleep it doesn't watch); otherwise by mood.
   // Over the body the eyes follow the pointer directly; outside it they point towards it, so they
   // never leave the face however far away it is.
-  readonly property bool followPointer: hovered || watching && !drowsy && !asleep && (mood === "idle" || mood === "speaking")
+  readonly property bool followPointer: !dancing && (hovered || watching && !drowsy && !asleep && (mood === "idle" || mood === "speaking"))
   readonly property real pointerDX: (pointerX - 0.5) * 2
   readonly property real pointerDY: (pointerY - 0.5) * 2
   readonly property real pointerReach: Math.max(1, Math.sqrt(pointerDX * pointerDX + pointerDY * pointerDY))

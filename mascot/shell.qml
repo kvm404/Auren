@@ -14,7 +14,7 @@
 // Faded when idle, asleep after a while. Which character shows is `mascot` in ~/.config/auren/mascot.json:
 // auren, veyra or neri (folders under mascots/, all built on mascots/common/MascotBase.qml); it switches live.
 // Remote control for the bar plugin:
-//   qs -p ~/.local/share/auren/mascot ipc call mascot toggle|show|hide|poke|reset|size <0.6..2.2>
+//   qs -p ~/.local/share/auren/mascot ipc call mascot toggle|show|hide|poke|dance|reset|size <0.6..2.2>|cry <clip>
 import QtQuick
 import Quickshell
 import Quickshell.Io
@@ -22,6 +22,7 @@ import Quickshell.Wayland
 import "mascots/veyra"
 import "mascots/neri"
 import "mascots/auren"
+import "mascots/common"
 
 ShellRoot {
   id: root
@@ -49,6 +50,8 @@ ShellRoot {
       property bool bubble: true          // speech bubble with transcript and captions
       property bool sleepAnimation: true  // keep breathing (and drifting z's) when faded or asleep; false saves CPU
       property string mascot: "auren"     // auren, veyra or neri
+      property string neriVoice: "bubble" // Neri's own little sounds: mochi, bubble, pip or off
+      property real neriVolume: 0.6
     }
   }
 
@@ -112,8 +115,12 @@ ShellRoot {
     watchChanges: true
     printErrors: false
     onFileChanged: reload()
-    onLoaded: root.level = Math.max(0, Math.min(1, parseFloat(text()) || 0))
+    onLoaded: {
+      root.level = Math.max(0, Math.min(1, parseFloat(text()) || 0))
+      if (root.level > 0.02) sounding.restart()
+    }
   }
+  Timer { id: sounding; interval: 600 }      // the last value can stay in the file after the sound is over
 
   // ---- theme colours for the bubble (Omarchy's current theme) -------------------------------
   property color bg: "#101315"
@@ -142,7 +149,7 @@ ShellRoot {
   onDraggingChanged: quietSince = Date.now() / 1000
   readonly property bool active: mood !== "idle" && mood !== "off"
   readonly property bool awaiting: mood === "idle" && st.awaiting === true && (st.until || 0) > now
-  readonly property bool quiet: !active && !awaiting && !hovered && !dragging
+  readonly property bool quiet: !active && !awaiting && !hovered && !dragging && !dancing
   readonly property bool drowsy: quiet && now - quietSince > prefs.fadeAfter
   readonly property bool asleep: (quiet && now - quietSince > prefs.sleepAfter) || mood === "off"
 
@@ -179,6 +186,7 @@ ShellRoot {
   }
   function geometryChanged() {
     area.cancelDrag()
+    land()
     if (viewportWidth <= 0 || viewportHeight <= 0) return
     if (!positionReady) { restorePosition(); return }
     clampPos()
@@ -195,10 +203,11 @@ ShellRoot {
   readonly property Item mascot: mascotLoader.item || placeholder
   Item { id: placeholder; property real u: 6; property real padX: 4; property real padTop: 6; implicitWidth: 144; implicitHeight: 108
          property Item hitbox: placeholder; property real bubbleAnchorY: 0; property string mood: "idle"
-         function poke() {} }
+         property bool dancing: false; property real danceT: 0
+         function poke() {} function dance() { return false } function stopDance() {} function dancePlace() { return { away: 0, x: 0, y: 0 } } }
   Component { id: veyraComponent; Veyra {} }
   Component { id: aurenComponent; Auren {} }
-  Component { id: neriComponent; Neri {} }
+  Component { id: neriComponent; Neri { voiceBox: cries } }
   function bindMascot(m) {
     m.u = Qt.binding(() => root.u)
     m.mood = Qt.binding(() => root.mood === "off" ? "idle" : root.mood)
@@ -225,12 +234,135 @@ ShellRoot {
     target: root.mascot
     function onImplicitWidthChanged() { Qt.callLater(root.geometryChanged) }
     function onImplicitHeightChanged() { Qt.callLater(root.geometryChanged) }
+    function onDanceTChanged() { root.follow() }
+  }
+
+  // ---- dancing ------------------------------------------------------------------------------------
+  // `auren-ctl dance`, or "dance" said to it: the daemon notes when it was asked in state.json, and it starts
+  // once Auren is done talking.
+  property real danced: 0
+  property bool encore: false        // asked again in the middle of a dance: it goes once more when this one is over
+  function danceIfAsked() {
+    var asked = st.dance || 0
+    if (!asked || asked === danced || Date.now() / 1000 - asked > 30) return
+    if (dancing) { encore = true; danced = asked }
+    else if (dance() === "dancing") danced = asked
+  }
+  onStChanged: Qt.callLater(root.danceIfAsked)
+
+  // It dances all over the screen and comes back: home is where it was, and stays its saved place.
+  readonly property bool dancing: mascot.dancing
+  property bool away: false          // it isn't at home: dancing, or on its way back
+  property bool caught: false        // pressed in the middle of a dance: a click only ends the dance
+  property real homeX: 0
+  property real homeY: 0
+  function dance() {
+    if (!win.visible) return "hidden"
+    if (mood === "off") return "off"
+    return !area.held && mascot.dance() ? "dancing" : "busy"
+  }
+  onDancingChanged: {
+    quietSince = Date.now() / 1000
+    if (!dancing) {
+      goHome()
+      if (encore && mascot.danceT >= 20) Qt.callLater(root.dance)      // not when it was stopped
+      encore = false
+      return
+    }
+    glide.stop()
+    if (!away) { homeX = posX; homeY = posY; away = true }
+  }
+  function follow() {
+    if (!dancing || !away) return
+    var p = mascot.dancePlace(), w = Math.max(0, viewportWidth - mascot.implicitWidth), h = Math.max(0, viewportHeight - mascot.implicitHeight)
+    posX = homeX + (w * (homeX > w / 2 ? 1 - p.x : p.x) - homeX) * p.away
+    posY = homeY + (h * p.y - homeY) * p.away
+  }
+  function goHome() {                // it was stopped somewhere: float back, unless it's being held
+    if (!away || area.held || dragging) return
+    if (Math.abs(posX - homeX) + Math.abs(posY - homeY) < 1) { posX = homeX; posY = homeY; away = false }
+    else glide.restart()
+  }
+  function land() {                  // home at once: the screen or its size changed under it
+    if (!away) return
+    away = caught = false
+    glide.stop()
+    mascot.stopDance()
+    posX = homeX
+    posY = homeY
+  }
+  ParallelAnimation {
+    id: glide
+    NumberAnimation { target: root; property: "posX"; to: root.homeX; duration: 800; easing.type: Easing.InOutQuad }
+    NumberAnimation { target: root; property: "posY"; to: root.homeY; duration: 800; easing.type: Easing.InOutQuad }
+    onFinished: root.away = false
+  }
+  readonly property bool held: area.held
+  onHeldChanged: {
+    if (held && away) { caught = true; glide.stop(); mascot.stopDance() }
+    else if (!held) Qt.callLater(root.letGo)
+  }
+  function letGo() { if (caught && !area.held) { caught = false; goHome() } }
+
+  // ---- Neri's voice ---------------------------------------------------------------------------------
+  // Little cries (mascots/neri/voices/<voice>/<clip>.flac), played by PipeWire's own player. Cries decides when.
+  readonly property string neriVoice: ["mochi", "bubble", "pip"].indexOf(prefs.neriVoice) >= 0 ? prefs.neriVoice : ""
+  onNeriVoiceChanged: if (positionReady) Qt.callLater(() => cries.say("hello"))      // hear the one you picked
+  function poke() { mascot.poke(); cries.pet() }
+  Cries {
+    id: cries
+    voice: root.neriVoice
+    onBounce: { if (mascot.happy) mascot.jump(); else mascot.cheer() }
+    on: root.kind === "neri" && root.neriVoice !== "" && prefs.neriVolume > 0 && win.visible && root.mood !== "off"
+    mood: root.mood === "off" ? "idle" : root.mood
+    awaiting: root.awaiting
+    dragging: root.dragging
+    dancing: root.dancing
+    danced: mascot.danceT >= 20
+    asleep: root.asleep
+    talking: sounding.running
+    elsewhere: root.st.origin === "phone"
+    stopped: root.st.detail === "cancelled" || root.st.detail === "heard nothing"
+    onCry: (clip) => root.sing(clip)
+    onHush: root.hush()
+  }
+  component Singer: Process {
+    id: player
+    property string clip: ""
+    stderr: SplitParser {
+      onRead: (line) => {
+        if (player === root.singers[root.singer] && player.clip && line.endsWith(" -> streaming")) {
+          cries.begin(player.clip)
+          player.clip = ""
+        }
+      }
+    }
+    onExited: if (player === root.singers[root.singer]) cries.finish()
+  }
+  property int singer: 0
+  readonly property list<Process> singers: [Singer {}, Singer {}, Singer {}]
+  function hush() {
+    for (var i = 0; i < singers.length; i++) {
+      singers[i].clip = ""
+      singers[i].running = false
+    }
+  }
+  function sing(clip) {
+    // A cancelled player can still be closing when another cry starts.
+    hush()
+    singer = (singer + 1) % singers.length
+    var p = singers[singer]
+    p.clip = clip
+    p.command = ["pw-play", "--verbose", "--media-role=Notification", "--latency=12ms",
+                 "--volume=" + (prefs.neriVolume * prefs.neriVolume * cries.gain).toFixed(3),
+                 Quickshell.shellDir + "/mascots/neri/voices/" + neriVoice + "/" + clip + ".flac"]
+    p.running = true
   }
 
   PanelWindow {
     id: win
     visible: root.positionReady && !place.hidden
-    onVisibleChanged: if (!visible && area) area.cancelDrag()
+    onVisibleChanged: if (!visible && area) { area.cancelDrag(); root.land() }
     onScreenChanged: Qt.callLater(root.geometryChanged)
     color: "transparent"
     WlrLayershell.namespace: "auren-mascot"
@@ -278,14 +410,18 @@ ShellRoot {
         maximumY: root.viewportHeight - mascot.implicitHeight
         onEntered: root.hovered = true
         onExited: root.hovered = false
-        onMoved: (x, y) => { root.posX = x; root.posY = y }
-        onDropped: root.savePos()
+        onMoved: (x, y) => {
+          root.posX = x
+          root.posY = y
+        }
+        onDropped: { root.away = root.caught = false; root.savePos() }
         onTapped: (button) => {
+          if (root.caught) return                  // a click only ends the dance (letGo sends it home)
           if (button === Qt.LeftButton) root.clicked()
-          else if (button === Qt.RightButton) mascot.poke()
+          else if (button === Qt.RightButton) root.poke()
         }
         onWheel: (wheel) => {
-          if (held || wheel.angleDelta.y === 0) return
+          if (held || root.away || wheel.angleDelta.y === 0) return
           var f = wheel.angleDelta.y > 0 ? 1.1 : 1 / 1.1
           place.size = Math.max(0.6, Math.min(2.2, place.size * f))
         }
@@ -381,7 +517,7 @@ ShellRoot {
     if (mood === "idle" && d === "heard nothing" && now - (st.since || 0) < 3) return "Didn't catch that"
     if (mood === "idle" && d === "cancelled" && now - (st.since || 0) < 2.5) return "Stopped"
     if (mood === "idle" && now < captionUntil) return lastCaption
-    if (hovered && hoverHint.shown) return mood === "off" ? "Auren is off: click to start" : "Click to talk · drag · scroll to resize"
+    if (hovered && hoverHint.shown && !away) return mood === "off" ? "Auren is off: click to start" : "Click to talk · drag · scroll to resize"
     return ""
   }
   // the control hints that bubbleText appends; shown pinned under the scrolling text
@@ -580,10 +716,13 @@ ShellRoot {
     function show(): string { place.hidden = false; return "shown" }
     function hide(): string { place.hidden = true; return "hidden" }
     function toggle(): string { place.hidden = !place.hidden; return place.hidden ? "hidden" : "shown" }
-    function poke(): string { mascot.poke(); return "poked" }
+    function poke(): string { root.poke(); return "poked" }
+    function cry(clip: string): string { cries.say(clip); return cries.on ? "ok" : "silent" }
+    function dance(): string { return root.dance() }
     function size(value: real): string { place.size = Math.max(0.6, Math.min(2.2, value)); return String(place.size) }
     function reset(): string {
       area.cancelDrag()
+      root.land()
       place.size = 1
       if (!win.screen) return "no screen"
       root.posX = win.screen.width - mascot.implicitWidth - 40
@@ -591,6 +730,6 @@ ShellRoot {
       root.savePos()
       return "reset"
     }
-    function state(): string { return JSON.stringify({ hidden: place.hidden, size: place.size, x: root.posX, y: root.posY, mood: mascot.mood, mascot: root.kind }) }
+    function state(): string { return JSON.stringify({ hidden: place.hidden, size: place.size, x: root.posX, y: root.posY, mood: mascot.mood, mascot: root.kind, dancing: root.dancing, cry: cries.clip || undefined }) }
   }
 }

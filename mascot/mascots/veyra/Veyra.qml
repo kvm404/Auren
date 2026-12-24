@@ -40,7 +40,7 @@ MascotBase {
   readonly property real stretchY: 1 + 0.03 * breath * wBreath + 0.06 * wTall + 0.08 * lv * wSpeak
                                    + 0.04 * lv * wListen - 0.15 * squashA - 0.07 * wSleep
   readonly property real stretchX: 1 - 0.02 * wTall - 0.03 * lv * wSpeak + 0.15 * squashA + 0.05 * wSleep
-  readonly property real lean: wSway * 4 * osc(0.45) - wAsk * 8 + wSpeak * lv * 2.5 * osc(0.8)
+  readonly property real lean: danceLean + wSway * 4 * osc(0.45) - wAsk * 8 + wSpeak * lv * 2.5 * osc(0.8)
 
   // ears: degrees of outward droop (negative = perked up)
   property real twitchL: 0

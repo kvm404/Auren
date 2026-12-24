@@ -1,5 +1,17 @@
 # Changelog
 
+## Unreleased
+
+### Added
+
+- **Your mascot dances.** Say "dance" (or `auren-ctl dance`, or Dance on the panel's Mascot page) and it takes the
+  screen for twenty seconds, then goes back to its place. Neri has a routine of her own: arms overhead, disco, a
+  turn over the top, a big jump and a wink. Click it, or ask Auren something, and it stops. Ask for another in your
+  own words ("can you dance more?") and it goes again.
+- **Neri has a voice of her own.** She chirps when you pick her up, carry her or poke her, mutters now and then while
+  she works, and tells you when she is done. Choose between Mochi, Bubble and Pip, or turn it off, on the panel's
+  Mascot page. She stays silent while Auren listens or talks. Linux only for now.
+
 ## 0.1.16
 
 ### Added

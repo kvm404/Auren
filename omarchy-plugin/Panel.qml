@@ -172,6 +172,8 @@ Panel {
       property bool sleepAnimation: true
       property string mascot: "auren"
       property bool matchVoice: true      // picking a mascot also picks its voice (Auren speaks with Trevor)
+      property string neriVoice: "bubble" // Neri's own little sounds: mochi, bubble, pip or off
+      property real neriVolume: 0.6
     }
   }
   function savePrefs() { mascotPrefsFile.writeAdapter() }
@@ -723,6 +725,22 @@ Panel {
     if (mascotPrefs.matchVoice && root.daemonAlive && root.voiceOn && root.mood === "idle")
       ctlRun(["voice-name", m.voice, m.hello])         // switch to its voice and say hello
   }
+  // Neri's own little sounds (not the voice Auren speaks with). The mascot says hello when the voice changes.
+  readonly property var neriVoices: [
+    { value: "mochi", label: "Mochi", tip: "Expressive, with a big giggle" },
+    { value: "bubble", label: "Bubble", tip: "Round and sweet, with a little bounce" },
+    { value: "pip", label: "Pip", tip: "Tiny, cheeky and hiccupy" },
+    { value: "off", label: "Off", tip: "Neri makes no sounds" }
+  ]
+  readonly property string neriVoice: neriVoices.some(function(v) { return v.value === mascotPrefs.neriVoice }) ? mascotPrefs.neriVoice : "off"
+  readonly property int cryRows: root.kind !== "neri" ? 0 : root.neriVoice === "off" ? 1 : 2      // the voice, its volume
+  function setNeriVoice(v) {
+    if (v === mascotPrefs.neriVoice) { root.mascotIpc(["cry", "hello"]); return }
+    mascotPrefs.neriVoice = v
+    savePrefs()
+  }
+  function setNeriVolume(v) { mascotPrefs.neriVolume = v; savePrefs(); sampleCry.restart() }
+  Timer { id: sampleCry; interval: 300; onTriggered: root.mascotIpc(["cry", "hello"]) }      // once the mascot has the new volume
   function talk() {
     if (!root.daemonAlive) root.toggleAuren()
     else if (root.mood === "speaking" || root.mood === "thinking" || root.mood === "working") root.stopTalking()
@@ -743,14 +761,17 @@ Panel {
     volume: { min: 0.3, max: 1.0, step: 0.05 },
     pause: { min: 0, max: 0.6, step: 0.05 },
     opacity: { min: 0.15, max: 1.0, step: 0.05 },
+    cries: { min: 0.1, max: 1.0, step: 0.05 },
     size: { min: 0.6, max: 2.2, step: 0.1 }
   })
   function nudge(name, dx) {          // keyboard: one step left or right
     var s = root.sliders[name]
-    var cur = name === "opacity" ? mascotPrefs.idleOpacity : name === "size" ? place.size : root.ttsValue(name)
+    var cur = name === "opacity" ? mascotPrefs.idleOpacity : name === "size" ? place.size
+              : name === "cries" ? mascotPrefs.neriVolume : root.ttsValue(name)
     var v = Math.max(s.min, Math.min(s.max, root.round(cur + dx * s.step, s.step)))
     if (name === "opacity") { mascotPrefs.idleOpacity = v; savePrefs() }
     else if (name === "size") root.mascotIpc(["size", v.toFixed(2)])
+    else if (name === "cries") root.setNeriVolume(v)
     else root.setTts(name, v.toFixed(2))
   }
 
@@ -834,7 +855,8 @@ Panel {
   ]
   readonly property var mascotActions: [
     { label: "Reset place", icon: "󰦛", tip: "Back to the bottom-right corner, normal size", enabled: root.mascotActive, run: function() { root.mascotIpc(["reset"]) } },
-    { label: "Poke", icon: "󰏩", tip: "Say hi", enabled: root.mascotActive, run: function() { root.mascotIpc(["poke"]) } }
+    { label: "Poke", icon: "󰏩", tip: "Say hi", enabled: root.mascotActive, run: function() { root.mascotIpc(["poke"]) } },
+    { label: "Dance", icon: "󰝚", tip: "Twenty seconds on the dance floor (click the mascot to stop it)", enabled: root.mascotActive, run: function() { root.mascotIpc(["dance"]) } }
   ]
   readonly property var voiceActions: [
     { label: "Test", icon: "󰐊", tip: "Say a sample sentence", run: function() { root.ctlRun(["say", root.sample]) } },
@@ -877,13 +899,16 @@ Panel {
   // is the last row of every page.
   readonly property var pageRows: {
     if (page === 1) return [
-      { n: root.mascots.length, act: function(c) { root.setMascot(root.mascots[c].kind) } },
+      { n: root.mascots.length, act: function(c) { root.setMascot(root.mascots[c].kind) } }
+    ].concat(root.cryRows > 0 ? [{ n: root.neriVoices.length, act: function(c) { root.setNeriVoice(root.neriVoices[c].value) } }] : [])
+     .concat(root.cryRows > 1 ? [{ n: 1, adjust: function(dx) { root.nudge("cries", dx) } }] : [])
+     .concat([
       { n: 1, act: function() { root.togglePref("bubble") } },
       { n: 1, act: function() { root.togglePref("sleepAnimation") } },
       { n: 1, act: function() { root.togglePref("matchVoice") } },
       { n: 1, adjust: function(dx) { root.nudge("opacity", dx) } },
       { n: 1, adjust: function(dx) { root.nudge("size", dx) } },
-      { n: root.mascotActions.length, act: function(c) { root.runAction(root.mascotActions, c) } }]
+      { n: root.mascotActions.length, act: function(c) { root.runAction(root.mascotActions, c) } }])
     if (page === 2) return [
       { n: 1, act: function() { root.toggleVoice() } },
       { n: 1, act: function() { root.toggleProgress() } },
@@ -1396,15 +1421,40 @@ Panel {
               }
             }
 
+            Choice {
+              width: parent.width
+              visible: root.cryRows > 0
+              title: "NERI'S SOUNDS"
+              options: root.neriVoices
+              value: root.neriVoice
+              foreground: root.fg; fontFamily: root.font
+              cursorIndex: root.cryRows > 0 && root.has(1) ? root.cursorCol : -1
+              onPicked: function(v) { root.setNeriVoice(v) }
+              onHoveredIndex: function(i) { root.hover(1, i) }
+            }
+            SliderRow {
+              id: criesRow
+              width: parent.width
+              visible: root.cryRows > 1
+              bar: root.bar
+              label: "Loudness"
+              valueText: Math.round(criesRow.liveValue * 100) + "%"
+              minimum: root.sliders.cries.min; maximum: root.sliders.cries.max; step: root.sliders.cries.step
+              value: mascotPrefs.neriVolume
+              foreground: root.fg; fontFamily: root.font
+              hasCursor: root.cryRows > 1 && root.has(2)
+              onReleased: function(v) { root.setNeriVolume(root.round(v, 0.05)) }
+              onHovered: root.hover(2)
+            }
             Toggle {
               width: parent.width
               label: "Speech bubble"
               description: mascotPrefs.bubble ? "Transcript, activity and captions" : "Off: the mascot only"
               checked: mascotPrefs.bubble
               foreground: root.fg; fontFamily: root.font
-              hasCursor: root.has(1)
+              hasCursor: root.has(root.cryRows + 1)
               onClicked: root.togglePref("bubble")
-              onHovered: function(h) { if (h) root.hover(1) }
+              onHovered: function(h) { if (h) root.hover(root.cryRows + 1) }
             }
             Toggle {
               width: parent.width
@@ -1412,9 +1462,9 @@ Panel {
               description: mascotPrefs.sleepAnimation ? "Breathes while asleep (~6% CPU)" : "Still while asleep (saves CPU)"
               checked: mascotPrefs.sleepAnimation
               foreground: root.fg; fontFamily: root.font
-              hasCursor: root.has(2)
+              hasCursor: root.has(root.cryRows + 2)
               onClicked: root.togglePref("sleepAnimation")
-              onHovered: function(h) { if (h) root.hover(2) }
+              onHovered: function(h) { if (h) root.hover(root.cryRows + 2) }
             }
             Toggle {
               width: parent.width
@@ -1422,9 +1472,9 @@ Panel {
               description: root.mascots.map(function(m) { return m.name + ": " + m.voice }).join(", ")
               checked: mascotPrefs.matchVoice
               foreground: root.fg; fontFamily: root.font
-              hasCursor: root.has(3)
+              hasCursor: root.has(root.cryRows + 3)
               onClicked: root.togglePref("matchVoice")
-              onHovered: function(h) { if (h) root.hover(3) }
+              onHovered: function(h) { if (h) root.hover(root.cryRows + 3) }
             }
             SliderRow {
               id: fadeRow
@@ -1435,9 +1485,9 @@ Panel {
               minimum: root.sliders.opacity.min; maximum: root.sliders.opacity.max; step: root.sliders.opacity.step
               value: mascotPrefs.idleOpacity
               foreground: root.fg; fontFamily: root.font
-              hasCursor: root.has(4)
+              hasCursor: root.has(root.cryRows + 4)
               onReleased: function(v) { mascotPrefs.idleOpacity = root.round(v, 0.05); root.savePrefs() }
-              onHovered: root.hover(4)
+              onHovered: root.hover(root.cryRows + 4)
             }
             SliderRow {
               id: sizeRow
@@ -1449,17 +1499,17 @@ Panel {
               value: place.size
               enabled: root.mascotActive
               foreground: root.fg; fontFamily: root.font
-              hasCursor: root.has(5)
+              hasCursor: root.has(root.cryRows + 5)
               onReleased: function(v) { root.mascotIpc(["size", root.round(v, 0.1).toFixed(2)]) }
-              onHovered: root.hover(5)
+              onHovered: root.hover(root.cryRows + 5)
             }
             Choice {
               width: parent.width
               options: root.asOptions(root.mascotActions)
               foreground: root.fg; fontFamily: root.font
-              cursorIndex: root.has(6) ? root.cursorCol : -1
+              cursorIndex: root.has(root.cryRows + 6) ? root.cursorCol : -1
               onPicked: function(v, i) { root.runAction(root.mascotActions, i) }
-              onHoveredIndex: function(i) { root.hover(6, i) }
+              onHoveredIndex: function(i) { root.hover(root.cryRows + 6, i) }
             }
           }
 

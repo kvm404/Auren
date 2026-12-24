@@ -59,6 +59,7 @@ Sometimes present:
 | `fresh` | listening: a fresh conversation was asked for |
 | `remind` | listening: quiet for 3 s with auto-send off; the bubble says "Press Super+A to send" |
 | `reply`, `silent` | speaking: the whole reply; `silent` when the voice is off (bubble only) |
+| `dance` | the mascot was asked to dance, at this time: it starts once Auren is idle, within 30 s |
 | `awaiting`, `question`, `until` | idle: yes/no question(s) are open until `until`. `question` is the text of every question one answer covers (several: a first line "N things, one answer:", then one line each starting with `• `; at most 6) |
 
 ## Socket commands
@@ -76,6 +77,7 @@ while Auren thinks or works stops the answer as always; `cancel` stops it at any
 | `ask <text>` | A typed request through the same pipeline |
 | `say <text>` | Speak a sentence |
 | `forget` | Fresh conversation |
+| `dance` | The mascot dances once Auren is idle. Replies `the mascot isn't on screen` when it's hidden or not running |
 | `voice on\|off\|toggle` | Spoken replies |
 | `voice-name <name> [sample]` | Voice: `Everly`, `Juniper`, `Hugh` or `Trevor`, any case (says the sample when idle). The same setting as a phone's `voice.set` |
 | `tts speed X volume X pause X` / `tts reset` | Voice tuning |

@@ -45,7 +45,7 @@ Item {
   onDraggingChanged: quietSince = Date.now() / 1000
   readonly property bool active: mood !== "idle" && mood !== "off"
   readonly property bool awaiting: mood === "idle" && st.awaiting === true && (st.until || 0) > now
-  readonly property bool quiet: !active && !awaiting && !hovered && !dragging
+  readonly property bool quiet: !active && !awaiting && !hovered && !dragging && !mascot.dancing
   readonly property bool drowsy: quiet && now - quietSince > (prefs.fadeAfter || 12)
   readonly property bool asleep: (quiet && now - quietSince > (prefs.sleepAfter || 240)) || mood === "off"
 
@@ -58,7 +58,8 @@ Item {
   readonly property Item mascot: mascotLoader.item || placeholder
   Item { id: placeholder; property real u: 6; property real padX: 4; property real padTop: 6; implicitWidth: 144; implicitHeight: 108
          property Item hitbox: placeholder; property real bubbleAnchorY: 0; property string mood: "idle"
-         function poke() {} }
+         property bool dancing: false
+         function poke() {} function dance() { return false } function stopDance() {} }
   Component { id: veyraComponent; Veyra {} }
   Component { id: aurenComponent; Auren {} }
   Component { id: neriComponent; Neri {} }
@@ -82,6 +83,17 @@ Item {
     m.grabY = Qt.binding(() => area.grabAt.y / root.u - m.padTop)
     m.dragging = Qt.binding(() => root.dragging)
   }
+
+  // ---- dancing ------------------------------------------------------------------------------------
+  // `auren-ctl dance`, or "dance" said to it: the daemon notes when it was asked in state.json, and it starts
+  // once Auren is done talking. Its window is only as big as itself, so here it dances on the spot.
+  property real danced: 0
+  function danceIfAsked() {
+    var asked = st.dance || 0
+    if (!asked || asked === danced || Date.now() / 1000 - asked > 30) return
+    if (win.visible && !area.pressed && mascot.dance()) danced = asked
+  }
+  Connections { target: root.mascot; function onDancingChanged() { root.quietSince = Date.now() / 1000 } }
 
   // ---- the pointer anywhere on screen: the eyes follow it ---------------------------------------
   // The window only hears the pointer over the mascot, so ask the host where it is, 20 times a second,
@@ -179,9 +191,12 @@ Item {
         property point pressAt: Qt.point(0, 0)
         property point startAt: Qt.point(0, 0)
         property point grabAt: Qt.point(0, 0)        // where on the mascot it is held
+        property bool caught: false                  // pressed in the middle of a dance: a click only ends the dance
         onEntered: root.hovered = true
         onExited: root.hovered = false
         onPressed: (mouse) => {
+          caught = root.mascot.dancing
+          root.mascot.stopDance()
           pressAt = mapToGlobal(mouse.x, mouse.y)
           startAt = Qt.point(root.posX, root.posY)
           grabAt = Qt.point(area.x - root.room + mouse.x, area.y - root.room + mouse.y)
@@ -196,6 +211,7 @@ Item {
         }
         onReleased: (mouse) => {
           if (root.dragging) { root.dragging = false; root.save(); return }
+          if (caught) return
           if (mouse.button === Qt.LeftButton) root.clicked()
           else root.mascot.poke()
         }
@@ -245,7 +261,7 @@ Item {
     if (mood === "idle" && d === "heard nothing" && now - (st.since || 0) < 3) return "Didn't catch that"
     if (mood === "idle" && d === "cancelled" && now - (st.since || 0) < 2.5) return "Stopped"
     if (mood === "idle" && now < captionUntil) return lastCaption
-    if (hovered && hoverHint.shown) return mood === "off" ? "Auren is off: click to start" : "Click to talk · drag · scroll to resize"
+    if (hovered && hoverHint.shown && !mascot.dancing) return mood === "off" ? "Auren is off: click to start" : "Click to talk · drag · scroll to resize"
     return ""
   }
   readonly property var bubbleHints: ["Press again to send", "Pause or press again to send", "Press " + key + " to send",
@@ -260,6 +276,7 @@ Item {
                                      || (mood === "listening" && !st.detail && !st.remind) || (hovered && !active && !awaiting)
   property string spokeLast: ""
   onStChanged: {
+    Qt.callLater(root.danceIfAsked)
     if (st.state === "speaking" && st.detail) spokeLast = st.detail
     if (st.state === "idle" && spokeLast) {
       lastCaption = spokeLast

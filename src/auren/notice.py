@@ -71,13 +71,16 @@ def _mascot_running() -> bool:
     return False
 
 
-def mascot_showing() -> bool:
-    """Is the mascot on screen with its bubble on? Its settings are read each time (they change from its
-    menu); whether it runs is looked up at most every 3 s."""
+def mascot_on_screen() -> bool:
+    """Is the mascot running and not hidden? Whether it runs is looked up at most every 3 s."""
     if time.monotonic() - _seen[0] > 3:
         _seen[:] = [time.monotonic(), _mascot_running()]
-    return (_seen[1] and _json(CONFIG_DIR / "mascot.json").get("bubble", True) is not False
-            and not _json(STATE_DIR / "mascot.json").get("hidden", False))
+    return _seen[1] and not _json(STATE_DIR / "mascot.json").get("hidden", False)
+
+
+def mascot_showing() -> bool:
+    """Is the mascot on screen with its bubble on? Its settings are read each time (they change from its menu)."""
+    return mascot_on_screen() and _json(CONFIG_DIR / "mascot.json").get("bubble", True) is not False
 
 
 def show(message: str, kind: str = "auren", ms: int = 1500, always: bool = False) -> None:

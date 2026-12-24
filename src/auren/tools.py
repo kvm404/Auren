@@ -160,6 +160,7 @@ class Runtime:
         self.confirmations = safety.Confirmations()
         self.level = "ask"                  # the approval level (safety.LEVELS); the daemon keeps it in step with config.toml
         self.judge = Judge()
+        self.dance: Callable[[], bool] | None = None    # asks the mascot to dance (the daemon's; False: not on screen)
         self._sessions: dict[str, Session] = {}
         self._lock = threading.Lock()
         self._server: socketserver.ThreadingUnixStreamServer | None = None
@@ -371,7 +372,7 @@ class Runtime:
 
     def offered(self) -> list[str]:
         """The tools the brain is offered: all but those of integrations that are off or missing."""
-        hidden = hidden_tools()
+        hidden = hidden_tools() | ({"dance"} if self.dance is None else set())
         return [n for n in TOOLS if n not in hidden]
 
     def start(self) -> None:
@@ -718,6 +719,16 @@ def send_to_phone(kind: str, title: str = "", content: str = "", path: str = "")
 def set_reminder(minutes: int, text: str) -> str:
     """Desktop reminder after a number of minutes."""
     return _run(desktop.reminder, minutes, text)
+
+
+@tool(repeatable=True)
+def dance() -> str:
+    """Make Auren's mascot on the desktop dance, when the user asks for a dance, another one or more. It starts
+    once you've replied, so reply in a few words ("Watch this!")."""
+    ask = _call.get().runtime.dance
+    if ask is None:
+        return "error: the mascot can't be reached from here"
+    return "the mascot dances as soon as you've replied" if ask() else "error: the mascot isn't on screen, so it can't dance"
 
 
 @tool()

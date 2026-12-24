@@ -9,6 +9,7 @@
     auren-ctl ask <text>    # a typed request through the same pipeline (spoken reply)
     auren-ctl say <text> | cancel | status | quit
     auren-ctl forget        # a fresh conversation (also by voice: "start fresh", "forget everything")
+    auren-ctl dance         # the mascot dances (also by voice: "dance", "show me your moves")
     auren-ctl voice on|off|toggle     # spoken replies (off: replies only in the mascot's bubble)
     auren-ctl voice-name Everly|Juniper|Hugh|Trevor [sample] # which voice (says the sample, or a short default one)
     auren-ctl voice-load              # speak now if the voice wasn't there yet (auren voice-model sends this)
@@ -81,6 +82,7 @@ QUIET_TICK = 0.2         # how often a listen checks for quiet
 VOICE_RETRY = (30, 60, 120, 300, 600)
 RESTART_EXIT = 75        # macOS: the daemon restarts itself to turn on a permission (the launch agent starts it again)
 ALREADY_SENT = 2         # seconds after a send by itself (of something heard) in which the talk key does nothing
+DANCE_WAITS = 30         # seconds the mascot has to start a dance it was asked for (it waits until Auren is idle)
 # Said on its own, these start a fresh conversation instead of going to the brain.
 FORGET = re.compile(r"^\W*(?:(?:ok(?:ay)?|hey|auren)\W+)*(?:start (?:fresh|over|a new conversation)|new conversation|"
                     r"forget (?:everything|all that|it all|our conversation)|clear (?:your|the) memory|reset (?:yourself|the conversation))"
@@ -132,6 +134,7 @@ class Daemon:
         self.tools = Runtime(TOOLS_SOCKET)           # serving from serve() on
         s = self.settings
         self.tools.level = s["safety"]
+        self.tools.dance = self._ask_dance
         self.brain = Brain(self.tools, SESSION, mode=s["brain"], effort=s["effort"], claude_model=s["brain.claude_model"],
                            codex_model=s["brain.codex_model"], codex_effort=s["brain.codex_effort"])
         self._keys_lock = threading.Lock()            # macOS: one talk-key tap at a time (_listen_for_keys)
@@ -145,6 +148,8 @@ class Daemon:
         self.level = Level()
 
     # --- state ---------------------------------------------------------------------
+
+    _dance = 0.0             # when the mascot was last asked to dance: it does once it is idle (state.json, `dance`)
 
     def set_state(self, state: str, detail: str = "", **extra) -> None:
         self.state, self.detail = state, detail
@@ -160,7 +165,8 @@ class Daemon:
                                    "tts": tuning(self.settings), "autosend": self.autosend,
                                    "autosendAfter": self.autosend_after, "progress": self.progress,
                                    "origin": self._origin(),
-                                   "herdr": self.settings.get("herdr", "auto"), "herdrs": installed_backends(), **extra}))
+                                   "herdr": self.settings.get("herdr", "auto"), "herdrs": installed_backends(),
+                                   **({"dance": self._dance} if time.time() - self._dance < DANCE_WAITS else {}), **extra}))
         tmp.replace(STATE_FILE)
         if self.phone:
             self.phone.state_changed()
@@ -199,7 +205,7 @@ class Daemon:
             extra = {k: v for k, v in json.loads(STATE_FILE.read_text()).items()
                      if k not in ("state", "detail", "since", "pid", "brain", "mode", "effort", "codexModel", "codexEffort",
                                   "voice", "voiceName", "voices", "tts", "safety", "autosend", "autosendAfter", "progress",
-                                  "origin", "herdr", "herdrs")}
+                                  "origin", "herdr", "herdrs", "dance")}
         except (OSError, json.JSONDecodeError):
             extra = {}
         self.set_state(self.state, self.detail, **extra)
@@ -401,6 +407,11 @@ class Daemon:
         if cmd == "forget":
             asyncio.create_task(self.forget())
             return "forgetting"
+        if cmd == "dance":
+            if not self._ask_dance():
+                return "the mascot isn't on screen"
+            self._refresh_state()
+            return "dancing"
         if cmd == "voice":
             want = {"on": True, "off": False, "toggle": not self.settings["voice"]}.get(arg.strip())
             if want is None:
@@ -873,6 +884,8 @@ class Daemon:
                     await self._answer(answer == "yes", source, text, heard_s, turn=turn)
                 elif source != "phone-share" and (fast := quick.match(text)):
                     await self._quick(fast, text, source, heard_s, turn)
+                elif source != "phone-share" and quick.is_dance(text):
+                    await self._dance_for(text, source, heard_s, turn)
                 else:
                     await self._think(text, source, heard_s, turn=turn)
         finally:
@@ -968,6 +981,24 @@ class Daemon:
             now = {t for t, _ in self.tools.confirmations.batch(SESSION)}
             if not self.tools.cancelled(SESSION) and (not now or now - waiting):
                 self._request = text if now else ""
+
+    def _ask_dance(self) -> bool:
+        """The next state asks the mascot to dance. False: it isn't on screen."""
+        if not notice.mascot_on_screen():
+            return False
+        self._dance = time.time()
+        return True
+
+    async def _dance_for(self, text: str, source: str, heard_s: float | None, turn: Turn) -> None:
+        """"Dance!": a word from Auren, and when that is said (Auren is idle again) the mascot goes."""
+        t0 = time.perf_counter()
+        self.tools.new_turn(SESSION, said=text, phone=turn.origin == "phone")
+        if self._ask_dance():
+            reply, note = "Watch this!", "your mascot danced for them"
+        else:
+            reply, note = "My mascot isn't on screen. Show it, and ask me again.", "your mascot wasn't on screen, so it didn't"
+        self._earlier += (f"The user said {text!r}; {note}.",)
+        await self._finish_answer(text, source, heard_s, t0, reply, [], turn)
 
     def _run_quick(self, fast: quick.Quick) -> str | None:
         """(In a worker.) The tool's result, or None if there is nothing to do. Mute and unmute only toggle, so

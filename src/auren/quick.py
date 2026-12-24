@@ -16,6 +16,8 @@ in "set volume to -35%"): the brain gets those. A wrong match is worse than a mi
                         (a bare "next", "skip" or "previous" goes to the brain, and so does "play music":
                         the media tool resumes whatever player is paused, a video included)
 
+"Dance" (is_dance) is one of these too, but no tool runs it: the daemon passes it to the mascot.
+
 N is digits, 0 to 100 (up and down need at least 1: the volume tool takes 0 for "the usual step").
 """
 
@@ -46,6 +48,11 @@ _MEDIA = (
     (re.compile(r"(?:next|skip(?: this)?) (?:song|track)"), "next"),
     (re.compile(r"previous (?:song|track)"), "previous"),
 )
+_DANCE = re.compile(r"(?:dance|start dancing|(?:do|show (?:me|us)) (?:a|a little|your|your little) dance|"
+                    r"show (?:me|us) your (?:dance )?moves|let me see you dance|"
+                    r"dance (?:again|(?:some |once |one )?more|one more time)|keep dancing|"
+                    r"(?:(?:do|show (?:me|us)) )?(?:another|one more) dance|"
+                    r"make (?:it|the mascot|your mascot|neri|veyra) dance(?: again)?)(?: for (?:me|us))?")
 _SAID = {"pause": "Paused.", "play": "Playing.", "next": "Next one.", "previous": "Previous one."}
 
 
@@ -57,12 +64,24 @@ class Quick:
     muted: bool | None = None       # mute or unmute: the state asked for. The tool only toggles, so look first
 
 
-def match(text: str) -> Quick | None:
-    """The exact command this whole sentence is, or None (the brain takes it)."""
+def _plain(text: str) -> str | None:
+    """The sentence in lower case, without punctuation and polite words. None if it holds a mark that may mean something."""
     if not _SPEECH.fullmatch(text):
         return None
     said = " ".join(re.sub(r"[^\w' ]+", " ", text.lower().replace("’", "'")).split())
-    said = re.sub(r" please$", "", said[_LEAD.match(said).end():])
+    return re.sub(r" please$", "", said[_LEAD.match(said).end():])
+
+
+def is_dance(text: str) -> bool:
+    """Is this whole sentence a request for the mascot to dance?"""
+    return bool(_DANCE.fullmatch(_plain(text) or ""))
+
+
+def match(text: str) -> Quick | None:
+    """The exact command this whole sentence is, or None (the brain takes it)."""
+    said = _plain(text)
+    if said is None:
+        return None
     for pattern in _LEVEL:
         if m := pattern.fullmatch(said):
             return _step(m)

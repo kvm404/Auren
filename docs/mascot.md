@@ -10,7 +10,7 @@ Mascot page, or set `mascot` in `~/.config/auren/mascot.json`; it switches live.
 | Runs as | `auren-mascot.service`, a systemd user service: `qs -n -p ~/.local/share/auren/mascot` |
 | Reads | `$XDG_RUNTIME_DIR/auren/state.json` (state, live transcript, activity, caption, yes/no question), `$XDG_RUNTIME_DIR/auren/level` (mic or voice loudness, ~20/s) |
 | Remembers | `~/.local/state/auren/mascot.json` (place, size, hidden) |
-| Preferences | `~/.config/auren/mascot.json` (optional): `mascot` auren (or veyra, neri), `idleOpacity` 0.45, `fadeAfter` 12 s, `sleepAfter` 240 s, `bubble` true, `sleepAnimation` true, `matchVoice` true (read by the bar panel) |
+| Preferences | `~/.config/auren/mascot.json` (optional): `mascot` auren (or veyra, neri), `idleOpacity` 0.45, `fadeAfter` 12 s, `sleepAfter` 240 s, `bubble` true, `sleepAnimation` true, `matchVoice` true (read by the bar panel), `neriVoice` bubble (or mochi, pip, off), `neriVolume` 0.6 |
 
 ## The characters
 
@@ -54,14 +54,22 @@ After a reply it smiles (^ ^).
 - **Drag** to move it anywhere; the place is remembered.
 - **Click** it to talk (same as Super+A); click again to send. While Auren thinks, works or speaks, a click stops it (the bubble says "Press Super+A to stop"). When Auren is off, a click starts it.
 - **Right-click** for a poke (it hops).
+- **Neri makes little sounds** (Linux only for now): when you pick her up, carry her, put her down or poke her, now
+  and then while she works, and when she is done, has a question or something went wrong. She has three voices,
+  Mochi, Bubble and Pip: choose one, set the loudness or turn them off on the panel's Mascot page. She is silent
+  while Auren listens or talks, and a request from your phone makes no sound at the desk.
 - **Scroll** over it to resize.
+- **"Dance"** (or "show me your moves", `auren-ctl dance`, or Dance on the panel's Mascot page): it dances for
+  twenty seconds, across the screen and back to its place. Neri has a routine of her own: a groove, arms
+  overhead, disco, a turn over the top, a great jump and a wink; Auren and Veyra hop and sway along. A click,
+  picking it up, or anything you ask Auren ends it. On the Mac it dances on the spot.
 - **Hover**: it wakes up, looks at the pointer, and shows the hint. Anywhere else on screen, its eyes
   follow the pointer while it moves (when idle or speaking).
 
 Remote control (for the bar plugin):
 
 ```bash
-qs -p ~/.local/share/auren/mascot ipc call -- mascot toggle   # show, hide, poke, reset, state, size 1.2
+qs -p ~/.local/share/auren/mascot ipc call -- mascot toggle   # show, hide, poke, dance, reset, state, size 1.2, cry hello
 systemctl --user restart auren-mascot
 ```
 
@@ -108,6 +116,14 @@ systemctl --user restart auren-mascot
 - **Activity phrases:** `src/auren/live.py` turns tool calls into short phrases.
 - While the mascot is on screen with its bubble on, its bubble is the only place for listening, thinking, stopped, replies and errors. Otherwise the daemon shows the same news itself (`src/auren/notice.py`): short statuses on Omarchy's OSD, each with its own icon, and replies and errors as notifications. What Auren does (clicks, drags, typing, opening an app...) also shows on the OSD while the bubble is up.
 - Bubble colours follow the current Omarchy theme (`~/.local/state/omarchy/current/theme/colors.toml`).
+- **Neri's sounds** follow her movements. A hop or an upcoming keystroke gives `mascots/common/Cries.qml` time
+  to aim the first accent at the move. A swing needs a change of direction. When you let go, her bell compresses
+  on the first note. The timers only limit how often she makes a sound.
+  `shell.qml` starts her mouth, bell and light when `pw-play --verbose` reports streaming. Output devices can add
+  more delay. Listening, speech and switching the voice off cancel both playback and any pending cry.
+  Each voice has the same 14 clips in `mascots/neri/voices/<voice>/`. After editing a FLAC, run
+  `python mascot/mascots/neri/measure-cries.py` with Python 3.12 or later and ffmpeg. It writes the first
+  accent and 20 ms loudness and pitch samples to `voices/Contours.js`.
 - Long bubble text keeps the newest lines visible within a five-line limit. Control hints stay pinned
   below the text. Appended lines slide up; replacement messages appear immediately.
 
@@ -167,7 +183,9 @@ A mascot is a folder under `mascot/mascots/<name>/` with `<Name>.qml`, whose roo
 - **out:** implicitWidth/Height, padX/padTop (where its stage starts), hitbox (an Item on the stage, the
   input mask), bubbleAnchorY, accent, reach (how far it draws past its own size when pulled: on macOS its
   window leaves that room);
-- **functions:** `poke()`, `cheer()`;
+- **functions:** `poke()`, `cheer()`, `dance()`/`stopDance()`. While `dancing`, `shell.qml` puts it where
+  `dancePlace()` says. By default it hops on the beat (add `danceLean` to its lean); for moves of its own set
+  `ownDance` and draw from `beat` (40 of them) and `dw`, how much of the dance there is (0..1);
 - **for drawing:** the clock `t`, `osc(hz, phase)`, `pulse()`, `mix()`, mood weights (`wListen`, `wSway`,
   `wWork`, `wSpeak`, `wAsk`, `wSleep`, `wError`…), `lv` (smoothed loudness), `hopA`/`squashA`,
   `happy`, `blink`, `lookX/Y`, `eyeShape`, `breath`. Shared pieces: `Zzz`, `Pointer`, `Sparkle`.
