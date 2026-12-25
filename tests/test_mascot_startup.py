@@ -51,7 +51,8 @@ def test_position_waits_for_preferences_loading_or_failing(tmp_path, preferences
         height: root.viewportHeight, characterHeight: mascot.implicitHeight,
         kind: root.kind, x: root.posX, y: root.posY, screen: root.selectedScreen.name,
         screens: Quickshell.screens.map(s => ({ name: s.name, height: s.height })),
-        renderedOnSelection: holder.parent === win.contentItem,
+        renderedOnSelection: mascotLoader.parent === win.mascotLayer && win.mascotLayer.parent === win.contentItem,
+        opacity: win.mascotLayer.opacity, layered: win.mascotLayer.layer.enabled,
         grabX: Math.round((mascot.grabX + mascot.padX) * root.u),
         grabY: Math.round((mascot.grabY + mascot.padTop) * root.u),
         bubbleScreen: bubbleWin.screen?.name ?? "" })
@@ -60,6 +61,12 @@ def test_position_waits_for_preferences_loading_or_failing(tmp_path, preferences
       place.screen = screen
       place.y = y
       root.auditLoadPreferences = true
+      return "ok"
+    }
+    function wakeAudit(): string {
+      root.st = { state: "idle" }
+      root.daemonAlive = true
+      root.quietSince = root.now
       return "ok"
     }
     function moveAudit(sourceName: string, destinationName: string): string {
@@ -129,14 +136,22 @@ def test_position_waits_for_preferences_loading_or_failing(tmp_path, preferences
                 # Exercise production positioning across the actual output layout with a fixed
                 # gesture origin. These calls feed coordinates directly and generate no input events.
                 origin = selected["name"]
-                for destination in [*screens[1:], screens[0], screens[-1]]:
+                # Cross outputs while the character is fading back in from the offline state.
+                wait_for(lambda: audit()["opacity"] == 0.4)
+                call("wakeAudit")
+                wait_for(lambda: 0.4 < audit()["opacity"] < 0.9)
+                for step, destination in enumerate([*screens[1:], screens[0], screens[-1]]):
                     call("moveAudit", origin, destination["name"])
                     moved = audit()
                     assert (moved["x"], moved["y"]) == (-30, -30)
+                    if step == 0:
+                        assert moved["layered"]
                     assert moved["screen"] == destination["name"]
                     assert moved["bubbleScreen"] == destination["name"]
                     assert moved["renderedOnSelection"]
                     assert json.loads(state_file.read_text())["screen"] == origin
+                wait_for(lambda: not audit()["layered"])
+                assert "Cannot use same item on different windows" not in (tmp_path / "qs.log").read_text()
                 call("dropAudit")
                 released = audit()
                 assert (released["grabX"], released["grabY"]) == (45, 45)

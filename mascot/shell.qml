@@ -262,22 +262,14 @@ ShellRoot {
   readonly property real hitX: mascot.hitbox.x + mascot.padX * mascot.u
   readonly property real hitY: mascot.hitbox.y + mascot.padTop * mascot.u
 
-  Item {
-    id: holder
-    parent: root.win?.contentItem ?? null
-    x: root.posX
-    y: root.posY
-    width: mascot.implicitWidth
-    height: mascot.implicitHeight
-    opacity: root.mood === "off" ? 0.4 : root.drowsy ? prefs.idleOpacity : 1
-    Behavior on opacity { NumberAnimation { duration: 700; easing.type: Easing.InOutQuad } }
-    layer.enabled: opacity < 0.999      // fade as one picture, so overlapping parts don't show through
+  property real mascotOpacity: root.mood === "off" ? 0.4 : root.drowsy ? prefs.idleOpacity : 1
+  Behavior on mascotOpacity { NumberAnimation { duration: 700; easing.type: Easing.InOutQuad } }
 
-    Loader {
-      id: mascotLoader
-      sourceComponent: root.kind === "veyra" ? veyraComponent : root.kind === "neri" ? neriComponent : aurenComponent
-      onLoaded: root.bindMascot(item)
-    }
+  Loader {
+    id: mascotLoader
+    parent: root.win?.mascotLayer ?? null
+    sourceComponent: root.kind === "veyra" ? veyraComponent : root.kind === "neri" ? neriComponent : aurenComponent
+    onLoaded: root.bindMascot(item)
   }
 
   Variants {
@@ -308,6 +300,18 @@ ShellRoot {
         y: area.held ? 0 : Math.floor(area.y)
         width: area.held ? overlay.width : area.enabled ? Math.ceil(area.x + area.width) - x : 0
         height: area.held ? overlay.height : area.enabled ? Math.ceil(area.y + area.height) - y : 0
+      }
+
+      // Keep the fade layer on its own window. Only the live character crosses outputs.
+      readonly property alias mascotLayer: fadeLayer
+      Item {
+        id: fadeLayer
+        x: root.posX
+        y: root.posY
+        width: mascot.implicitWidth
+        height: mascot.implicitHeight
+        opacity: root.mascotOpacity
+        layer.enabled: opacity < 0.999
       }
 
       MascotDragArea {
