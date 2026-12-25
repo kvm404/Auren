@@ -1230,3 +1230,26 @@ def test_the_live_audio_says_muted_only_when_the_mac_says_so(monkeypatch, said, 
     from auren.mac import profile
     monkeypatch.setattr(profile, "run", lambda cmd, **kw: said + "\n")
     assert profile.audio()["muted"] is muted
+
+
+def test_mac_microphone_uses_current_input_index_and_falls_back(monkeypatch):
+    from auren.mac import audio
+
+    devices = [{"name": "Speakers", "max_input_channels": 0, "index": 0},
+               {"name": "USB Mic", "max_input_channels": 2, "index": 1}]
+    assert audio.input_devices(devices) == {"mac:1:USB%20Mic": ("USB Mic", 1)}
+    opened = []
+
+    def stream(**kwargs):
+        opened.append(kwargs["device"])
+        raise KeyboardInterrupt
+
+    monkeypatch.setitem(sys.modules, "sounddevice", types.SimpleNamespace(query_devices=lambda: devices, RawInputStream=stream))
+    monkeypatch.setattr(sys, "argv", ["audio", "mac:1:USB%20Mic", "16000"])
+    mic = devices.pop()
+    with pytest.raises(KeyboardInterrupt):
+        audio.main()
+    devices.append(dict(mic, index=3))
+    with pytest.raises(KeyboardInterrupt):
+        audio.main()
+    assert opened == [None, 3]

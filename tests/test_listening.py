@@ -858,3 +858,46 @@ def test_a_failed_listen_reports_before_its_turn_ends_and_not_over_a_new_one(tmp
 
     asyncio.run(go())
     assert seen == events
+
+
+def test_microphone_selection_reconnects_without_overwriting_preference(tmp_path, monkeypatch):
+    from auren import microphones
+
+    def node(kind, name):
+        return {"type": "PipeWire:Interface:Node", "info": {"props": {
+            "media.class": kind, "node.name": name, "node.description": name.title()}}}
+
+    nodes = [node("Audio/Source", "headset"), node("Audio/Source/Virtual", "virtual mic"),
+             node("Audio/Sink", "speakers"), node("Audio/Source", "speakers.monitor")]
+    monkeypatch.setattr(microphones, "inputs", lambda: microphones.pipewire_inputs(nodes))
+    monkeypatch.setattr(ears, "MAC", False)
+    monkeypatch.setattr(ears, "secret", lambda key: "test")
+    commands = []
+
+    async def record(*args, **kwargs):
+        commands.append(args)
+        raise OSError("stop before connecting to speech service")
+
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", record)
+
+    async def go():
+        d = _Harness(tmp_path)
+        assert json.loads(await d.command("microphones")) == [
+            {"label": "Headset", "value": "headset"}, {"label": "Virtual Mic", "value": "virtual%20mic"}]
+        assert (await d.command("microphone speakers")).startswith("Unknown")
+        await d.command("microphone virtual%20mic")
+        mic = nodes.pop(1)
+        for connected in (False, True):
+            if connected:
+                nodes.append(mic)
+            session = ears.Listening([])
+            session.microphone = settings.current()["microphone"]
+            assert session.microphone == "virtual%20mic"
+            with pytest.raises(RuntimeError, match="Couldn't open"):
+                await session.start()
+        assert "--target" not in commands[0]
+        assert commands[1][:3] == ("pw-record", "--target", "virtual mic")
+        await d.command("microphone default")
+        assert settings.current()["microphone"] == "default"
+
+    asyncio.run(go())

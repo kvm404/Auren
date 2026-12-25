@@ -50,6 +50,7 @@ def values(state: dict, cfg: dict) -> dict:
     mode = st.get("mode") or cfg.get("brain", "auto")
     return {
         "voice": st.get("voice", cfg.get("voice", True)) is not False,
+        "microphone": st.get("microphone", cfg.get("microphone", "default")),
         "voiceName": st.get("voiceName") or cfg.get("voiceName", ""),
         "tts": {k: float(tts.get(k, 0.0)) for k in ("speed", "volume", "pause")},
         "mode": mode,
@@ -190,7 +191,7 @@ def bridge(auren, phone_ui, ctl: Callable[[str], None], write_prefs: Callable[[d
     merges preferences into mascot.json."""
     from PySide6.QtCore import Property, QObject, Signal, Slot
 
-    from .. import update, vocab
+    from .. import microphones, update, vocab
     from ..settings import current
     from . import service
 
@@ -205,6 +206,8 @@ def bridge(auren, phone_ui, ctl: Callable[[str], None], write_prefs: Callable[[d
             self._open = False
             self._page = "home"
             self._cfg: dict = {}
+            self._inputs = []
+            self._scanning = False
             self._history: dict = {"last": None, "count": 0, "avg": 0.0, "codex": 0}
             self._service = False                # the daemon's launch agent runs (it may still be starting)
             self._vocab: dict = {"mine": [], "defaults": [], "limit": 0, "message": "", "ok": True}
@@ -294,6 +297,16 @@ def bridge(auren, phone_ui, ctl: Callable[[str], None], write_prefs: Callable[[d
                 self._history = history()
             self.changed.emit()
 
+        @Property("QVariant", notify=changed)
+        def inputs(self):
+            return self._inputs
+
+        @Slot()
+        def scanInputs(self):
+            if not self._scanning:
+                self._scanning = True
+                background(lambda: self._loaded.emit(["inputs", microphones.choices()]))
+
         def poll_service(self) -> None:
             """Whether the daemon's launch agent runs (launchctl takes a moment: on a thread)."""
             if self._open:
@@ -309,6 +322,8 @@ def bridge(auren, phone_ui, ctl: Callable[[str], None], write_prefs: Callable[[d
             what, result = item
             if what == "service":
                 self._service = bool(result)
+            elif what == "inputs":
+                self._inputs, self._scanning = result, False
             elif what == "vocab":
                 self._vocab, self._vocab_busy = result, False
             elif what == "checked":

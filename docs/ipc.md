@@ -40,6 +40,7 @@ Always present:
 | `codexModel` | Codex's model (`brain.codex_model`), for the panel's labels |
 | `codexEffort` | Codex's effort (`brain.codex_effort`) |
 | `voice` | Spoken replies on |
+| `microphone` | Saved desktop input ID or `default`. A disconnected input keeps its ID while recording uses the system default. |
 | `voiceName` | The Phonon voice: `Everly` (the default), `Juniper`, `Hugh` or `Trevor`. Set by `voice-name`, the panel or a phone's `voice.set` ([phone.md](phone.md#protocol-api-v1)); the phone gets it in its `state` too |
 | `voices` | Voices available |
 | `tts` | `{speed, volume, pause}` |
@@ -77,6 +78,8 @@ while Auren thinks or works stops the answer as always; `cancel` stops it at any
 | `say <text>` | Speak a sentence |
 | `forget` | Fresh conversation |
 | `voice on\|off\|toggle` | Spoken replies |
+| `microphones` | List connected desktop inputs as JSON objects with `label` and `value` (input ID). |
+| `microphone <id>` | Save an input ID or `default` for the next desktop recording (`listen.microphone`). |
 | `voice-name <name> [sample]` | Voice: `Everly`, `Juniper`, `Hugh` or `Trevor`, any case (says the sample when idle). The same setting as a phone's `voice.set` |
 | `tts speed X volume X pause X` / `tts reset` | Voice tuning |
 | `voice-load` | Speak now if the voice wasn't there at start (it keeps retrying the download until then): `auren voice-model` sends it after a download |

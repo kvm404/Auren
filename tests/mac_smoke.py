@@ -176,11 +176,12 @@ sys.exit(1 if problems else 0)
 
 def window() -> None:
     with tempfile.TemporaryDirectory() as tmp:
-        env = {**_env(tmp), "QT_QPA_PLATFORM": "offscreen"}
+        # The native macOS ComboBox needs a Cocoa window to draw the microphone picker.
+        env = {**_env(tmp), "QT_QPA_PLATFORM": "offscreen", "QT_QUICK_CONTROLS_STYLE": "Basic"}
         p = subprocess.run([sys.executable, "-c", PAGES, str(ROOT / "mascot")], env=env, capture_output=True,
                            text=True, timeout=120)
         print(p.stdout + p.stderr)
-        assert p.returncode == 0, "the Auren window's pages have QML warnings"
+        assert p.returncode == 0, f"window smoke test exited with code {p.returncode}"
     print("window: ok")
 
 

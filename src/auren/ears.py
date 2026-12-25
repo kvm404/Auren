@@ -34,13 +34,15 @@ import json
 import logging
 import re
 import signal
+import sys
 import time
 from collections.abc import Callable
-from urllib.parse import urlencode
+from urllib.parse import unquote, urlencode
 
 import numpy as np
 import websockets
 
+from . import microphones
 from .config import CONFIG_DIR, DATA, MAC, secret
 from .live import loudness
 
@@ -157,6 +159,7 @@ class Listening:
                  on_level: Callable[[float], None] | None = None, on_end: Callable[[], None] | None = None,
                  audio: asyncio.Queue[bytes | None] | None = None):
         self.vocab, self.on_partial, self.on_level, self.on_end = vocab, on_partial, on_level, on_end
+        self.microphone = "default"
         self.source = source or []           # extra pw-record args (e.g. --target) for testing
         self.audio = audio
         self.mic: asyncio.subprocess.Process | None = None
@@ -194,12 +197,16 @@ class Listening:
             # The mic starts first so nothing said while the socket connects is lost.
             try:
                 if MAC:
-                    from .mac.audio import Mic
-                    self.mic = Mic(RATE)
+                    command = [sys.executable, "-m", "auren.mac.audio", self.microphone, str(RATE)]
                 else:
-                    self.mic = await asyncio.create_subprocess_exec(
-                        "pw-record", *self.source, "--raw", "--rate", str(RATE), "--channels", "1", "--format", "s16",
-                        "-", stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL)
+                    source = self.source
+                    if not source and self.microphone != "default" and self.microphone in await asyncio.to_thread(microphones.inputs):
+                        source = ["--target", unquote(self.microphone)]
+                    command = ["pw-record", *source, "--raw", "--rate", str(RATE), "--channels", "1", "--format", "s16", "-"]
+                self.mic = await asyncio.create_subprocess_exec(
+                    *command, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL)
+                if MAC and await self.mic.stdout.read(1) != b"1":
+                    raise RuntimeError("Core Audio input did not open")
             except FileNotFoundError as e:
                 raise RuntimeError("Recording needs pw-record, which isn't installed. "
                                    "Install PipeWire's audio tools.") from e

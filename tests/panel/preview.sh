@@ -62,7 +62,7 @@ autosend=false
 [[ ,$shots, != *:autosend,* ]] || autosend=true
 herdrs='["cli"]'
 [[ ,$shots, != *:herdr,* ]] || herdrs='["app","cli"]'
-printf '{"state":"idle","detail":"","since":%s,"pid":%s,"voice":true,"voiceName":"Everly","mode":"auto","effort":"low","codexModel":"gpt-6-luna","codexEffort":"low","safety":"ask","tts":{"speed":1.0,"volume":1.0,"pause":0.1},"autosend":%s,"autosendAfter":5,"herdr":"auto","herdrs":%s%s}' \
+printf '{"state":"idle","detail":"","since":%s,"pid":%s,"voice":true,"voiceName":"Everly","microphone":"usb","mode":"auto","effort":"low","codexModel":"gpt-6-luna","codexEffort":"low","safety":"ask","tts":{"speed":1.0,"volume":1.0,"pause":0.1},"autosend":%s,"autosendAfter":5,"herdr":"auto","herdrs":%s%s}' \
   "$now" "$keeper" "$autosend" "$herdrs" "$asking" >"$tmp/run/auren/state.json"
 # The phone server, listening on both paths with one of the two paired phones connected, and a sample QR code.
 printf '{"on":true,"idle":false,"port":8735,"addrs":[{"ip":"100.101.102.103","via":"tailscale","ok":true},{"ip":"192.168.1.20","via":"lan","ok":true}],"fp":"ab","why":"","missing":{},"connected":[{"id":"a1b2c3","name":"Pixel 9","via":"tailscale"}],"pid":%s,"at":%s}' \
@@ -92,7 +92,11 @@ if [ "\$1 \$2" = "browser switch" ]; then
 fi
 echo '{"ok": true, "message": "", "limit": 80, "mine": ["Zorblax", "Kaushal", "pull request", "Tensaku"], "defaults": ["herdr", "Codex", "Claude", "OpenCode", "Antigravity", "Grok", "Omarchy", "Hyprland", "systemctl", "subagent", "window", "tab", "browser", "Quickshell", "Auren", "Veyra", "npm", "bun", "PR", "plugin"]}'
 SH
-chmod +x "$tmp/data/auren/bin/auren"
+cat >"$tmp/data/auren/bin/auren-ctl" <<'SH'
+#!/bin/sh
+[ "$1" = microphones ] && echo '[{"value":"usb","label":"USB Microphone"},{"value":"virtual","label":"Virtual Mic"}]'
+SH
+chmod +x "$tmp/data/auren/bin/auren" "$tmp/data/auren/bin/auren-ctl"
 printf '{"at":%s,"source":"voice","transcript":"Open Excalidraw.","reply":"Excalidraw is open now.","tools":["launch_app"],"think_s":3.2,"brain":"claude"}\n' \
   "$now" >"$tmp/state/auren/history.jsonl"
 if [[ -n ${PANEL_PACKAGED:-} ]]; then        # installed with the Arch package: updates run yay in a terminal

@@ -50,7 +50,7 @@ import threading
 import time
 from dataclasses import dataclass
 
-from . import notice, quick
+from . import microphones, notice, quick
 from .brain import Brain, BrainError, Interrupted
 from .config import LOCK, MAC, RUNTIME_DIR, SOCKET, STATE_DIR, STATE_FILE, TOOLS_SOCKET
 from .ears import Listening, vocabulary
@@ -156,6 +156,7 @@ class Daemon:
                                    "codexEffort": self.brain.backup.effort, "voice": self.voice_on,
                                    "safety": self.tools.level,
                                    "voiceName": self.voice.name if self.voice else self.settings["voiceName"],
+                                   "microphone": self.settings.get("microphone", "default"),
                                    "voices": list(VOICES),
                                    "tts": tuning(self.settings), "autosend": self.autosend,
                                    "autosendAfter": self.autosend_after, "progress": self.progress,
@@ -198,7 +199,7 @@ class Daemon:
         try:
             extra = {k: v for k, v in json.loads(STATE_FILE.read_text()).items()
                      if k not in ("state", "detail", "since", "pid", "brain", "mode", "effort", "codexModel", "codexEffort",
-                                  "voice", "voiceName", "voices", "tts", "safety", "autosend", "autosendAfter", "progress",
+                                  "voice", "voiceName", "microphone", "voices", "tts", "safety", "autosend", "autosendAfter", "progress",
                                   "origin", "herdr", "herdrs")}
         except (OSError, json.JSONDecodeError):
             extra = {}
@@ -373,6 +374,14 @@ class Daemon:
             if self.listening and not self.listening.hold:
                 return "not holding"                 # a listen the toggle key started isn't the hold key's to send
             return await self.release()
+        if cmd == "microphones":
+            return json.dumps(await asyncio.to_thread(microphones.choices))
+        if cmd == "microphone":
+            if arg != "default" and arg not in await asyncio.to_thread(microphones.inputs):
+                return "Unknown microphone. See auren-ctl microphones."
+            self._save({"microphone": arg})
+            self._refresh_state()
+            return "microphone " + arg
         if cmd == "voice-name":
             name, _, sample = arg.strip().partition(" ")
             try:
@@ -636,6 +645,7 @@ class Daemon:
                 asyncio.create_task(self.release())
         session = self.listening = Listening(self.vocab, on_level=self.level.set, on_end=ended if hands_free else None,
                                              audio=audio)
+        session.microphone = self.settings.get("microphone", "default")
         session.hold = hold
         session.on_partial = lambda _text: self._show_listening(session, fresh)
         if self.voice:

@@ -35,6 +35,7 @@
 // mac-setup.qml do, and `phone` (src/auren/mac/phone_window.py) on the Phone page, as listed there.
 import QtQuick
 import QtQuick.Window
+import QtQuick.Controls as Controls
 import "mac"
 import "mascots/auren"
 import "mascots/veyra"
@@ -547,6 +548,28 @@ Window {
           Heading { text: "Listening" }
           Group {
             enabled: w.alive
+            SettingRow {
+              title: "Microphone"
+              detail: micPicker.missing ? "Disconnected. Using system default." : ""
+              Controls.ComboBox {
+                id: micPicker
+                width: 240
+                Accessible.name: "Microphone"
+                model: [{ value: "default", label: "System Default" }].concat(settings.inputs)
+                textRole: "label"
+                valueRole: "value"
+                readonly property int selected: model.findIndex(m => m.value === w.v.microphone)
+                readonly property bool missing: selected < 0
+                currentIndex: Math.max(0, selected)
+                onActivated: (i) => auren.ctl("microphone " + model[i].value)
+                onDownChanged: if (down) settings.scanInputs()
+                Timer {
+                  running: settings.open && settings.page === "voice" && w.alive
+                  interval: 3000; repeat: true; triggeredOnStart: true
+                  onTriggered: if (!micPicker.popup.visible) settings.scanInputs()
+                }
+              }
+            }
             SettingRow {
               last: !w.v.autosend
               title: "Send when I stop talking"

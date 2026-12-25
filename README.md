@@ -95,6 +95,10 @@ work yet.
 | **Mascot** | Click to talk. Drag to move it, scroll to resize it. |
 | **Bar icon** (Mac: menu bar icon → **Open Auren…**) | Change the mascot, voice, brain and vocabulary, pair a phone, and install updates. |
 
+Choose a physical or virtual microphone under **Voice → Listening → Microphone**. The choice
+takes effect on your next recording. If you disconnect it, Auren uses the system default until
+the microphone returns. Select **System Default** to follow your computer’s input setting.
+
 Things to try:
 
 - "Open Obsidian on workspace 2."

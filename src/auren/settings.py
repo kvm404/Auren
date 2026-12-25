@@ -103,6 +103,12 @@ def _name(v: Any) -> str:
     return str(v)
 
 
+def _microphone(v: Any) -> str:
+    if not isinstance(v, str) or not re.fullmatch(r"[A-Za-z0-9_.~%:-]+", v):
+        raise ValueError("default or an input ID from auren-ctl microphones")
+    return v
+
+
 def _model(v: Any) -> str:
     if not re.fullmatch(r"[A-Za-z0-9][\w.:\[\]/-]{0,80}", str(v)):
         raise ValueError("a model name like haiku or gpt-6-luna")
@@ -152,6 +158,8 @@ KEYS = [
     Key("voice.pause", "pause", _PAUSE[0], _number(*_PAUSE[1:]), "Silence between sentences in seconds: 0 to 1"),
     Key("voice.progress", "progress", True, _boolean,
         "While a task takes more than a couple of seconds, say what Auren is doing (\"Opening WhatsApp.\"); the result still comes at the end"),
+    Key("listen.microphone", "microphone", "default", _microphone,
+        "Desktop input ID from auren-ctl microphones, or default for the system input"),
     Key("listen.autosend", "autosend", False, _boolean,
         "Send by itself when you stop talking (false: after 3 s of quiet it reminds you to press Super+A, after 12 s it sends)"),
     Key("listen.autosend_after", "autosendAfter", 5, _number(1, 15),
