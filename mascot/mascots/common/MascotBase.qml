@@ -5,7 +5,7 @@ import QtQuick
 // MascotBase plus its own drawing (see auren/, veyra/, neri/).
 //
 // The contract (shell.qml and the bar plugin rely on it):
-//   in:  u, mood, level, drowsy, asleep, sleepAnimation, mouse, awaiting, hovered, watching, pointerX/Y, off,
+//   in:  u, mood, level, jaw, lips, drowsy, asleep, sleepAnimation, mouse, awaiting, hovered, watching, pointerX/Y, off,
 //        dragging, placeX/Y, grabX/Y (optional: for a mascot that reacts to being pulled around)
 //   out: implicitWidth/Height, padX/padTop (where the stage starts), hitbox (an Item placed in stage
 //        coordinates, for the input mask), bubbleAnchorY, accent (the mascot's colour),
@@ -20,6 +20,8 @@ Item {
   property real u: 6
   property string mood: "idle"      // starting, idle, listening, thinking, working, speaking, error
   property real level: 0            // mic or voice loudness, 0..1
+  property real jaw: level          // the mouth saying what is heard: how open, 0..1
+  property real lips: 0.5           // and round (0) to wide (1)
   property bool drowsy: false
   property bool asleep: false
   property bool sleepAnimation: true   // smooth breathing and drifting z's when faded or asleep (costs a bit of CPU)
@@ -69,6 +71,10 @@ Item {
   property real lv: 0
   onLevelChanged: if (level > lv) lv = level
 
+  // The mouth on its way to jaw and lips: quick enough to shut between syllables.
+  property real jawNow: 0
+  property real lipsNow: 0.5
+
   // ---- the clock -------------------------------------------------------------------------
   // Smooth (every frame) while auren is doing something, and always when sleepAnimation is on (the
   // mascot keeps breathing while faded and asleep). With it off: stepped at 10 fps for idle breathing,
@@ -80,6 +86,8 @@ Item {
   function tick(dt) {
     t += dt
     lv = Math.max(level, lv - dt * 2.2)
+    jawNow += (jaw - jawNow) * (1 - Math.exp(-45 * dt))
+    lipsNow += (lips - lipsNow) * (1 - Math.exp(-16 * dt))
   }
   FrameAnimation { running: c.lively || (c.sleepAnimation && !c.off); onTriggered: c.tick(frameTime) }
   Timer {

@@ -1,5 +1,18 @@
 # Changelog
 
+## Unreleased
+
+### Changed
+
+- **The mascots' lips follow the words.** The mouth takes the shape of the sound being made: open for "ah", wide
+  for "ee", round for "oo", shut for "mm" and between words. It used to follow only the loudness. Auren's stays a
+  row of lights, in that shape.
+- The mascot moves with the voice more closely in time on Linux; it ran a little late.
+
+### Fixed
+
+- Neri loads on Qt 6.10. A variable in her code had a name that Qt version reserves.
+
 ## 0.1.16
 
 ### Added

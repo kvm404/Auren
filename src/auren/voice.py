@@ -13,8 +13,8 @@ Adjustable (the bar panel's Voice page, `auren-ctl tts ...`): speed (Phonon's du
 All speech is synthesized in English (decision 0001).
 
 For the mascot, a small clock thread follows the playback: it reports which sentence is being heard
-(captions) and how loud it is (the mascot bounces), using each chunk's loudness envelope and when its
-audio starts playing.
+(captions), how loud it is (the mascot bounces) and the shape of a mouth saying it (lip sync), worked out
+from each chunk's sound and when its audio starts playing.
 
 The model (~100 MB) and the four voices (~256 KB each) are fetched by `auren voice-model` (install.sh runs
 it) into the Hugging Face cache (~/.cache/huggingface/hub), at the revisions ptts pins. The daemon loads
@@ -38,10 +38,13 @@ import numpy as np
 
 from . import config, voice_download
 from .config import MAC
-from .live import envelope
+from .live import SHUT, envelope, mouths
 
 log = logging.getLogger("auren")
-LATENCY = 0.12        # pw-cat's start-up and buffering, roughly
+FRAMES = 25            # mouth shapes a second: the model's 80 ms chunks hold exactly two
+# How long after the audio is sent the mouth shape for it goes out. pw-cat's sound reaches the output 20-35 ms
+# after it is written (measured) and the speaker a little later, which is about what the mascot needs to draw it.
+LATENCY = 0.12 if MAC else 0.03
 
 # The voices Auren offers, by Phonon catalog name, the default first. To swap one, change it here and in
 # the bar plugin's voiceChoices (omarchy-plugin/Panel.qml), then run `auren voice-model` to fetch it.
@@ -189,7 +192,8 @@ def retire_old_model(log: Callable[[str], None] = print) -> bool:
 
 class Voice:
     def __init__(self, voice: str = DEFAULT_VOICE, speed: float = 1.0, volume: float = 1.0, pause: float = 0.0,
-                 on_level: Callable[[float], None] | None = None, on_sentence: Callable[[str], None] | None = None):
+                 on_level: Callable[[float, float, float], None] | None = None,
+                 on_sentence: Callable[[str], None] | None = None):
         try:
             self.tts = _load(offline=True)
         except Exception as e:  # noqa: BLE001
@@ -207,7 +211,8 @@ class Voice:
         self._stop = threading.Event()
         self._lock = threading.Lock()
         self.on_level, self.on_sentence = on_level, on_sentence
-        self._timeline: list[tuple[float, float, list[float], str]] = []   # (start, end, envelope, sentence)
+        self._timeline: list[tuple[float, float, list[tuple[float, float, float]], str]] = []
+        # ^ (start, end, [(level, jaw, lips) FRAMES times a second], sentence)
         self._caption = True
 
     def speak(self, text: str, caption: bool = True, unless: Callable[[], bool] | None = None) -> bool:
@@ -272,12 +277,14 @@ class Voice:
                 if self._stop.is_set():
                     return
                 audio = np.asarray(chunk, dtype=np.float32).reshape(-1)
-                env = envelope(audio, self.rate)            # before the volume, so the mascot bounces the same
+                # before the volume, so the mascot moves the same
+                env = [(level, *shape) for level, shape in zip(envelope(audio, self.rate, FRAMES),
+                                                               mouths(audio, self.rate, FRAMES), strict=True)]
                 if self.volume < 1:
                     audio = audio * np.float32(self.volume)
                 if gap:
                     audio = np.concatenate([np.zeros(int(gap * self.rate), dtype=np.float32), audio])
-                    env = [0.0] * int(gap * 20) + env
+                    env = [SHUT] * int(gap * FRAMES) + env
                     gap = 0.0
                 start = max(time.monotonic() + LATENCY, self._timeline[-1][1] if self._timeline else 0)
                 self._timeline.append((start, start + len(audio) / self.rate, env, sentence))
@@ -285,24 +292,24 @@ class Voice:
                 self._player.stdin.flush()
 
     def _follow(self) -> None:
-        """While speaking: report the sentence being heard and its loudness, 20 times a second."""
+        """While speaking: report the sentence being heard, its loudness and its mouth shape."""
         heard = None
         while self._player is not None or self._timeline:
             now = time.monotonic()
-            level, current = 0.0, None
+            level, current = SHUT, None
             for start, end, env, sentence in list(self._timeline):
                 if start <= now < end:
-                    level = env[min(int((now - start) * 20), len(env) - 1)] if env else 0.0
+                    level = env[min(int((now - start) * FRAMES), len(env) - 1)] if env else SHUT
                     current = sentence
                     break
             if current is not None and current != heard and self.on_sentence and self._caption:
                 heard = current
                 self.on_sentence(current)
             if self.on_level:
-                self.on_level(level)
-            time.sleep(0.05)
+                self.on_level(*level)
+            time.sleep(0.5 / FRAMES)        # twice a frame, so none is late by a whole one
         if self.on_level:
-            self.on_level(0.0)
+            self.on_level(*SHUT)
 
     @property
     def names(self) -> list[str]:

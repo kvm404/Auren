@@ -478,10 +478,9 @@ MascotBase {
     wideE = near(wideE, hear * 0.8 + eureka + 0.18 * hopA + (an === "catch" && A < 2.6 ? 0.6 : 0) + 0.5 * peekUp + 0.8 * held + 1.0 * slip, 14, dt)
     happyE = near(happyE, Math.max(happy || glad || delighted ? 1 : 0, wave > 0.6 ? 1 : 0, an === "catch" && A > 2.7 && A < 3.5 ? 1 : 0), 20, dt)
     sadE = near(sadE, sorry, 10, dt)
-    var syll = 0.55 + 0.45 * Math.sin(now * 21) * Math.sin(now * 13.3 + 1)
-    var mo = talk * (S.quiet > 0.18 ? 0 : Math.min(1, L * 1.15) * syll) + 0.75 * hw + 0.5 * eureka + 0.4 * (an === "catch" && A > 1.1 && A < 2.7 ? 1 : 0) + 0.45 * wave + held * (0.35 + 0.5 * S.whee) * (1 - wSpeak) + 0.6 * glad + 0.45 * slip + 0.35 * rush + 0.55 * peekUp
-    S.mouth = near(S.mouth, mo, 28, dt); mouthO = S.mouth
-    mouthW = near(mouthW, hw > 0.4 || wave > 0.4 || glad || delighted ? 0.95 : talk > 0.3 ? 0.55 + 0.45 * Math.sin(now * 9.1) : held > 0.5 ? 0.3 : think > 0.3 ? 0.3 : hear > 0.3 ? 0.35 : eureka > 0.3 || an === "catch" && A < 2.7 ? 0.25 : typing > 0.3 ? (peekUp > 0.4 || rush > 0.4 ? 0.8 : slip > 0.4 || wind > 0.4 ? 0.22 : 0.4) : sl > 0.5 ? 0.25 : 0.55, 16, dt)
+    var mo = talk * jaw + 0.75 * hw + 0.5 * eureka + 0.4 * (an === "catch" && A > 1.1 && A < 2.7 ? 1 : 0) + 0.45 * wave + held * (0.35 + 0.5 * S.whee) * (1 - wSpeak) + 0.6 * glad + 0.45 * slip + 0.35 * rush + 0.55 * peekUp
+    S.mouth = near(S.mouth, mo, talk > 0.3 ? 45 : 28, dt); mouthO = S.mouth      // quick enough to shut between syllables
+    mouthW = near(mouthW, hw > 0.4 || wave > 0.4 || glad || delighted ? 0.95 : talk > 0.3 ? lips : held > 0.5 ? 0.3 : think > 0.3 ? 0.3 : hear > 0.3 ? 0.35 : eureka > 0.3 || an === "catch" && A < 2.7 ? 0.25 : typing > 0.3 ? (peekUp > 0.4 || rush > 0.4 ? 0.8 : slip > 0.4 || wind > 0.4 ? 0.22 : 0.4) : sl > 0.5 ? 0.25 : 0.55, 16, dt)
     smile = near(smile, -1.1 * sorry + (1 - sorry) * (think > 0.3 ? 0.1 + 0.8 * eureka : ask > 0.3 ? 0.5 : typing > 0.3 ? 0.35 + 0.65 * Math.max(peekUp, rush) - 0.5 * slip - 0.25 * wind : 0.9), 12, dt)
     blush = near(blush, off ? 0 : 0.55 + 0.45 * hw + 0.3 * wave + 0.25 * sl - 0.2 * think + 0.35 * typing * peekUp, 6, dt)
 
@@ -734,8 +733,8 @@ MascotBase {
     spring(m[1], cx, cy, w, 0.5, dt)
     // the last stretch never folds: its bend stays clear of the tip
     var ex = m[1][0] - tx, ey = m[1][1] - ty
-    var wx = (ax - tx) / Math.max(0.01, chord), wy = (ay - ty) / Math.max(0.01, chord), short = 0.2 * Math.min(len, chord) - ex * wx - ey * wy
-    if (short > 0) { ex += wx * short; ey += wy * short }            // nor does it swing out past the tip
+    var wx = (ax - tx) / Math.max(0.01, chord), wy = (ay - ty) / Math.max(0.01, chord), slack = 0.2 * Math.min(len, chord) - ex * wx - ey * wy
+    if (slack > 0) { ex += wx * slack; ey += wy * slack }            // nor does it swing out past the tip
     var el = Math.max(0.01, Math.sqrt(ex * ex + ey * ey)), far = Math.max(1, len * 0.33 / el)
     var v = S.curves[i] = [ax, ay, m[0][0], m[0][1], tx + ex * far, ty + ey * far, tx, ty]
     if (S.limb === i && S.limbT < 1 && S.grab > 0.01) {              // and passes under the pointer where it is held

@@ -8,7 +8,7 @@ import "../common"
 //   listening   antenna sends out radio rings with your voice, a hand cupped at his ear
 //   thinking    looks up, hand on his chin, two sparks orbit the antenna
 //   working     types on a hologram keyboard (or holds a mouse pointer), eyes narrow to a scan
-//   speaking    the mouth is a little equalizer bouncing with the voice, hands gesture
+//   speaking    the mouth is a little equalizer in the shape of each sound, hands gesture
 //   yes/no      head tilt, scratching his head, "?"
 //   error       a quiet sorry: worried eyes, a small frown, antenna drooping, hands down, amber lights
 //   asleep      sinks to the ground, thruster off, eyes dim lines, z's
@@ -48,7 +48,7 @@ MascotBase {
   readonly property real lean: wSway * 4 * osc(0.45) + wAsk * 7 + wError * 5 + wSpeak * lv * 2.5 * osc(0.8)
   readonly property real antennaAngle: wSway * 6 * osc(0.9) + wSpeak * lv * 8 * osc(1.7) + wSleep * 28
                                        - squashA * 12 + wError * 24
-  readonly property real mouthOpen: wSpeak * lv
+  readonly property real mouthOpen: wSpeak * jawNow
   readonly property real flame: off ? 0 : (1 - wSleep) * (0.75 + 0.25 * pulse(7))
 
   // where the hands are (centres, in units): rest by the sides, then each mood pulls them somewhere
@@ -327,7 +327,7 @@ MascotBase {
         Row {
           visible: c.wSpeak >= 0.05
           opacity: c.wSpeak
-          spacing: 0.2 * c.u
+          spacing: (0.08 + 0.2 * c.lipsNow) * c.u
           x: 8 * c.u - width / 2
           y: 7.45 * c.u - 0.75 * c.u
           height: 1.5 * c.u
@@ -335,10 +335,9 @@ MascotBase {
             model: 5
             Rectangle {
               required property int index
-              // loudness spreads over the whole height: quiet speech is a dot, loud speech fills the row
-              readonly property real amp: Math.max(0, Math.min(1, (c.mouthOpen - 0.15) / 0.6))
-              readonly property real hh: Math.min(1.45, 0.2 + 1.25 * amp * (index === 2 ? 1.0 : index % 2 ? 0.8 : 0.6)
-                                                   * (0.35 + 0.65 * c.pulse(2.3 + index * 0.7, index * 0.21)))
+              // the row is the mouth: dots when shut, tall for "ah", an even row for "ee", a narrow peak for "oo"
+              readonly property real side: Math.abs(index - 2) / 2
+              readonly property real hh: 0.2 + 1.25 * c.mouthOpen * (1 - side * (0.9 - 0.8 * c.lipsNow))
               width: 0.32 * c.u
               height: hh * c.u
               radius: width / 2

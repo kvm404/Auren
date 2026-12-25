@@ -16,7 +16,7 @@ for 3 days), unless `XDG_RUNTIME_DIR` is set, and `brain/` is `$TMPDIR/auren-bra
 |---|---|---|
 | `auren.sock` | daemon | Command socket (one line in, one line out; mode 600) |
 | `state.json` | daemon | Current state, below (written whole, then renamed) |
-| `level` | daemon | Loudness 0..1 of the mic or the voice, ~20 times a second |
+| `level` | daemon | `level jaw lips`, each 0..1: loudness of the mic or the voice, and the voice's mouth shape (how open; round 0 to wide 1). 20-25 times a second |
 | `tools.sock` | daemon | The tool runtime, for the brains' MCP adapter: one JSON line in (`session`, `tool`, `args`), one out (`content`). `auren chat` serves its own `tools-<pid>.sock` |
 | `phone.json` | daemon | The phone server: `on`, `port`, `addrs` (each `ip`, `via`, `ok`, `why`), `fp`, `why` ([phone.md](phone.md)) |
 | `mascot.pid` | mascot (macOS) | The mascot host's pid, so screen tools leave its windows out |

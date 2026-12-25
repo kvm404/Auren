@@ -26,7 +26,7 @@ import time
 from pathlib import Path
 
 from ..config import CONFIG_DIR, DATA_HOME, RUNTIME_DIR, STATE_DIR, STATE_FILE
-from ..live import LEVEL_FILE
+from ..live import LEVEL_FILE, SHUT
 from ..settings import key_label  # noqa: F401 (the menu and tests use it here)
 from ..voice import VOICES  # noqa: F401 (decision 0001's picks, the default first; the menu and tests use it)
 
@@ -106,7 +106,7 @@ def make_bridge():
             self._state: dict = {"state": "off"}
             self._raw = ""
             self._alive = False
-            self._level = 0.0
+            self._level = SHUT
             self._prefs = dict(PREF_DEFAULTS)
             self._place = {"x": -1, "y": -1, "size": 1, "hidden": False}
             self._key = "⌃⌥A"
@@ -166,14 +166,15 @@ def make_bridge():
 
         def poll_level(self) -> None:
             if self._state.get("state") not in ("listening", "speaking"):
-                if self._level:
-                    self._level = 0.0
+                if self._level != SHUT:
+                    self._level = SHUT
                     self.levelChanged.emit()
                 return
             try:
-                v = max(0.0, min(1.0, float(LEVEL_FILE.read_text().strip() or 0)))
+                level, jaw, lips = (max(0.0, min(1.0, float(x))) for x in LEVEL_FILE.read_text().split())
+                v = (level, jaw, lips)
             except (OSError, ValueError):
-                v = 0.0
+                v = SHUT
             if v != self._level:
                 self._level = v
                 self.levelChanged.emit()
@@ -188,7 +189,15 @@ def make_bridge():
 
         @Property(float, notify=levelChanged)
         def level(self):
-            return self._level
+            return self._level[0]
+
+        @Property(float, notify=levelChanged)
+        def jaw(self):
+            return self._level[1]
+
+        @Property(float, notify=levelChanged)
+        def lips(self):
+            return self._level[2]
 
         @Property("QVariant", notify=changed)
         def prefs(self):
@@ -458,7 +467,7 @@ def main() -> int:
     # The first update check a few minutes after the start, then every few hours (settings_window.tick)
     window_ui._last_check = time.time() - settings_window.UPDATE_CHECK_EVERY + 180
     timers = []
-    for ms, fn in ((250, bridge.poll_state), (50, bridge.poll_level), (2000, bridge.reload_files), (1200, bridge.check),
+    for ms, fn in ((250, bridge.poll_state), (40, bridge.poll_level), (2000, bridge.reload_files), (1200, bridge.check),
                    (1000, phone_ui.poll), (2000, window_ui.reload), (3000, window_ui.poll_service), (5000, window_check),
                    (60000, window_ui.tick)):
         t = QTimer()

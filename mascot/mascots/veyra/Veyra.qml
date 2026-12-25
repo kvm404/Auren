@@ -8,7 +8,7 @@ import "../common"
 //   listening   ears perk up and twitch with your voice, eyes wide, the star glows
 //   thinking    looks up, tail curls, sparkles twinkle over her head
 //   working     paws tapping, tail wagging fast
-//   speaking    mouth opens with the voice, little hops
+//   speaking    mouth takes the shape of each sound, little hops
 //   yes/no      head tilt, one ear folded, "?"
 //   error       a quiet sorry: ears drooping, worried eyes, a small frown
 //   asleep      ears drooping, eyes ‿ ‿, tail wrapped down, z's
@@ -56,7 +56,7 @@ MascotBase {
   function pawLift(i) {
     return wWork * Math.max(0, osc(5, i ? 0.5 : 0)) * 0.6 + (happy ? 0.7 : 0) + (i ? wSpeak * lv * 0.6 : 0)
   }
-  readonly property real mouthOpen: wSpeak * lv
+  readonly property real mouthOpen: wSpeak * jawNow
 
   // a quick ear flick now and then while idle, like a real cat
   SequentialAnimation {
@@ -309,11 +309,11 @@ MascotBase {
             PathQuad { x: 1.45 * c.u; y: 0.45 * c.u; controlX: c.u; controlY: 0.0 }
           }
         }
-        Rectangle {    // speaking: an open mouth that follows the voice
+        Rectangle {    // speaking: an open mouth in the shape of the sound
           visible: c.mouthOpen >= 0.08
-          width: 0.95 * c.u
+          width: (0.55 + 0.75 * c.lipsNow) * c.u
           height: (0.3 + c.mouthOpen * 1.0) * c.u
-          radius: width / 2
+          radius: Math.min(width, height) / 2
           x: 8 * c.u - width / 2
           y: 8.6 * c.u
           color: "#6B2A4E"

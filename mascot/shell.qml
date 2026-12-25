@@ -108,13 +108,20 @@ ShellRoot {
   Timer { interval: 5000; running: true; repeat: true; onTriggered: liveness.check() }
 
   property real level: 0
+  property real jaw: 0              // the mouth shape of the voice: how open, and round (0) to wide (1)
+  property real lips: 0.5
   FileView {
     id: levelFile
     path: root.runtimeDir + "/level"
     watchChanges: true
     printErrors: false
     onFileChanged: reload()
-    onLoaded: root.level = Math.max(0, Math.min(1, parseFloat(text()) || 0))
+    onLoaded: {
+      const v = text().trim().split(" ").map(x => Math.max(0, Math.min(1, parseFloat(x) || 0)))
+      root.level = v[0]
+      root.jaw = v.length > 2 ? v[1] : v[0]          // a daemon from before lip sync writes the level only
+      root.lips = v.length > 2 ? v[2] : 0.5
+    }
   }
 
   // ---- theme colours for the bubble (Omarchy's current theme) -------------------------------
@@ -236,6 +243,8 @@ ShellRoot {
     m.mood = Qt.binding(() => root.mood === "off" ? "idle" : root.mood)
     m.off = Qt.binding(() => root.mood === "off")
     m.level = Qt.binding(() => root.level)
+    m.jaw = Qt.binding(() => root.jaw)
+    m.lips = Qt.binding(() => root.lips)
     m.drowsy = Qt.binding(() => root.drowsy)
     m.asleep = Qt.binding(() => root.asleep)
     m.sleepAnimation = Qt.binding(() => prefs.sleepAnimation)

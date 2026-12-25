@@ -2,6 +2,7 @@
 // plain Qt windows hosted by src/auren/mac/mascot.py (PySide6). That host gives this file `auren`:
 //
 //   auren.state        the daemon's state.json, parsed    auren.level      mic or voice loudness, 0..1
+//   auren.jaw, lips    the voice's mouth shape: how open, and round (0) to wide (1)
 //   auren.alive        the daemon is running              auren.prefs      ~/.config/auren/mascot.json
 //   auren.place        position, size, hidden (~/.local/state/auren/mascot.json)
 //   auren.talkKey      the talk key as macOS writes it (⌃⌥A)
@@ -67,6 +68,8 @@ Item {
     m.mood = Qt.binding(() => root.mood === "off" ? "idle" : root.mood)
     m.off = Qt.binding(() => root.mood === "off")
     m.level = Qt.binding(() => root.level)
+    m.jaw = Qt.binding(() => auren.jaw)
+    m.lips = Qt.binding(() => auren.lips)
     m.drowsy = Qt.binding(() => root.drowsy)
     m.asleep = Qt.binding(() => root.asleep)
     m.sleepAnimation = Qt.binding(() => prefs.sleepAnimation !== false)

@@ -8,7 +8,7 @@ Mascot page, or set `mascot` in `~/.config/auren/mascot.json`; it switches live.
 |---|---|
 | Code | `mascot/shell.qml` (windows, input, bubble), `mascot/mascots/<name>/` (the characters), `mascot/mascots/common/` (what they share) |
 | Runs as | `auren-mascot.service`, a systemd user service: `qs -n -p ~/.local/share/auren/mascot` |
-| Reads | `$XDG_RUNTIME_DIR/auren/state.json` (state, live transcript, activity, caption, yes/no question), `$XDG_RUNTIME_DIR/auren/level` (mic or voice loudness, ~20/s) |
+| Reads | `$XDG_RUNTIME_DIR/auren/state.json` (state, live transcript, activity, caption, yes/no question), `$XDG_RUNTIME_DIR/auren/level` (mic or voice loudness and the voice's mouth shape, 20-25/s) |
 | Remembers | `~/.local/state/auren/mascot.json` (monitor, position, size, visibility) |
 | Preferences | `~/.config/auren/mascot.json` (optional): `mascot` auren (or veyra, neri), `idleOpacity` 0.45, `fadeAfter` 12 s, `sleepAfter` 240 s, `bubble` true, `sleepAnimation` true, `matchVoice` true (read by the bar panel) |
 
@@ -23,7 +23,7 @@ Mascot page, or set `mascot` in `~/.config/auren/mascot.json`; it switches live.
 | Thinking | hand on his chin, two sparks orbit the antenna | looks up, tail curls, sparkles twinkle | arms folded, taps her chin, looks up; lights circle her |
 | Working | types on a hologram keyboard; eyes narrow to a scan | paws tapping, tail wagging fast | types line after line on a keyboard of light: keys give and glow, the odd typo gets taken back, Enter gets a big swing |
 | Using the mouse | holds the pointer in his right hand | a clicking cursor by her side | drags a pointer around and clicks |
-| Speaking | the mouth is a little equalizer | mouth opens with the voice, little hops | mouth opens with the voice; a new hand gesture on each loud beat, or about every second |
+| Speaking | lip sync: the mouth is a little equalizer whose bars take each sound's shape | lip sync, little hops | lip sync: her mouth drops open for "ah", spreads for "ee", rounds for "oo" and shuts for "mm"; a new hand gesture on each loud beat, or about every second |
 | Yes/no | head tilt, scratching his head, "?" | head tilt, one ear folded, "?" | weighs two lights in her hands, "?" |
 | Error | red visor, X eyes, sparks | ears flat, X eyes | the bell low, wringing her hands, a peek up |
 | Asleep | sinks to the ground, thruster off, dim eyes | ears droop, eyes ‿ ‿, tail wrapped down | settled under her bell, tentacles curled, eyes shut |
@@ -42,7 +42,7 @@ Every character shows every state (their poses are in the table above); the bubb
 | listening | rings that grow with your voice | the live transcript; after 3 s of quiet (auto-send off) "Press Super+A to send" under it |
 | thinking | thinking pose | what you said |
 | working | typing; holds a clicking pointer when it uses the mouse | what it's doing ("Opening WhatsApp", "Clicking Allow button") |
-| speaking | moves with the voice's loudness | the sentence being spoken (captions) |
+| speaking | moves with the voice's loudness; the mouth takes the shape of each sound | the sentence being spoken (captions) |
 | waiting for a yes/no | head tilt, "?" | the question(s), a **Yes** and a **No** button (the only part of the bubble that takes clicks), and "Or Super+A, then say yes or no" |
 | error | a quiet sorry: worried eyes, a small frown, drooping antenna or ears | what went wrong and what to do |
 | off (daemon not running) | grey, asleep | on hover: "click to start" |
@@ -94,7 +94,8 @@ systemctl --user restart auren-mascot
   Qt fades each part on its own and overlapping parts (Veyra's ears and tail, Auren's hands) show
   through the body.
 - **Captions and bounce:** the voice keeps a timeline of when each sentence's audio actually plays and
-  its loudness envelope; a small thread reports the current sentence and level (`src/auren/voice.py`).
+  its loudness and mouth shapes; a small thread reports the ones being heard (`src/auren/voice.py`). The mouth
+  shape comes from where the sound's energy sits (`mouth()` in `src/auren/live.py`), so it needs no model.
   The mic level comes from the audio chunks the ears already read (`src/auren/ears.py`).
 - **Following the pointer:** the surface is click-through outside the body, so Qt never sees the
   pointer there. While the eyes would follow it (idle or speaking, neither faded nor asleep), `shell.qml` asks Hyprland's socket for `j/cursorpos` 20 times a second: no
@@ -160,7 +161,7 @@ and a restart restores the dropped position. Restore the workspace and cursor wh
 
 A mascot is a folder under `mascot/mascots/<name>/` with `<Name>.qml`, whose root is a `MascotBase`
 (`mascots/common/`). The base holds the contract with `shell.qml` and the bar panel:
-- **in:** u, mood, level, drowsy, asleep, sleepAnimation, mouse, awaiting, hovered, watching, pointerX/Y, off;
+- **in:** u, mood, level, jaw, lips, drowsy, asleep, sleepAnimation, mouse, awaiting, hovered, watching, pointerX/Y, off;
   and, for one that reacts to being pulled around, dragging, placeX/Y (where it is on screen) and grabX/Y
   (where it is held), all in units;
 - **out:** implicitWidth/Height, padX/padTop (where its stage starts), hitbox (an Item on the stage, the
