@@ -25,6 +25,12 @@ mouse and keyboard.
 
 ## What's new
 
+**The mascot came alive.** Say "dance" and it does. On Omarchy you can throw it across the screen, or drag it
+to another monitor. Its lips follow the words it says, and Neri can have a little voice of her own (off until
+you choose one).
+
+**Choose your microphone** on the panel's Voice page.
+
 **Meet Neri, a third mascot.** She's a little jellyfish who types on a keyboard of light and stretches when you
 drag her. Pick her on the panel's Mascot page.
 
