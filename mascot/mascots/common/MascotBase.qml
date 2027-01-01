@@ -1,4 +1,5 @@
 import QtQuick
+import "../../motion.js" as Motion
 
 // What every mascot shares: the contract with shell.qml and the bar plugin, the clock, mood weights,
 // one-off moves (poke, cheer), blinking, glancing and where the eyes look. A mascot is a
@@ -7,12 +8,12 @@ import QtQuick
 // The contract (shell.qml and the bar plugin rely on it):
 //   in:  u, mood, level, jaw, lips, drowsy, asleep, sleepAnimation, mouse, awaiting, hovered, watching, pointerX/Y, off,
 //        dragging, placeX/Y, grabX/Y (optional: for a mascot that reacts to being pulled around),
-//        flying, speedX (thrown: it moves by itself)
+//        flying (includes spring), flung, speedX/Y, brace
 //   out: implicitWidth/Height, padX/padTop (where the stage starts), hitbox (an Item placed in stage
 //        coordinates, for the input mask), bubbleAnchorY, accent (the mascot's colour),
 //        reach (how far it draws beyond its own size when it's pulled around)
 //        dancing, and dancePlace(): where the dance has taken it (the host moves it there, or it dances on the spot)
-//   fn:  poke(), cheer(), bump(), whirl(), dance() (false when it can't now), stopDance()
+//   fn:  poke(), cheer(), bump(hitX, hitY), finishThrow(), resetImpact(), dance() (false when it can't now), stopDance()
 //
 // Every pose is a sum of oscillators (driven by one clock, t) times mood weights that fade in and
 // out, so moods blend into each other instead of jumping.
@@ -40,6 +41,9 @@ Item {
   property real grabX: 0            // where the pointer holds it, in stage units
   property real grabY: 0
   property bool flying: false       // it moves across the screen with nobody holding it
+  property bool flung: false
+  property real brace: 0
+  property real speedY: 0
   property real speedX: 0           // px a second while it does
 
   // set by each mascot
@@ -92,11 +96,17 @@ Item {
   // stopped once faded or asleep, so a quiet mascot costs almost nothing.
   property real t: 0
   readonly property bool lively: !off && (mood !== "idle" || pokeAnim.running || extraLively || dancing || dw > 0
-                                 || bumpAnim.running || flying || sway !== 0
+                                 || impacting || finishing || dizzy || flying || sway !== 0
                                  || wTall > 0.01 || wSway > 0.01 || wWork > 0.01 || wSpeak > 0.01 || wError > 0.01
                                  || wAsk > 0.01 && wAsk < 0.99)
   function tick(dt) {
     if (dancing || dw > 0) danceOn(dt)      // before t: what follows t (a mascot's own step) sees this moment of the dance
+    if (finishing) finishAge = Math.min(0.36, finishAge + dt)
+    if (impacting) {
+      ageX = Math.min(0.28, ageX + dt)
+      ageY = Math.min(0.28, ageY + dt)
+    }
+    if (dizzyAt >= 0 && t + dt >= dizzyAt + 1.6) dizzyAt = -1
     t += dt
     leanInto(dt)
     lv = Math.max(level, lv - dt * 2.2)
@@ -128,29 +138,115 @@ Item {
   // It has said its piece. After a question it waits for the answer instead (awaiting arrives with the mood).
   function spoken() { if (mood === "idle" && !awaiting && !dancing) cheer() }
 
-  // It hit an edge of the screen, this hard (0..1).
-  function bump(hard) {
-    if (off || pokeAnim.running) return
-    bumpAnim.stop()
-    bumpAnim.squash = 0.2 + 0.7 * hard
-    bumpAnim.start()
-  }
-  // Thrown too fast: its eyes go round for a moment.
-  property bool dizzy: false
-  function whirl() { dizzy = !off; if (dizzy) dizzyTimer.restart() }
-  Timer { id: dizzyTimer; interval: 1600; onTriggered: c.dizzy = false }
+  // One hit per reflection, including corners. Only the drawing moves, never the input mask.
+  property real ageX: 0.28
+  property real ageY: 0.28
+  readonly property real impactTime: Math.min(ageX, ageY)
+  readonly property bool impacting: impactTime < 0.28
+  property real hitX: 0
+  property real hitY: 0
+  property bool alternate: false
+  property int hardHits: 0
+  property real dizzyAt: -1
+  readonly property bool canReact: !off && !asleep && !awaiting && mood !== "error"
+  readonly property bool dizzy: dizzyAt >= 0 && canReact && t >= dizzyAt
 
+  property real finishAge: 0.36
+  readonly property bool finishing: finishAge < 0.36
+  readonly property real landing: finishing && canReact ? Math.sin(Math.PI * finishAge / 0.36) : 0
+  function finishThrow() { if (!off) finishAge = 0 }
+
+  property point contact: Qt.point(0, 0)
+  property bool graze: false
+  function resetImpact() {
+    finishAge = 0.36
+    contact = Qt.point(0, 0)
+    graze = false
+    ageX = ageY = 0.28
+    hardHits = 0
+    dizzyAt = -1
+    hitX = hitY = 0
+  }
+  onOffChanged: if (off) resetImpact()
+  function bump(xSpeed, ySpeed) {
+    const normal = Math.max(Math.abs(xSpeed), Math.abs(ySpeed))
+    const tangent = xSpeed && ySpeed ? 0 : Math.abs(xSpeed ? speedY : speedX)
+    const glancing = normal < 600 && tangent > 2 * normal
+    if (off || !Motion.noticeable(normal, tangent) || (glancing && reacting)) return
+    contact = Qt.point(Math.sign(xSpeed), Math.sign(ySpeed))
+    graze = glancing
+    // Keep both pivots through the overlap so expansion doesn't snap back at expiry.
+    if (xSpeed || ageX >= 0.28) hitX = xSpeed
+    if (ySpeed || ageY >= 0.28) hitY = ySpeed
+    if (xSpeed) ageX = 0
+    if (ySpeed) ageY = 0
+    if (!graze) alternate = !alternate
+    if (normal >= 900) {
+      hardHits++
+      if (hardHits === 2) dizzyAt = t + 0.1
+    }
+  }
+
+  function smoothStep(x) {
+    x = Math.max(0, Math.min(1, x))
+    return x * x * (3 - 2 * x)
+  }
+  property real reboundAt: 0.1
+  property real rebound: 0.35
+  function wave(age) {
+    const back = reboundAt + (0.28 - reboundAt) * 0.47
+    const echo = rebound * 0.34
+    if (age < reboundAt) return mix(1, -rebound, smoothStep(age / reboundAt))
+    if (age < back) return mix(-rebound, echo, smoothStep((age - reboundAt) / (back - reboundAt)))
+    return echo * smoothStep((0.28 - age) / (0.28 - back))
+  }
+
+  // Loose parts keep moving into the wall, then swing back once.
+  function follow(age, speed) {
+    if (!canReact || age >= 0.28) return 0
+    const phase = age / 0.28
+    return Math.max(-1, Math.min(1, speed / 2200)) * Math.sin(2 * Math.PI * phase) * (1 - phase)
+  }
+  readonly property real followX: follow(ageX, hitX)
+  readonly property real followY: follow(ageY, hitY)
+  readonly property real speed: flung && !off ? Math.hypot(speedX, speedY) : 0
+  readonly property real ready: speed && canReact ? smoothStep(brace) * smoothStep(impactTime / 0.28) : 0
+  readonly property real elongation: 0.08 * smoothStep(speed / 3000) * (1 - ready) * smoothStep(impactTime / 0.28)
+  readonly property real heading: elongation ? Math.atan2(speedY, speedX) * 180 / Math.PI : 0
+  readonly property real centerX: hitbox ? padX * u + hitbox.x + hitbox.width / 2 : 0
+  readonly property real centerY: hitbox ? padTop * u + hitbox.y + hitbox.height / 2 : 0
+  readonly property real impactWave: wave(impactTime)
+  readonly property real squashX: wave(ageX) * Math.min(0.25, Math.abs(hitX) / 10000)
+  readonly property real squashY: wave(ageY) * Math.min(0.25, Math.abs(hitY) / 10000)
+  transform: [
+    Scale {
+      origin.x: c.centerX + (c.hitbox ? c.hitbox.width * Math.sign(c.hitX) / 2 : 0)
+      origin.y: c.centerY + (c.hitbox ? c.hitbox.height * Math.sign(c.hitY) / 2 : 0)
+      xScale: c.hitX ? 1 - c.squashX : 1 + 0.35 * c.squashY
+      yScale: c.hitY ? 1 - c.squashY : 1 + 0.35 * c.squashX
+    },
+    Rotation { origin.x: c.centerX; origin.y: c.centerY; angle: -c.heading },
+    Scale {
+      origin.x: c.centerX; origin.y: c.centerY
+      xScale: 1 + c.elongation - 0.02 * c.ready
+      yScale: 1 - 0.02 * c.ready
+    },
+    Rotation { origin.x: c.centerX; origin.y: c.centerY; angle: c.heading }
+  ]
+
+  readonly property bool reacting: impacting && canReact && !graze
+  readonly property real flinch: graze && canReact ? smoothStep((0.11 - impactTime) / 0.065) : 0
+  function lidBlink(side, normal) {
+    if (!flinch) return normal
+    return mix(normal, contact.y ? 0.5 : contact.x === side ? 0.9 : 0, flinch)
+  }
+  readonly property bool squint: reacting && impactTime < (alternate ? 0.06 : 0.07)
+  readonly property real surprise: reacting && !squint ? (alternate ? 1 : 0.91) * smoothStep((0.28 - impactTime) / 0.1) : 0
+  readonly property real eyeBlink: reacting ? (alternate ? 0 : 0.09) : ready ? 0 : blink
   Timer { id: happyTimer; interval: 1300; onRunningChanged: c.happy = running }
 
   SequentialAnimation {
-    id: bumpAnim
-    property real squash: 0
-    NumberAnimation { target: c; property: "squashA"; to: bumpAnim.squash; duration: 60; easing.type: Easing.OutQuad }
-    NumberAnimation { target: c; property: "squashA"; to: 0; duration: 340; easing.type: Easing.OutBack }
-  }
-  SequentialAnimation {
     id: pokeAnim
-    onStarted: bumpAnim.stop()
     NumberAnimation { target: c; property: "squashA"; to: 0.55; duration: 90; easing.type: Easing.OutQuad }
     ParallelAnimation {
       NumberAnimation { target: c; property: "squashA"; to: -0.35; duration: 170; easing.type: Easing.OutQuad }
@@ -291,26 +387,34 @@ Item {
   readonly property real pointerDX: (pointerX - 0.5) * 2
   readonly property real pointerDY: (pointerY - 0.5) * 2
   readonly property real pointerReach: Math.max(1, Math.sqrt(pointerDX * pointerDX + pointerDY * pointerDY))
-  readonly property real lookXTarget: dizzy ? osc(1.8)
+  readonly property bool glanceBack: reacting && impactTime < 0.135
+  readonly property bool flightLook: glanceBack || dizzy || (speed > 0 && canReact)
+  property real dizzyHz: 1.8
+  readonly property real lookXTarget: glanceBack ? contact.x : dizzy ? osc(dizzyHz)
+                                    : flightLook && speed > 0 ? Motion.within(-1, 1, speedX / speed)
                                     : followPointer ? pointerDX / pointerReach
                                     : mood === "thinking" ? (osc(0.22) > 0 ? 0.8 : -0.8)
                                     : mood === "working" ? osc(0.35) * 0.6
                                     : mood === "listening" || mood === "error" ? 0 : glanceX
-  readonly property real lookYTarget: dizzy ? osc(1.8, 0.25)
+  readonly property real lookYTarget: glanceBack ? contact.y : dizzy ? osc(dizzyHz, 0.25)
+                                    : flightLook && speed > 0 ? Motion.within(-1, 1, speedY / speed)
                                     : followPointer ? pointerDY / pointerReach
                                     : mood === "thinking" ? -0.9
                                     : mood === "working" ? 0.7
                                     : mood === "listening" ? -0.35 : mood === "error" ? 0.5 : glanceY
   property real lookX: lookXTarget
   property real lookY: lookYTarget
-  Behavior on lookX { NumberAnimation { duration: 140; easing.type: Easing.OutCubic } }
-  Behavior on lookY { NumberAnimation { duration: 140; easing.type: Easing.OutCubic } }
+  Behavior on lookX { enabled: !c.flightLook; NumberAnimation { duration: 140; easing.type: Easing.OutCubic } }
+  Behavior on lookY { enabled: !c.flightLook; NumberAnimation { duration: 140; easing.type: Easing.OutCubic } }
 
   // normal, wide, focused, sleepy, closed, happy (^), sad (an error)
   readonly property string eyeShape: off ? "closed"
                                    : mood === "error" ? "sad"
-                                   : happy ? "happy"
                                    : asleep ? "closed"
+                                   : squint ? "closed"
+                                   : reacting || dizzy || ready > 0.1 ? "wide"
+                                   : flinch ? "normal"
+                                   : happy ? "happy"
                                    : mood === "listening" ? "wide"
                                    : mood === "working" ? "focused"
                                    : drowsy && !hovered ? "sleepy"

@@ -17,6 +17,9 @@ function velocity(path, most) {
   return { x: clip((b[1] - a[1]) / t), y: clip((b[2] - a[2]) / t) }
 }
 
+// A fast slide along an edge can be felt even with very little speed into it.
+function noticeable(normal, tangent) { return normal > 150 || (normal > 0 && tangent > 300) }
+
 /// The screen with this place on it, or the nearest one.
 function screenAt(screens, x, y) {
   let best = null, away = Infinity

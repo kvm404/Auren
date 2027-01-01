@@ -29,6 +29,9 @@ MascotBase {
 
   readonly property color gold: off ? "#b8b4b0" : "#FFC861"
 
+  reboundAt: 0.135
+  rebound: 0.43
+  dizzyHz: 0.65
   accent: "#8C86E8"
   padX: 4
   padTop: 4
@@ -56,7 +59,8 @@ MascotBase {
 
   // ---- what step() moves -----------------------------------------------------------------
   property real bodyX: 0
-  property real bodyY: 0
+  readonly property real bodyY: bodyYPose + 0.48 * landing
+  property real bodyYPose: 0
   property real bodyTilt: 0
   property real stretch: 0            // + taller, - squashed
   property real headX: 0
@@ -65,8 +69,9 @@ MascotBase {
   property real headRoll: 0
   property real turnX: 0
   property real turnY: 0
-  property real bellTilt: 0
-  readonly property real bellY: bellYPose - 0.32 * puff + 0.22 * land
+  readonly property real bellTilt: bellTiltPose + 9 * followX
+  property real bellTiltPose: 0
+  readonly property real bellY: bellYPose + 0.55 * followY - 0.32 * puff + 0.22 * land
   property real bellYPose: 0
   readonly property real flare: flarePose + 0.33 * puff + 0.45 * land
   property real flarePose: 0
@@ -81,15 +86,21 @@ MascotBase {
   property real rim: -1
   property real eyeX: 0
   property real eyeY: 0
+  readonly property vector2d eyeOpen: reacting ? Qt.vector2d(impactLid, impactLid)
+                                      : flinch ? Qt.vector2d(1 - lidBlink(-1, 0), 1 - lidBlink(1, 0))
+                                      : ready ? Qt.vector2d(1, 1) : Qt.vector2d(lidL, lidR)
+  readonly property real impactLid: squint ? 0 : 1 - eyeBlink
+  readonly property real eyeHappy: reacting || flightLook || ready || flinch ? 0 : happyE
   property real lidL: 1
   property real lidR: 1
   property real wideE: 0
   property real happyE: 0
   property real sadE: 0
+  readonly property real startled: mood === "speaking" || wSpeak > 0.01 || (voiceBox && (voiceBox.busy || voiceBox.talking)) ? 0 : Math.max(surprise, dizzy ? 0.65 : 0)
   readonly property real mouthO: singing ? noteLevel * (song.indexOf("work-") === 0 ? 0.76 : 1)
-                                      : voiceBox && voiceBox.pending ? 0 : mouthPose
+                                      : voiceBox && voiceBox.pending ? 0 : mix(mouthPose, 0.28, startled)
   property real mouthPose: 0
-  readonly property real mouthW: singing ? (song === "sleepy" || song === "oops" ? 0.16 : 0.85 - 0.65 * highNote) : mouthWPose
+  readonly property real mouthW: singing ? (song === "sleepy" || song === "oops" ? 0.16 : 0.85 - 0.65 * highNote) : mix(mouthWPose, 0, startled)
   property real mouthWPose: 0.5
   property real smile: 0.6
   readonly property real blush: blushPose + 0.23 * puff
@@ -464,8 +475,13 @@ MascotBase {
     S.wx = near(S.wx, S.rawX, 38, dt); S.wy = near(S.wy, S.rawY, 38, dt)
     var fast = Math.hypot(S.wx, S.wy), tame = 46 / (46 + fast) * (1 - 0.45 * D)     // dancing, she goes there herself: less of it drags
     var cx = S.cx = S.wx * tame, cy = S.cy = S.wy * tame, P = S.pull
-    P[0] -= cx * dt; P[1] -= cy * dt
-    spring(P, 0, 0, dragging ? 13 : 12, dragging ? 0.5 : 0.28, dt)
+    if (flung) {
+      P[0] = near(P[0], 0, 24, dt); P[1] = near(P[1], 0, 24, dt)
+      P[2] = P[3] = 0
+    } else {
+      P[0] -= cx * dt; P[1] -= cy * dt
+      spring(P, 0, 0, dragging ? 13 : 12, dragging ? 0.5 : 0.28, dt)
+    }
     var stream = S.stream = near(S.stream, Math.min(1, fast * tame / 26), 12, dt)
     S.whee = near(S.whee, moving && fast > 45 ? 1 : 0, fast > 45 ? 3.5 : 1.6, dt)
     if (Math.abs(cx) > 6) S.lead = near(S.lead, cx > 0 ? 1 : 0, 9, dt)
@@ -559,7 +575,7 @@ MascotBase {
     // A tug lifts her chin. On release the bell compresses on the first note, then springs open.
     var tugUp = song === "lift" || song.indexOf("carry-") === 0 ? stress : 0
     var nod = song === "oops" ? 0.46 * stress : song === "question" || song === "hello" ? -0.4 * stress : 0
-    bodyX = X; bodyY = Y + 0.78 * land - 0.52 * tugUp - 0.48 * yawn + nod
+    bodyX = X; bodyYPose = Y + 0.78 * land - 0.52 * tugUp - 0.48 * yawn + nod
     var lies = bodyTilt - S.rolled                       // the tilt springs; a turn over the top is added to it
     S.rolled = S.roll * 57.29578
     S.tiltV += ((tilt - lies) * 70 - 10 * S.tiltV) * dt; bodyTilt = lies + S.tiltV * dt + S.rolled
@@ -570,7 +586,7 @@ MascotBase {
     hemX = S.hem[0]; hemY = S.hem[1]
     holdJelly(dt)
     spring(S.fl, pinch * amp * 0.85 + jf - 0.55 * sorry - 0.15 * sl + 0.25 * hear * L + 0.35 * talk * L + 0.6 * tugs + 0.4 * eureka + 0.6 * squashA * own + Math.max(-0.7, Math.min(1, cy * 0.028)) + 0.15 * held - 0.6 * wind + 0.35 * slip + 0.3 * rush * Math.sin(now * 11.9) + D * M.fl, bellTiltFor(hear, think, ask, sway, now) - 5 * tugs - 6 * D * M.sw, 17, 0.5, dt)
-    flarePose = S.fl[0]; bellTilt = S.fl[1]
+    flarePose = S.fl[0]; bellTiltPose = S.fl[1]
     liftR = near(liftR, 1.75 * hear + 0.25 * tug, 8, dt)
     liftL = near(liftL, -0.25 * hear + 0.25 * tug, 8, dt)
     bellYPose = near(bellYPose, 0.75 * sorry + 0.95 * sl + 0.35 * dz - 0.5 * peekUp - 0.8 * tugs - 0.35 * hw - 0.25 * ask - 0.35 * D * M.bo, 9, dt)
@@ -582,7 +598,7 @@ MascotBase {
     // -- the head and face
     S.nodV += (-S.nod * 160 - 13 * S.nodV) * dt; S.nod += S.nodV * dt
     var lx = lookX, ly = lookY, seek = followPointer ? 1 : 0
-    if (!seek) {
+    if (!seek && !flightLook) {
       if (D > 0.3) { lx = M.lx; ly = M.ly }
       else if (typing > 0.3) {
         lx = mix(S.lean * (0.8 - 0.5 * rush), 0.8, wind) * (1 - peekUp) ; ly = mix(mix(0.95, 0.55, wind), -0.25, peekUp)
@@ -596,8 +612,8 @@ MascotBase {
       else if (an === "catch" && A < 3.1) { lx = Math.min(0.9, (S.mx - 8) / 5); ly = Math.max(-0.95, (S.my - 7.5) / 6) }
       if (talk > 0.3) { lx = 0.45 * Math.sin(now * 0.7) * (Math.sin(now * 0.43) > 0.2 ? 1 : 0.15); ly = -0.02 }
     }
-    if (sl > 0.5) { lx = 0; ly = 0.4 }
-    eyeX = near(eyeX, lx, 26, dt); eyeY = near(eyeY, ly, 26, dt)
+    if (sl > 0.5 && !flightLook) { lx = 0; ly = 0.4 }
+    eyeX = flightLook ? lx : near(eyeX, lx, 26, dt); eyeY = flightLook ? ly : near(eyeY, ly, 26, dt)
     S.tn = S.tn || [0, 0, 0, 0]                            // the head turns after the eyes
     spring(S.tn, lx * 0.62 + 0.25 * hear, ly * (0.5 + 0.45 * typing) + 0.55 * nodOff, 9, 0.75, dt)
     turnX = S.tn[0]; turnY = S.tn[1] + S.nod * 0.9
@@ -897,15 +913,17 @@ MascotBase {
       keys.k0 = keyHits[0]; keys.k1 = keyHits[1]; keys.k2 = keyHits[2]; keys.k3 = keyHits[3]
       keys.k4 = keyHits[4]; keys.k5 = keyHits[5]; keys.k6 = keyHits[6]; keys.k7 = keyHits[7]
     }
+    const drift = 1.2 * followX, dy = followY - 0.4 * landing, curl = 0.18 * landing
     for (var i = 0; i < 5; i++) {
       var v = s.curves[i]
       if (!v) return
-      var ab = Qt.vector4d(v[0], v[1], v[2], v[3]), cd = Qt.vector4d(v[4], v[5], v[6], v[7])
+      const dx = drift + (8 - v[6]) * curl
+      var ab = Qt.vector4d(v[0], v[1], v[2], v[3]), cd = Qt.vector4d(v[4] + dx, v[5] + dy, v[6] + dx, v[7] + dy)
       var arm = i === 0 ? handL : i === 1 ? handR : i === 2 ? tail0 : i === 3 ? tail1 : tail2
       arm.ab = ab; arm.cd = cd
       if (i < 2) {
         var o = orbs.itemAt(i)
-        if (o) { o.hx = v[6]; o.hy = v[7] }
+        if (o) { o.hx = cd.z; o.hy = cd.w }
         var f = i === 0 ? frontL : frontR; f.ab = ab; f.cd = cd; f.opacity = s.front[i] > 0.02 ? s.front[i] : 0
       } else if (i !== 3) {
         var g = i === 2 ? front0 : front2; g.ab = ab; g.cd = cd; g.opacity = s.also[i === 2 ? 0 : 1]
@@ -1006,9 +1024,9 @@ MascotBase {
         readonly property vector2d size: Qt.vector2d(8.8, 6.44)
         readonly property vector2d turn: Qt.vector2d(c.turnX, c.turnY)
         readonly property vector2d look: Qt.vector2d(c.eyeX, c.eyeY)
-        readonly property vector2d open: Qt.vector2d(c.lidL, c.lidR)
-        readonly property real wide: c.wideE
-        readonly property real happy: c.happyE
+        readonly property vector2d open: c.eyeOpen
+        readonly property real wide: c.reacting ? c.surprise : Math.max(c.ready, c.wideE)
+        readonly property real happy: c.eyeHappy
         readonly property real sad: c.sadE
         readonly property real mouth: c.mouthO
         readonly property real mouthW: c.mouthW

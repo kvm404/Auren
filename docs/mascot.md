@@ -52,8 +52,14 @@ After a reply it smiles (^ ^).
 ## Using it
 
 - **Drag** to move it anywhere; the place is remembered.
-- **Throw** it (Linux): let go in a fast swing (let go slowly, it stays there). It keeps that speed, bounces off the edges of the screens, flies on to
-  the next monitor where there is one, and stays where it stops. Grab it to stop it.
+- **Throw** it on Linux by letting go during a fast swing. A slow release leaves it in place.
+  The mascot flies across connected screens and bounces off outside edges. Grab it to stop it.
+  In flight, the mascots stretch along the throw, look ahead and brace just before a wall.
+  A graze gets a quick squint. On a direct hit they squash against the edge, glance back and
+  wobble once. Auren squeezes his LEDs
+  into `> <`, Veyra tucks her paws and Neri makes a tiny O. Bounces are silent.
+  Two hard hits in one throw leave them briefly dizzy. A corner counts once.
+  As the throw slows, Auren steadies his hover, Veyra dips and perks her ears, and Neri curls her tentacles.
 - **Click** it to talk (same as Super+A); click again to send. While Auren thinks, works or speaks, a click stops it (the bubble says "Press Super+A to stop"). When Auren is off, a click starts it.
 - **Right-click** for a poke (it hops).
 - **Neri can make little sounds** (Linux only for now): when you pick her up, carry her, put her down or poke her,
@@ -67,6 +73,8 @@ After a reply it smiles (^ ^).
   picking it up, or anything you ask Auren ends it. On the Mac it dances on the spot.
 - **Hover**: it wakes up, looks at the pointer, and shows the hint. Anywhere else on screen, its eyes
   follow the pointer while it moves (when idle or speaking).
+
+![Auren, Veyra and Neri in flight, on impact, on the rebound, grazing a wall and after two hard hits](images/mascot-bounces.png)
 
 Remote control (for the bar plugin):
 
@@ -164,7 +172,7 @@ systemctl --user restart auren-mascot
 
 The Qt interaction tests exercise the production `MascotDragArea` without a running desktop or
 daemon. They cover click jitter, fast movement, reversing at edges, fractional coordinates,
-cancellation, hiding/disabling, right-clicks, mixed buttons and repeated drags; `tst_throw.qml` covers throws, bounces and several monitors.
+cancellation, hiding/disabling, right-clicks, mixed buttons and repeated drags; `tst_throw.qml` covers throws, bounces and several monitors. `tst_impact.qml` steps through impacts and expressions without pointer input.
 CI runs them separately from the Python suite:
 
 ```bash
@@ -184,17 +192,22 @@ A mascot is a folder under `mascot/mascots/<name>/` with `<Name>.qml`, whose roo
 (`mascots/common/`). The base holds the contract with `shell.qml` and the bar panel:
 - **in:** u, mood, level, jaw, lips, drowsy, asleep, sleepAnimation, mouse, awaiting, hovered, watching, pointerX/Y, off;
   and, for one that reacts to being pulled around, dragging, placeX/Y (where it is on screen) and grabX/Y
-  (where it is held), all in units; flying and speedX (px a second) while it is thrown;
+  (where it is held), all in units. On Linux, `flying` includes the spring back to rest.
+  `flung` covers only the throw, `speedX/Y` are pixels per second and `brace` rises from 0 to 1
+  in the last 60 ms before a blocked edge. Other hosts can leave these inputs at their defaults.
 - **out:** implicitWidth/Height, padX/padTop (where its stage starts), hitbox (an Item on the stage, the
   input mask), bubbleAnchorY, accent, reach (how far it draws past its own size when pulled: on macOS its
   window leaves that room);
-- **functions:** `poke()`, `cheer()`, `bump()` (it hit an edge), `whirl()` (dizzy), `dance()`/`stopDance()`.
+- **functions:** `poke()`, `cheer()`, `bump(hitX, hitY)` (signed incoming speeds on reflected axes),
+  `finishThrow()` (when a throw slows into the spring), `resetImpact()` (grab, release or forced landing), `dance()`/`stopDance()`.
   While `dancing`, `shell.qml` puts it where
   `dancePlace()` says. By default it hops on the beat (add `danceLean` to its lean); for moves of its own set
   `ownDance` and draw from `beat` (40 of them) and `dw`, how much of the dance there is (0..1);
 - **for drawing:** the clock `t`, `osc(hz, phase)`, `pulse()`, `mix()`, mood weights (`wListen`, `wSway`,
   `wWork`, `wSpeak`, `wAsk`, `wSleep`, `wError`…), `lv` (smoothed loudness), `hopA`/`squashA`,
   `sway` (how far it leans in flight), `happy`, `blink`, `lookX/Y`, `eyeShape`, `breath`.
+  Use `followX/Y` for loose parts and `landing` for the finish. Each axis recovers separately in 280 ms.
+  Squash stops at 25%. A hard hit needs at least 900 px/s perpendicular to either wall.
   Shared pieces: `Zzz`, `Pointer`, `Sparkle`.
 
 Then add it to:

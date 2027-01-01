@@ -41,13 +41,18 @@ MascotBase {
 
   // ---- the pose ----------------------------------------------------------------------------
   // how high he floats (units): a slow hover, hops, sinking to the ground asleep
-  readonly property real hover: hopA + wSpeak * lv * 0.7 + wTall * 0.4 + (1 - wSleep) * 0.3 * osc(0.42) - wSleep * 1.0 - wError * 0.35
+  readonly property real hover: 0.38 * landing + hopA + wSpeak * lv * 0.7 + wTall * 0.4 + (1 - wSleep) * 0.3 * osc(0.42) - wSleep * 1.0 - wError * 0.35
   readonly property real stretchY: 1 + 0.025 * breath * wBreath + 0.05 * wTall + 0.06 * lv * wSpeak
                                    - 0.15 * squashA - 0.03 * wSleep
   readonly property real stretchX: 1 - 0.02 * wTall - 0.03 * lv * wSpeak + 0.15 * squashA + 0.02 * wSleep
   readonly property real lean: danceLean + sway + wSway * 4 * osc(0.45) + wAsk * 7 + wError * 5 + wSpeak * lv * 2.5 * osc(0.8)
-  readonly property real antennaAngle: wSway * 6 * osc(0.9) + wSpeak * lv * 8 * osc(1.7) + wSleep * 28
+  readonly property real antennaAngle: 19 * followX + wSway * 6 * osc(0.9) + wSpeak * lv * 8 * osc(1.7) + wSleep * 28
                                        - squashA * 12 + wError * 24 - sway * 2.2      // light and long: it stays behind
+  readonly property string ledShape: squint ? "squeeze" : reacting || dizzy ? "round" : eyeShape
+  readonly property real ledBlink: reacting ? smoothStep(1 - Math.abs(impactTime - (alternate ? 0.22 : 0.23)) / 0.045) : eyeBlink
+  function ledSize(side) {
+    return 1.35 + 0.6 * surprise + (dizzy ? side * 0.24 * osc(2.2) : 0)
+  }
   readonly property real mouthOpen: wSpeak * jawNow
   readonly property real flame: off ? 0 : (1 - wSleep) * (0.75 + 0.25 * pulse(7))
 
@@ -68,7 +73,7 @@ MascotBase {
     if (r) { x = mix(x, 12.4, wAsk); y = mix(y, 1.9 + 0.2 * osc(2.5), wAsk) }
     x = mix(x, r ? 14.4 : 1.6, wError); y = mix(y, 9.2, wError)
     x = mix(x, r ? 15.2 : 0.8, wHappy); y = mix(y, 4.6 + 0.3 * osc(3, r ? 0.5 : 0), wHappy)
-    return Qt.point(x, y)
+    return Qt.point(x + 0.85 * followX, y + 0.85 * followY)
   }
   readonly property point handL: hand(-1)
   readonly property point handR: hand(1)
@@ -139,7 +144,7 @@ MascotBase {
         Item {
           id: antenna
           x: 8 * c.u
-          y: 2.3 * c.u
+          y: (2.3 + 0.42 * c.followY) * c.u
           transform: Rotation { angle: c.antennaAngle }
 
           Rectangle {      // stem
@@ -277,8 +282,8 @@ MascotBase {
           }
         }
 
-        AurenEye { u: c.u; led: c.led; side: -1; x: 6.45 * c.u; y: 5.75 * c.u; shape: c.eyeShape; blink: c.blink; lookX: c.lookX; lookY: c.lookY }
-        AurenEye { u: c.u; led: c.led; side: 1; x: 9.55 * c.u; y: 5.75 * c.u; shape: c.eyeShape; blink: c.blink; lookX: c.lookX; lookY: c.lookY }
+        AurenEye { u: c.u; led: c.led; side: -1; x: 6.45 * c.u; y: 5.75 * c.u; shape: c.ledShape; blink: c.lidBlink(side, c.ledBlink); roundSize: c.ledSize(side); lookX: c.lookX; lookY: c.lookY }
+        AurenEye { u: c.u; led: c.led; side: 1; x: 9.55 * c.u; y: 5.75 * c.u; shape: c.ledShape; blink: c.lidBlink(side, c.ledBlink); roundSize: c.ledSize(side); lookX: c.lookX; lookY: c.lookY }
 
         // the LED mouth: a dim line, a smile when happy, a small frown on an error, an equalizer while speaking
         Rectangle {

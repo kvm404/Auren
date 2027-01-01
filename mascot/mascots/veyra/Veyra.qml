@@ -35,9 +35,13 @@ MascotBase {
   bubbleAnchorY: (mood === "thinking" || awaiting) ? (padTop - 4.4) * u : (padTop + 0.2) * u
   extraLively: happy            // the happy tail wag needs the clock
 
+  reboundAt: 0.115
+  rebound: 0.26
+  dizzyHz: 0.85
+
   // ---- the pose ----------------------------------------------------------------------------
   readonly property real hop: hopA + wSpeak * lv * 0.8 + wWork * Math.abs(osc(2.2)) * 0.25
-  readonly property real stretchY: 1 + 0.03 * breath * wBreath + 0.06 * wTall + 0.08 * lv * wSpeak
+  readonly property real stretchY: 1 - 0.055 * landing + 0.03 * breath * wBreath + 0.06 * wTall + 0.08 * lv * wSpeak
                                    + 0.04 * lv * wListen - 0.15 * squashA - 0.07 * wSleep
   readonly property real stretchX: 1 - 0.02 * wTall - 0.03 * lv * wSpeak + 0.15 * squashA + 0.05 * wSleep
   readonly property real lean: danceLean + sway + wSway * 4 * osc(0.45) - wAsk * 8 + wSpeak * lv * 2.5 * osc(0.8)
@@ -45,13 +49,16 @@ MascotBase {
   // ears: degrees of outward droop (negative = perked up)
   property real twitchL: 0
   property real twitchR: 0
-  readonly property real earBase: wSleep * 15 + wError * 24 + (drowsy && !hovered ? 8 : 0)
+  readonly property real tuck: reacting ? Math.max(0, impactWave) : 0
+  readonly property real inwardTuck: (mood === "speaking" || wSpeak > 0.01 ? 0.1 : 0.65) * tuck
+  readonly property real earSpring: reacting ? Math.min(0, impactWave) * 36 + 14 * tuck : 0
+  readonly property real earBase: earSpring + 9 * followY - 9 * landing + wSleep * 15 + wError * 24 + (drowsy && !hovered ? 8 : 0)
                                   - wListen * (5 + lv * 10) - (happy ? 6 : 0) + wSpeak * lv * 5 * osc(1.6)
-  readonly property real earL: earBase + twitchL + wSway * 5 * osc(0.45)
-  readonly property real earR: earBase + twitchR - wSway * 5 * osc(0.45) + wAsk * 38
+  readonly property real earL: earBase - 16 * followX + (dizzy ? 22 : 0) + twitchL + wSway * 5 * osc(0.45)
+  readonly property real earR: earBase + 16 * followX + twitchR - wSway * 5 * osc(0.45) + wAsk * 38
                                + wListen * lv * 6 * osc(3.1)
 
-  readonly property real tailAngle: 8 * osc(0.3) * (1 - wWork) + wWork * 16 * osc(2.6) + (happy ? 18 * osc(3.2) : 0) - sway * 1.3
+  readonly property real tailAngle: 22 * followX + 14 * followY + 8 * osc(0.3) * (1 - wWork) + wWork * 16 * osc(2.6) + (happy ? 18 * osc(3.2) : 0) - sway * 1.3
                                     - wSway * 16 + wSpeak * lv * 10 * osc(1.3) + wSleep * 58 + wError * 26 - wAsk * 8
   function pawLift(i) {
     return wWork * Math.max(0, osc(5, i ? 0.5 : 0)) * 0.6 + (happy ? 0.7 : 0) + (i ? wSpeak * lv * 0.6 : 0)
@@ -247,8 +254,8 @@ MascotBase {
           color: c.gold
         }
 
-        VeyraEye { u: c.u; ink: c.ink; side: -1; x: 6.15 * c.u; y: 7.0 * c.u; shape: c.eyeShape; blink: c.blink; lookX: c.lookX; lookY: c.lookY }
-        VeyraEye { u: c.u; ink: c.ink; side: 1; x: 9.85 * c.u; y: 7.0 * c.u; shape: c.eyeShape; blink: c.blink; lookX: c.lookX; lookY: c.lookY }
+        VeyraEye { u: c.u; ink: c.ink; side: -1; x: 6.15 * c.u; y: 7.0 * c.u; shape: c.eyeShape; blink: c.lidBlink(side, c.eyeBlink); lookX: c.lookX; lookY: c.lookY }
+        VeyraEye { u: c.u; ink: c.ink; side: 1; x: 9.85 * c.u; y: 7.0 * c.u; shape: c.eyeShape; blink: c.lidBlink(side, c.eyeBlink); lookX: c.lookX; lookY: c.lookY }
 
         // blush: always a little, more when happy
         Repeater {
@@ -329,8 +336,8 @@ MascotBase {
             width: 1.8 * c.u
             height: 1.0 * c.u
             radius: height / 2
-            x: (modelData - 0.9) * c.u
-            y: (10.55 - c.pawLift(index)) * c.u
+            x: (modelData - 0.9 + (index ? -c.inwardTuck : c.inwardTuck)) * c.u
+            y: (10.55 - c.pawLift(index) - 0.8 * c.tuck) * c.u
             color: c.cream
             border.color: Qt.rgba(c.furDark.r, c.furDark.g, c.furDark.b, 0.5)
             border.width: Math.max(1, 0.12 * c.u)

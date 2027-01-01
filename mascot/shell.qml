@@ -214,7 +214,7 @@ ShellRoot {
   }
   function finishDrag(speedX, speedY) {
     away = caught = false
-    if (Math.hypot(speedX, speedY) > 2600) mascot.whirl()
+    mascot.resetImpact()
     flight.release(bodyX, bodyY, speedX, speedY, selectedScreen)
   }
   MascotFlight {
@@ -225,7 +225,8 @@ ShellRoot {
     room: Qt.rect(root.middleX, root.middleY, mascot.implicitWidth, mascot.implicitHeight)
     held: root.held
     onMoved: (x, y) => root.placeBody(x, y)
-    onBumped: (speed) => { if (speed > 150) mascot.bump(Math.min(1, speed / 2200)) }
+    onBumped: (hitX, hitY) => mascot.bump(hitX, hitY)
+    onThrowFinished: (root.mascot as MascotBase)?.finishThrow()
     onSettled: { root.clampPos(); root.savePos(); root.danceIfAsked() }
   }
 
@@ -269,7 +270,7 @@ ShellRoot {
   Item { id: placeholder; property real u: 6; property real padX: 4; property real padTop: 6; implicitWidth: 144; implicitHeight: 108
          property Item hitbox: placeholder; property real bubbleAnchorY: 0; property string mood: "idle"
          property bool dancing: false; property real danceT: 0
-         function poke() {} function bump() {} function whirl() {} function dance() { return false } function stopDance() {} function dancePlace() { return { away: 0, x: 0, y: 0 } } }
+         function poke() {} function bump() {} function resetImpact() {} function dance() { return false } function stopDance() {} function dancePlace() { return { away: 0, x: 0, y: 0 } } }
   Component { id: veyraComponent; Veyra {} }
   Component { id: aurenComponent; Auren {} }
   Component { id: neriComponent; Neri { voiceBox: cries } }
@@ -295,6 +296,9 @@ ShellRoot {
     m.grabY = Qt.binding(() => root.lastGrabOffset.y / root.u - m.padTop)
     m.dragging = Qt.binding(() => root.dragging)
     m.flying = Qt.binding(() => root.moving)
+    m.flung = Qt.binding(() => flight.flung)
+    m.brace = Qt.binding(() => flight.brace)
+    m.speedY = Qt.binding(() => flight.vy)
     m.speedX = Qt.binding(() => flight.vx)
     Qt.callLater(root.restorePosition)
     Qt.callLater(root.geometryChanged)
@@ -360,6 +364,7 @@ ShellRoot {
     else glide.restart()
   }
   function land() {                  // home at once: the screen or its size changed under it
+    mascot.resetImpact()
     if (!flight.resting) {
       const rest = flight.flung ? flight.restAt(bodyX, bodyY) : flight.home
       flight.halt()
@@ -380,7 +385,7 @@ ShellRoot {
   }
   readonly property bool held: grabArea !== null
   onHeldChanged: {
-    if (held && flight.grab()) caught = true
+    if (held) { mascot.resetImpact(); if (flight.grab()) caught = true }
     if (held && away) { caught = true; glide.stop(); mascot.stopDance() }
     else if (!held) Qt.callLater(root.letGo)
   }
